@@ -244,8 +244,12 @@ describe('the rehearsal of Push CI', () => {
   const officialComputers = officialJobs.flatMap((name) =>
     computersOf(name, official.jobs[name] as unknown as StandInWorkflow['jobs'][string]).map((computer) => computer.name)
   );
+  const longerBuild = pushCiSource.replace(
+    '    timeout-minutes: 45\n    name: build\n',
+    '    timeout-minutes: 55\n    name: build\n'
+  );
 
-  test('holds every job of push-ci.yml unchanged on exactly the head, and drops only the gate', async () => {
+  test('holds every job of push-ci.yml unchanged on exactly the head, with the larger limit, and drops only the gate', async () => {
     const lab = makeLab();
     const done = await runTool(lab, 'push-ci');
     expect(officialJobs.length).toBeGreaterThan(5);
@@ -254,7 +258,9 @@ describe('the rehearsal of Push CI', () => {
     const rehearsed = structuredClone(done.run!.workflow) as unknown as AnyWorkflow;
     expect(Object.keys(rehearsed.jobs)).toEqual(officialJobs);
     for (const [name, job] of Object.entries(rehearsed.jobs)) {
+      expect(job['timeout-minutes'], name).toBe(350);
       expect(job['continue-on-error'], name).toBe(true);
+      delete job['timeout-minutes'];
       delete job['continue-on-error'];
       const checkouts = job.steps.filter((step) => step.uses?.startsWith('actions/checkout@'));
       expect(checkouts.length, `${name} checks the head out`).toBeGreaterThan(0);
@@ -262,7 +268,9 @@ describe('the rehearsal of Push CI', () => {
         expect(step.with!.ref, name).toBe(lab.head);
         delete step.with!.ref;
       }
-      expect(job, name).toEqual(official.jobs[name]);
+      const officialJob = structuredClone(official.jobs[name]);
+      delete officialJob['timeout-minutes'];
+      expect(job, name).toEqual(officialJob);
     }
     expect(done.run!.workflow.on).toEqual({ push: { branches: [done.run!.branch] } });
     expect(done.run!.workflow.permissions).toEqual({ contents: 'read' });
@@ -304,6 +312,91 @@ describe('the rehearsal of Push CI', () => {
       expect(refused.stderr, unreadable).toContain('cannot count the matrix line');
       expect(refused.status, unreadable).toBe(2);
     }
+  });
+
+  test('the real push-ci.yml: every job gets the large limit and every own limit is found', async () => {
+    const entries = Object.entries(official.jobs).filter(([name]) => name !== 'ci-gate');
+    const minutes: Record<string, number> = {};
+    const expected: string[] = [];
+    for (const [key, job] of entries) {
+      const limit = job['timeout-minutes'];
+      expect(typeof limit, key).toBe('number');
+      minutes[key] = (limit as number) + 2;
+      for (const computer of computersOf(key, job as unknown as StandInWorkflow['jobs'][string])) {
+        expected.push(`RESULT ${computer.name}: FAILED (took ${(limit as number) + 2} of ${limit} minutes)`);
+      }
+    }
+    const done = await runTool(makeLab(), 'push-ci', { minutes });
+    expect(done.results, done.stderr).toEqual(expected);
+    expect(Object.keys(done.run!.workflow.jobs)).toEqual(entries.map(([key]) => key));
+    for (const [key] of entries) {
+      expect(done.run!.workflow.jobs[key]['timeout-minutes'], key).toBe(350);
+    }
+    expect(done.status).toBe(1);
+  });
+
+  test('judges a passed job against its own limit: within stays passed, past fails and ends 1', async () => {
+    const within = await runTool(makeLab(longerBuild), 'push-ci', { minutes: { build: 40 } });
+    expect(within.results.filter((line) => line.includes('build'))).toEqual(['RESULT build: PASSED']);
+    expect(within.stdout).not.toContain('CLOSE TO ITS LIMIT');
+    expect(within.status).toBe(0);
+    const over = await runTool(makeLab(longerBuild), 'push-ci', { minutes: { build: 57 } });
+    expect(over.results.filter((line) => line.includes('build'))).toEqual([
+      'RESULT build: FAILED (took 57 of 55 minutes)',
+    ]);
+    expect(over.status).toBe(1);
+  });
+
+  test('a job that failed and ran past its limit stays failed with exit 1', async () => {
+    const done = await runTool(makeLab(longerBuild), 'push-ci', {
+      conclusions: { build: 'failure' },
+      minutes: { build: 57, test: 27 },
+    });
+    expect(done.results.filter((line) => line.startsWith('RESULT build:'))).toEqual([
+      'RESULT build: FAILED (exit 1)',
+    ]);
+    expect(done.results.filter((line) => line.startsWith('RESULT test:'))).toEqual([
+      'RESULT test: FAILED (took 27 of 20 minutes)',
+    ]);
+    expect(done.status).toBe(1);
+  });
+
+  test('a passed job past 80 percent of its limit says so and still passes', async () => {
+    const edge = await runTool(makeLab(longerBuild), 'push-ci', { minutes: { build: 44 } });
+    expect(edge.stdout).not.toContain('CLOSE TO ITS LIMIT');
+    expect(edge.status).toBe(0);
+    const done = await runTool(makeLab(longerBuild), 'push-ci', { minutes: { build: 47 } });
+    expect(done.results.filter((line) => line.includes('build'))).toEqual(['RESULT build: PASSED']);
+    expect(done.stdout.split('\n').filter((line) => line.startsWith('CLOSE TO ITS LIMIT'))).toEqual([
+      'CLOSE TO ITS LIMIT build: 47 of 55 minutes',
+    ]);
+    expect(done.status).toBe(0);
+  });
+
+  test('a matrix job uses the limit of its job name', async () => {
+    const done = await runTool(makeLab(), 'push-ci', { minutes: { 'rust-tests': 47 } });
+    expect(done.results.filter((line) => line.startsWith('RESULT rust-tests'))).toEqual([
+      'RESULT rust-tests (1): FAILED (took 47 of 45 minutes)',
+      'RESULT rust-tests (2): FAILED (took 47 of 45 minutes)',
+    ]);
+    expect(done.status).toBe(1);
+  });
+
+  test('refuses a push-ci.yml with a job that has no timeout-minutes line', async () => {
+    const lab = makeLab(pushCiSource.replace('    timeout-minutes: 5\n    name: landed\n', '    name: landed\n'));
+    const done = await runTool(lab, 'push-ci');
+    expect(done.stderr).toContain('changed its shape');
+    expect(done.stderr).toContain('timeout-minutes');
+    expect(done.status).toBe(2);
+    expect(done.run).toBeUndefined();
+    expect(branchesOf(lab)).toBe('');
+  });
+
+  test('--push-ci help says the jobs run with a larger limit and gh-test judges the limit itself', async () => {
+    const done = await runChecked(tool, ['--help'], { env: { PATH: process.env.PATH ?? '' } });
+    const help = done.stdout.replace(/\s+/g, ' ');
+    expect(help).toContain('larger limit');
+    expect(help).toContain('gh-test judges the limit itself');
   });
 
   test('a job written after the gate is rehearsed too', async () => {
