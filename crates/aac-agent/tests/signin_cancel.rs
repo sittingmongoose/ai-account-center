@@ -837,16 +837,22 @@ fn an_expiry_after_the_page_ends_the_cli_and_stays_an_expiry() {
             env: serde_json::from_value(stage.command["env"].clone()).unwrap(),
             pty: *shape == Relay,
         };
-        if *shape == Relay {
+        if matches!(shape, Relay | Piped) {
             let pipe = stage.dir.path().join("family");
             nix::unistd::mkfifo(&pipe, nix::sys::stat::Mode::S_IRWXU).unwrap();
-            command.args = vec![
+            let cli = command.args.pop().unwrap_or(command.file);
+            let mut held = vec![
+                "/usr/bin/python3".to_owned(),
                 "-c".into(),
                 HOLD_THE_NAMED_PIPE.into(),
                 pipe.display().to_string(),
-                command.file,
+                cli,
             ];
-            command.file = "/usr/bin/python3".into();
+            if *shape == Piped {
+                held = relay_argv(false, held);
+            }
+            command.file = held.remove(0);
+            command.args = held;
             stage.writer = None;
             stage.family = named_lines(pipe);
         }
