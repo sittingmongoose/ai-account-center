@@ -748,12 +748,6 @@ pub(crate) struct CodexLoginFile {
     pub renewable: bool,
 }
 
-pub(crate) fn codex_login_damaged(bytes: &[u8]) -> bool {
-    proof::scope_opt(|| proof::lenient_json(bytes, CORE_CAP, true))
-        .flatten()
-        .is_none_or(|value| !value.is_object())
-}
-
 pub(crate) fn codex_login_file(bytes: &[u8]) -> Option<CodexLoginFile> {
     let raw = proof::scope_opt(|| proof::lenient_json(bytes, CORE_CAP, true))??;
     let login = codex_principal(&raw)?;
@@ -982,7 +976,7 @@ pub(crate) enum WhatAHomeHolds {
     },
 }
 
-struct HeldHome {
+pub(crate) struct HeldHome {
     identity: String,
     address: String,
     account: String,
