@@ -1212,16 +1212,6 @@ pub async fn collect_with(
     ccs_dir: Option<&Path>,
     env: &AdditionalEnv<'_>,
 ) -> Value {
-    collect_inner(candidate, home, platform, ccs_dir, env).await
-}
-
-async fn collect_inner(
-    candidate: &Value,
-    home: &Path,
-    platform: &str,
-    ccs_dir: Option<&Path>,
-    env: &AdditionalEnv<'_>,
-) -> Value {
     let Some(provider_str) = candidate.get("_provider").and_then(Value::as_str) else {
         return failure_value("invalid_request", None);
     };
