@@ -2394,7 +2394,7 @@ mod inventory_parity_tests {
             let col = run(&col_req).expect("collect");
             assert_ne!(col, proof::fallback(), "{label} collect: {col}");
             assert_eq!(col["action"], "collect", "{label}: {col}");
-            assert_eq!(col["failureCode"], "unavailable", "{label}: {col}");
+            assert_eq!(col["failureCode"], "source_changed", "{label}: {col}");
             assert!(col["sample"].is_null(), "{label}: {col}");
         }
     }
