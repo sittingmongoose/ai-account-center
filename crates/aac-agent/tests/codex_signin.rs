@@ -83,6 +83,10 @@ fn login(who: &str, refresh: &str) -> String {
     .to_string()
 }
 
+fn login_still_good(who: &str) -> String {
+    login_ended(who, "own", Some(4_102_444_800))
+}
+
 fn login_ended(who: &str, refresh: &str, ends: Option<i64>) -> String {
     let mut value: Value = serde_json::from_str(&login(who, refresh)).unwrap();
     if let Some(ends) = ends {
@@ -1407,14 +1411,14 @@ fn the_round_has_read_it(computer: &Computer, who: &str) {
         "codex-renew",
         json!({"pinIdentity": computer.pin(who), "pinEmail": format!("{who}@example.test")}),
     );
-    assert_ne!(answer["outcome"], "no-login", "{answer}");
+    assert_eq!(answer["outcome"], "not-due", "{answer}");
 }
 
 #[test]
 fn the_memory_names_a_home_whose_name_holds_no_address() {
     let computer = Computer::new();
     computer.name_instances(&[("spare", "Work laptop")]);
-    computer.sign_in_instance("spare", &login("work", "own"));
+    computer.sign_in_instance("spare", &login_still_good("work"));
     the_round_has_read_it(&computer, "work");
     std::fs::remove_file(computer.instance("spare").join("auth.json")).unwrap();
 
@@ -1428,7 +1432,7 @@ fn the_memory_names_a_home_whose_name_holds_no_address() {
 fn neighbour_a_name_with_another_address_silences_the_memory() {
     let computer = Computer::new();
     computer.name_instances(&[("spare", "team@example.test")]);
-    computer.sign_in_instance("spare", &login("work", "own"));
+    computer.sign_in_instance("spare", &login_still_good("work"));
     the_round_has_read_it(&computer, "work");
     std::fs::remove_file(computer.instance("spare").join("auth.json")).unwrap();
 
@@ -1441,7 +1445,7 @@ fn neighbour_a_name_with_another_address_silences_the_memory() {
 fn neighbour_a_name_holding_the_remembered_address_still_counts() {
     let computer = Computer::new();
     computer.name_instances(&[("spare", "work@example.test")]);
-    computer.sign_in_instance("spare", &login("work", "own"));
+    computer.sign_in_instance("spare", &login_still_good("work"));
     the_round_has_read_it(&computer, "work");
     std::fs::remove_file(computer.instance("spare").join("auth.json")).unwrap();
 
@@ -1455,7 +1459,7 @@ fn neighbour_a_name_holding_the_remembered_address_still_counts() {
 fn a_home_the_memory_gives_away_is_not_the_only_unnamed() {
     let computer = Computer::new();
     computer.name_instances(&[("spare", "Spare"), ("other", "Other")]);
-    computer.sign_in_instance("other", &login("team", "own"));
+    computer.sign_in_instance("other", &login_still_good("team"));
     let team = computer.pin("team");
     assert_eq!(
         computer.agent(
@@ -1613,7 +1617,7 @@ fn a_key_beside_tokens_without_a_mode_is_what_codex_uses() {
 fn after_a_real_round(label: &str, then: impl Fn(&Computer)) -> Value {
     let computer = Computer::new();
     computer.name_instances(&[("work", label)]);
-    computer.sign_in_instance("work", &login("work", "own"));
+    computer.sign_in_instance("work", &login_still_good("work"));
     let round = computer.agent(
         "codex-renew",
         json!({"pinIdentity": computer.pin("work"), "pinEmail": "work@example.test"}),

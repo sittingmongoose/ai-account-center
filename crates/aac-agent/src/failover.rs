@@ -842,7 +842,7 @@ fn signed_out_t3_home(home: &Path, ccs: &Path, identity: &str, address: &str) ->
                 let addressed = names
                     .iter()
                     .any(|name| addresses_in(name).iter().any(|held| !held.is_empty()));
-                if home.empty && !home.file && !addressed {
+                if home.empty && !home.replaceable && !addressed {
                     unnamed.insert(home.folder.clone());
                 }
             }
@@ -972,7 +972,7 @@ struct HeldHome {
 
 struct ReadHomeState {
     state: WhatAHomeHolds,
-    file: bool,
+    replaceable: bool,
 }
 
 struct ReadHome {
@@ -980,7 +980,7 @@ struct ReadHome {
     selectors: Vec<String>,
     rank: HomeRank,
     state: WhatAHomeHolds,
-    file: bool,
+    replaceable: bool,
 }
 
 fn login_facts(tokens: &Value) -> (Option<i64>, bool) {
@@ -1074,31 +1074,31 @@ fn read_codex_home(folder: &Path, ccs: &Path, now: Option<i64>) -> ReadHomeState
     let Some(exists) = proof::scope_opt(|| metadata(&file)) else {
         return ReadHomeState {
             state: WhatAHomeHolds::Unreadable,
-            file: true,
+            replaceable: false,
         };
     };
     let file_present = exists.is_some_and(|meta| meta.is_file());
     if !file_present {
         return ReadHomeState {
             state: WhatAHomeHolds::Empty,
-            file: false,
+            replaceable: false,
         };
     }
     let Some(bytes) = proof::scope_opt(|| present(&file, CORE_CAP, false)).flatten() else {
         return ReadHomeState {
             state: WhatAHomeHolds::Unreadable,
-            file: true,
+            replaceable: false,
         };
     };
     let Some(raw) = proof::scope_opt(|| object(&bytes, CORE_CAP)).flatten() else {
         return ReadHomeState {
             state: WhatAHomeHolds::Unreadable,
-            file: true,
+            replaceable: true,
         };
     };
     ReadHomeState {
         state: codex_home_state(&raw, folder, ccs, now),
-        file: true,
+        replaceable: true,
     }
 }
 
@@ -1130,14 +1130,14 @@ fn read_codex_homes(home: &Path, ccs: &Path, now: Option<i64>) -> Option<Vec<Rea
             let read =
                 proof::scope_opt(|| read_codex_home(&folder, ccs, now)).unwrap_or(ReadHomeState {
                     state: WhatAHomeHolds::Unreadable,
-                    file: true,
+                    replaceable: false,
                 });
             homes.push(ReadHome {
                 folder,
                 selectors,
                 rank,
                 state: read.state,
-                file: read.file,
+                replaceable: read.replaceable,
             });
         }
         for read in &mut homes {
@@ -1467,7 +1467,7 @@ pub(crate) struct AHomeAndTheAccountsItOffers {
     pub(crate) locator: String,
     pub(crate) login: bool,
     pub(crate) empty: bool,
-    pub(crate) file: bool,
+    pub(crate) replaceable: bool,
     pub(crate) offer: Option<AccountAHomeMayServe>,
 }
 
@@ -1488,6 +1488,7 @@ fn addresses_in(label: &str) -> Vec<String> {
 
 fn home_account(
     state: &WhatAHomeHolds,
+    replaceable: bool,
     names: &[String],
     all_names: &[String],
     known: &[(String, String)],
@@ -1496,7 +1497,9 @@ fn home_account(
     match state {
         WhatAHomeHolds::Held(held) => return Some((held.identity.clone(), "login")),
         WhatAHomeHolds::Keyed => return None,
-        WhatAHomeHolds::Empty | WhatAHomeHolds::Unreadable => {}
+        WhatAHomeHolds::Empty => {}
+        WhatAHomeHolds::Unreadable if !replaceable => return None,
+        WhatAHomeHolds::Unreadable => {}
     }
     let mut addresses: Vec<String> = names
         .iter()
@@ -1588,13 +1591,10 @@ fn codex_homes(
     let mut list: Vec<AHomeAndTheAccountsItOffers> = Vec::new();
     let mut unreadable: Vec<String> = Vec::new();
     for folder in folders.iter().take(256) {
-        let Some(state) = read
-            .iter()
-            .find(|read| &read.folder == folder)
-            .map(|read| &read.state)
-        else {
+        let Some(here) = read.iter().find(|read| &read.folder == folder) else {
             continue;
         };
+        let state = &here.state;
         let names: Vec<String> = written
             .iter()
             .filter(|(written, _)| written == folder)
@@ -1606,14 +1606,19 @@ fn codex_homes(
             }
             WhatAHomeHolds::Held(_) | WhatAHomeHolds::Keyed => None,
         };
-        let offer =
-            home_account(state, &names, &all_names, &known, remembered).map(|(identity, proof)| {
-                AccountAHomeMayServe {
-                    identity,
-                    proof,
-                    needs_signin: home_needs_signin(state),
-                }
-            });
+        let offer = home_account(
+            state,
+            here.replaceable,
+            &names,
+            &all_names,
+            &known,
+            remembered,
+        )
+        .map(|(identity, proof)| AccountAHomeMayServe {
+            identity,
+            proof,
+            needs_signin: home_needs_signin(state),
+        });
         let key = the_key_a_page_names_a_home_back_by(folder);
         if matches!(state, WhatAHomeHolds::Unreadable) {
             unreadable.push(key.clone());
@@ -1625,10 +1630,7 @@ fn codex_homes(
             locator: home_locator(folder),
             login: matches!(state, WhatAHomeHolds::Held(_)),
             empty: matches!(state, WhatAHomeHolds::Empty),
-            file: read
-                .iter()
-                .find(|read| &read.folder == folder)
-                .is_some_and(|read| read.file),
+            replaceable: here.replaceable,
             offer,
         });
     }
@@ -2330,7 +2332,7 @@ mod inventory_parity_tests {
     }
 
     #[test]
-    fn damaged_codex_auth_or_jwt_reports_unavailable_never_python_fallback() {
+    fn damaged_codex_auth_or_jwt_hides_no_other_account_and_never_falls_back_to_python() {
         let candidate = json!({
             "locator": "a".repeat(64),
             "identity": {"kind": "codex-principal-v1", "key": "b".repeat(64)},
@@ -2373,8 +2375,13 @@ mod inventory_parity_tests {
             let inv = run(&inv_req).expect("inventory");
             assert_ne!(inv, proof::fallback(), "{label} inventory: {inv}");
             assert_eq!(inv["action"], "inventory", "{label}: {inv}");
-            assert_eq!(inv["failed"], true, "{label}: {inv}");
+            assert_ne!(inv["failed"], true, "{label}: {inv}");
             assert_eq!(inv["candidates"], json!([]), "{label}: {inv}");
+            assert_eq!(
+                inv["unreadable"].as_array().map(Vec::len),
+                Some(1),
+                "{label}: {inv}"
+            );
 
             let col_req = json!({
                 "version": 1,
