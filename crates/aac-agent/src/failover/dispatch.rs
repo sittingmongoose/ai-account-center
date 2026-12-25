@@ -770,6 +770,24 @@ pub(crate) async fn execute(request: &Value, adapter: &mut impl Adapter, now: i6
                 };
             }
         }
+        if let Some(unconfirmed) = before["unconfirmedSelectors"].as_array() {
+            let valid: BTreeSet<_> = unconfirmed
+                .iter()
+                .filter_map(Value::as_str)
+                .filter(|s| {
+                    *s == "*"
+                        || matches(r"\A[A-Za-z0-9][A-Za-z0-9_.@-]{0,62}:\*\z", s)
+                        || matches(r"\A[A-Za-z0-9][A-Za-z0-9:_.@-]{0,159}\z", s)
+                })
+                .collect();
+            if !valid.is_empty() {
+                out["unconfirmedSelectors"] = if valid.len() > 128 {
+                    json!(["*"])
+                } else {
+                    json!(valid)
+                };
+            }
+        }
         if before["failed"] == true {
             out["failed"] = json!(true);
         }

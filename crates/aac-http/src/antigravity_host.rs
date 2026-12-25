@@ -239,8 +239,6 @@ impl Host {
     }
 }
 
-/// The account of one raw login, confirmed with Google by the page's own confirm step. The CLI
-/// runs outside the dashboard's runtime, so the answer is awaited on a runtime of its own.
 fn confirm_on_a_runtime(
     home: &Path,
     credential: &[u8],

@@ -858,11 +858,23 @@ impl FailoverCoordinator {
                                 .collect::<Vec<_>>()
                         })
                         .unwrap_or_default();
-                    if !incomplete.is_empty() {
+                    let mut unread = incomplete;
+                    for selector in value
+                        .get("unconfirmedSelectors")
+                        .and_then(Value::as_array)
+                        .into_iter()
+                        .flatten()
+                        .filter_map(Value::as_str)
+                    {
+                        if !unread.iter().any(|seen| seen == selector) {
+                            unread.push(selector.to_owned());
+                        }
+                    }
+                    if !unread.is_empty() {
                         self.unread_selectors
                             .lock()
                             .unwrap_or_else(|e| e.into_inner())
-                            .insert(key.clone(), incomplete);
+                            .insert(key.clone(), unread);
                     } else {
                         self.unread_selectors
                             .lock()

@@ -234,22 +234,25 @@ impl Launch {
         }
         let mut dashboard = command.spawn().unwrap();
         let mut lines = BufReader::new(dashboard.stdout.take().unwrap()).lines();
-        let (waiting_for, not_ready) = match self.numbering {
-            Some(_) => (USER_NAMESPACES_NEEDED, USER_NAMESPACES_NEEDED),
-            None => (
-                "the listener and the first maintenance pass",
-                "the dashboard ended before it was ready",
-            ),
-        };
-        within(waiting_for, async {
+        within("the listener and the first maintenance pass", async {
             let mut awaited = vec!["public listening on", "account maintenance pass done"];
+            let mut spoken: Vec<String> = Vec::new();
             while let Some(line) = lines.next_line().await.unwrap() {
                 awaited.retain(|wanted| !line.contains(wanted));
                 if awaited.is_empty() {
                     return;
                 }
+                spoken.push(line);
             }
-            panic!("{not_ready}");
+            let namespaces = spoken.iter().any(|line| line.contains("user namespaces"));
+            panic!(
+                "{}: the dashboard said {spoken:?}",
+                if namespaces {
+                    USER_NAMESPACES_NEEDED
+                } else {
+                    "the dashboard ended before it was ready"
+                }
+            );
         })
         .await;
         tokio::spawn(async move { while let Ok(Some(_)) = lines.next_line().await {} });

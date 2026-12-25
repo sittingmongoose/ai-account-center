@@ -142,9 +142,12 @@ account read there already shows it as a row with what was read. Two accounts
 that way, or one beside a saved copy, do not each get a row of their own yet;
 Sign in again and Remove act on a saved copy. The page reads that computer's own
 Antigravity entry in the account list; when the list has no such entry, no row is
-made for that computer and nothing is added in its place. A login that cannot be
-confirmed is asked about again only after ten minutes or once its file has
-changed, so a dead one does not hold up the readings of that computer. Clicking
+made for that computer and nothing is added in its place. A login that `agy` or Google says no to is asked about
+again only after ten minutes or once its file has changed, so a dead one does
+not hold up the readings of that computer. One that could not be answered at
+all, because `agy` hung, Google could not be reached or anything else went
+wrong, is asked about again at the next reading, so such a reading can cost
+that wait of up to about eight seconds. Clicking
 Sign in again while an earlier sign-in is still being cleaned up is accepted and
 waits behind that clean-up; two sign-ins of one account still never run at the same time, and the
 waiting one can be cancelled at once, before it starts anything. The panel shows

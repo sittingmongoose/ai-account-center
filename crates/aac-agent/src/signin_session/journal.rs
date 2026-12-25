@@ -122,7 +122,6 @@ impl Journal {
         })
     }
 
-    /// The CCS root this journal keeps its jobs under.
     pub(super) fn root(&self) -> &Path {
         &self.root
     }
@@ -420,7 +419,6 @@ fn kill_stray(root: &Path, entry: &Entry) {
     }
 }
 
-/// The id of this entry's job, which names the home its sign-in was staged in.
 #[cfg(unix)]
 pub(super) fn job_of(entry: &Entry) -> Option<String> {
     let job = entry.job["id"].as_str()?;

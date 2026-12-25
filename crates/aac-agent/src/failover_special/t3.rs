@@ -86,9 +86,14 @@ impl Login {
         agy_native(&self.value).filter(|credential| !credential.refresh.is_empty())
     }
 
+    fn place(&self) -> &str {
+        self.folder.as_deref().unwrap_or("native")
+    }
+
     fn key(&self) -> Option<String> {
+        let place = self.place();
         self.credential()
-            .map(|credential| sha256_hex(format!("antigravity-t3:{}", credential.refresh)))
+            .map(|credential| sha256_hex(format!("antigravity-t3:{place}:{}", credential.refresh)))
     }
 
     fn email(&self) -> Option<String> {
@@ -192,9 +197,6 @@ fn logins(home: &Path, tracker: &mut ReadTracker) -> Vec<Login> {
     found
 }
 
-/// The account of `agy`'s own login, confirmed by the same step as a T3 login: Google's answer
-/// about the token the file holds, matched against the e-mail the file names. `None` while that
-/// login is unconfirmed, so a reader can say so instead of guessing from the file.
 pub(crate) fn native_confirmed(home: &Path, now_ms: f64) -> Option<(String, String, String)> {
     let raw = strict_read(home, Path::new(AGY_NATIVE), 16_384).ok()?;
     let login = Login {
@@ -211,10 +213,9 @@ pub(crate) fn native_confirmed(home: &Path, now_ms: f64) -> Option<(String, Stri
     ))
 }
 
-/// What reading `agy`'s own login came to: no such file, a file that cannot be read, a file no
-/// confirmation covers, or the account Google confirmed for the token the file holds.
 pub(crate) enum NativeLogin {
     Absent,
+    NotALogin,
     Unreadable,
     Unconfirmed,
     Confirmed(Box<ConfirmedNative>),
@@ -237,8 +238,9 @@ pub(crate) fn native_login(home: &Path, env: &SpecialEnv<'_>) -> NativeLogin {
     let Some(value) = decode_strict_json_object(&raw) else {
         return NativeLogin::Unreadable;
     };
-    let Some(credential) = agy_native(&value) else {
-        return NativeLogin::Unreadable;
+    let Some(credential) = agy_native(&value).filter(|credential| !credential.refresh.is_empty())
+    else {
+        return NativeLogin::NotALogin;
     };
     let login = Login {
         folder: None,
@@ -380,9 +382,6 @@ fn write_refusals(directory: &Path, refusals: &BTreeMap<String, Refusal>) {
     let _ = aac_files::share::write_atomically(directory, REFUSALS, &body, 0o600);
 }
 
-/// Whether this login was already asked about, in this very shape, a moment ago: a computer whose
-/// login is dead is not asked again in every reading of it, but only after a while or once the file
-/// itself changed.
 fn refused_recently(refusals: &BTreeMap<String, Refusal>, login: &Login, now_ms: f64) -> bool {
     let Some(key) = login.key() else {
         return false;
@@ -1242,17 +1241,17 @@ mod tests {
             "an unconfirmed login is never listed: {found:?}"
         );
         assert_eq!(
-            found.incomplete_selectors,
+            found.unconfirmed_selectors,
             vec!["discover".to_owned()],
-            "and only the discover row says so: {found:?}"
+            "and only the discover row says its account is unknown: {found:?}"
+        );
+        assert!(
+            found.incomplete_selectors.is_empty(),
+            "a readable login is no unread store: {found:?}"
         );
         assert_eq!(
             found.read_failures, 0,
             "a readable login is no unreadable reading: {found:?}"
-        );
-        assert!(
-            found.incomplete_selectors.contains(&"discover".to_owned()),
-            "the discover reading is incomplete, not silently empty: {found:?}"
         );
     }
 

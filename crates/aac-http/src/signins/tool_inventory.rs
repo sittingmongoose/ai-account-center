@@ -124,6 +124,22 @@ pub(crate) fn project(answer: &Value, provider: ToolProvider, now: i64) -> Optio
             .collect::<Option<Vec<_>>>()?,
     };
     let mut rows = BTreeMap::<_, ToolLogin>::new();
+    if provider == ToolProvider::Antigravity
+        && answer
+            .get("unconfirmedSelectors")
+            .and_then(Value::as_array)
+            .is_some_and(|list| list.iter().any(|selector| selector == "discover"))
+    {
+        rows.insert(
+            (None, Location::AntigravityCli),
+            ToolLogin {
+                account: None,
+                location: Location::AntigravityCli,
+                ends_at: None,
+                changed_at: None,
+            },
+        );
+    }
     for wire in items {
         let login = sanitize(wire, provider, now)?;
         let account = login.account.as_ref().map(|account| account.to_lowercase());
@@ -215,6 +231,40 @@ mod tests {
             "candidates": vec![Value::Null; rows.len()],
             "loginInventory": rows
         })
+    }
+
+    #[test]
+    fn a_login_the_tool_could_not_confirm_is_shown_as_unknown_beside_the_others() {
+        let mut value = answer(&[json!({"location":"t3-home","account":"person@example.com"})]);
+        value["unconfirmedSelectors"] = json!(["discover"]);
+        let rows = project(&value, ToolProvider::Antigravity, NOW).expect("the others are listed");
+        assert_eq!(rows.len(), 2, "{rows:?}");
+        assert!(
+            rows.iter()
+                .any(|row| row.account.as_deref() == Some("person@example.com")),
+            "the confirmed login is listed: {rows:?}"
+        );
+        assert_eq!(
+            rows.iter()
+                .find(|row| row.location == Location::AntigravityCli)
+                .and_then(|row| row.account.clone()),
+            None,
+            "the tool's own login is listed with no account: {rows:?}"
+        );
+
+        value["unconfirmedSelectors"] = json!([]);
+        let rows = project(&value, ToolProvider::Antigravity, NOW).expect("one login listed");
+        assert_eq!(
+            rows.len(),
+            1,
+            "an older agent names no unknown login: {rows:?}"
+        );
+
+        value["incompleteSelectors"] = json!(["discover"]);
+        assert!(
+            project(&value, ToolProvider::Antigravity, NOW).is_none(),
+            "a store that could not be read still withholds the whole list"
+        );
     }
 
     #[test]

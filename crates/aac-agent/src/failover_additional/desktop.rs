@@ -62,6 +62,7 @@ pub(crate) struct ReadTracker {
     total_failures: usize,
     attributed_failures: usize,
     incomplete_selectors: BTreeSet<String>,
+    unconfirmed_selectors: BTreeSet<String>,
     explained_stack: Vec<usize>,
 }
 
@@ -74,10 +75,26 @@ impl ReadTracker {
         self.total_failures
     }
 
-    /// A reading that could not name its account although nothing failed to be read: the selector
-    /// is incomplete, and no reading of this computer counts as unreadable because of it.
     pub(crate) fn note_incomplete(&mut self, selector: &str) {
         self.incomplete_selectors.insert(selector.to_owned());
+    }
+
+    pub(crate) fn note_unconfirmed(&mut self, selector: &str) {
+        self.unconfirmed_selectors.insert(selector.to_owned());
+    }
+
+    pub(crate) fn unconfirmed_selectors(&self) -> Vec<String> {
+        let valid: Vec<String> = self
+            .unconfirmed_selectors
+            .iter()
+            .filter(|s| SELECTOR_FAMILY_RE.is_match(s) || SELECTOR_EXACT_RE.is_match(s))
+            .cloned()
+            .collect();
+        if valid.len() > 128 {
+            vec!["*".to_owned()]
+        } else {
+            valid
+        }
     }
 
     pub(crate) fn attribute<R>(

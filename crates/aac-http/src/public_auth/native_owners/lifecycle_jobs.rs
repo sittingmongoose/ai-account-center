@@ -771,9 +771,6 @@ fn incoming(frame: &Value, expected: &DashboardSignInJob) -> Option<DashboardSig
     Some(job)
 }
 
-/// Whether the run that holds this provider's turn may start the sign-in, `Err(Some(job))` when it
-/// must publish that end instead, and `Err(None)` when it is already ended and published. A sign-in
-/// cancelled or expired while it waited behind an earlier one never starts a program of its own.
 fn stopped_before_starting(record: &mut Record) -> Result<(), Option<DashboardSignInJob>> {
     if record.finished_at.is_some() {
         return Err(None);

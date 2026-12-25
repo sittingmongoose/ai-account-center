@@ -563,9 +563,9 @@ fn discover_antigravity(
 ) -> Vec<Value> {
     let mut result = Vec::new();
     match t3::native_login(home, env) {
-        t3::NativeLogin::Absent => {}
+        t3::NativeLogin::Absent | t3::NativeLogin::NotALogin => {}
         t3::NativeLogin::Unreadable => tracker.record_failure(),
-        t3::NativeLogin::Unconfirmed => tracker.note_incomplete("discover"),
+        t3::NativeLogin::Unconfirmed => tracker.note_unconfirmed("discover"),
         t3::NativeLogin::Confirmed(confirmed) => {
             let t3::ConfirmedNative {
                 raw,
@@ -582,7 +582,7 @@ fn discover_antigravity(
                     credential,
                     None,
                 )),
-                None => tracker.note_incomplete("discover"),
+                None => tracker.note_unconfirmed("discover"),
             }
         }
     }
@@ -801,6 +801,7 @@ pub fn inventory_with(
     InventoryResult {
         candidates,
         incomplete_selectors: tracker.incomplete_selectors(),
+        unconfirmed_selectors: tracker.unconfirmed_selectors(),
         read_failures: tracker.total_failures(),
     }
 }
@@ -829,16 +830,11 @@ pub fn confirmed_native_login(home: &Path, now_ms: f64) -> Option<ConfirmedAccou
     })
 }
 
-/// The account one raw login belongs to, confirmed with Google by the same step a page sign-in's
-/// account goes through, and stored for the login found on this computer.
 pub async fn confirm_login_account(
     home: &Path,
     raw: &[u8],
     env: &SpecialEnv<'_>,
 ) -> Option<ConfirmedAccount> {
-    if parse_special_provider("antigravity") != Some(ProviderId::Antigravity) {
-        return None;
-    }
     let account = t3::account_of(home, env, raw).await?;
     Some(ConfirmedAccount {
         email: account.email,

@@ -56,7 +56,11 @@ pub fn group_members(pgid: u32) -> Option<Vec<u32>> {
         let Some(group) = fields.next().and_then(|field| field.parse::<u32>().ok()) else {
             continue;
         };
-        if group == pgid {
+        let ended = rest
+            .split_whitespace()
+            .next()
+            .is_some_and(|state| matches!(state, "Z" | "X" | "x"));
+        if group == pgid && !ended {
             members.push(pid);
         }
     }

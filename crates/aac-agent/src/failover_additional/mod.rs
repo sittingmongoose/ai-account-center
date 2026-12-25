@@ -50,6 +50,8 @@ pub struct InventoryResult {
     pub candidates: Vec<Value>,
     /// Sorted, bounded selectors whose store could not be read (`["*"]` when unattributed).
     pub incomplete_selectors: Vec<String>,
+    /// Sorted, bounded selectors that were read but could not name their account.
+    pub unconfirmed_selectors: Vec<String>,
     /// Total counted read failures observed during this pass.
     pub read_failures: usize,
 }
@@ -60,6 +62,7 @@ impl InventoryResult {
         Self {
             candidates: Vec::new(),
             incomplete_selectors: Vec::new(),
+            unconfirmed_selectors: Vec::new(),
             read_failures: 0,
         }
     }
@@ -69,6 +72,9 @@ impl InventoryResult {
         let mut out = json!({ "candidates": self.candidates });
         if !self.incomplete_selectors.is_empty() {
             out["incompleteSelectors"] = json!(self.incomplete_selectors);
+        }
+        if !self.unconfirmed_selectors.is_empty() {
+            out["unconfirmedSelectors"] = json!(self.unconfirmed_selectors);
         }
         out
     }
@@ -806,6 +812,7 @@ pub fn inventory_with(
     InventoryResult {
         candidates,
         incomplete_selectors: tracker.incomplete_selectors(),
+        unconfirmed_selectors: tracker.unconfirmed_selectors(),
         read_failures: tracker.total_failures(),
     }
 }

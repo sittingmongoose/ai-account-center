@@ -407,6 +407,7 @@ fn classify_error_text(exit_code: Option<i32>, text: &str) -> AgyUsageOutcome {
         || lower.contains("not signed in")
         || lower.contains("authentication required")
         || lower.contains("unauthenticated")
+        || lower.contains("invalid_grant")
     {
         return AgyUsageOutcome::NotSignedIn;
     }
