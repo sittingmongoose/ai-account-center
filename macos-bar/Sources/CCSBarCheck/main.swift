@@ -1416,7 +1416,6 @@ private struct TrayTable: Decodable {
     let row: [Shown]?
     let meters: [Shown]
     let amounts: [Shown]
-    let badge: String?
   }
 
   let now: String
@@ -1482,13 +1481,6 @@ private func checkSharedTrayTable() throws {
 
   for entry in table.usage {
     let account = table.rows[entry.name]!
-    if let badge = entry.badge {
-      let datum = try JSONSerialization.data(withJSONObject: [
-        "schemaVersion": 1, "updatedAt": table.now, "accounts": [try TrayTable.object(entry.name)],
-      ])
-      let row = try JSONDecoder().decode(AccountDashboard.self, from: datum).providerGroups.first
-      same("\(entry.name) badge", row?.statusLabel ?? "", badge)
-    }
     if let note = entry.note, let row = entry.row {
       let glance = account.glanceWindows
       same("\(entry.name) row", glance.map { [$0.key, $0.glanceText(provider: account.provider) ?? readingText($0)] },
@@ -1523,6 +1515,22 @@ private func checkSharedTrayTable() throws {
   }
   for line in different { print("DIFF \(line)") }
   try expect(different.isEmpty, "The tray differs from the shared table:\n" + different.joined(separator: "\n"))
+
+  func groupWord(_ row: [String: Any]) throws -> String {
+    let datum = try JSONSerialization.data(withJSONObject: [
+      "schemaVersion": 1, "updatedAt": table.now, "accounts": [row],
+    ])
+    return try JSONDecoder().decode(AccountDashboard.self, from: datum).providerGroups.first?.statusLabel ?? ""
+  }
+  var refusedKey = try TrayTable.object("muse-signed-out")
+  refusedKey["badge"] = "New key needed"
+  try expect(try groupWord(refusedKey) == "New key needed",
+    "a refused key's group shows \(try groupWord(refusedKey))")
+  var realSignIn = try TrayTable.object("muse-signed-out")
+  realSignIn["badge"] = NSNull()
+  try expect(try groupWord(realSignIn) == "Sign-in needed",
+    "a real sign-in's group shows \(try groupWord(realSignIn))")
+  print("mac tray badges: a refused key reads New key needed, a real sign-in Sign-in needed")
 }
 
 private func checkCompactList() throws {

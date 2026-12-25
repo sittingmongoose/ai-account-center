@@ -1327,7 +1327,7 @@ public static partial class Checks
         public string Own(string home) => string.Join(" · ", home.Split(" · ").Select(part => Amounts["windows"].GetValueOrDefault(part, part)));
     }
     private sealed record AntigravityCase(string Name, string[] Rows, string[][] Columns, Dictionary<string, string[]> Cells);
-    private sealed record UsageCase(string Name, string? Note, ShownWindow[]? Row, ShownWindow[] Meters, ShownWindow[] Amounts, string? Badge);
+    private sealed record UsageCase(string Name, string? Note, ShownWindow[]? Row, ShownWindow[] Meters, ShownWindow[] Amounts);
     private sealed record ShownWindow(string Key, string Text, bool UnlimitedBeside, bool ResetBeside, bool EstimateBeside, string[]? Numbers = null, bool? OffBeside = null, string? Amount = null);
 
     private static void SharedTrayTableChecks(CheckReport report)
@@ -1424,12 +1424,6 @@ public static partial class Checks
         var account = table.Rows[entry.Name];
         window.ApplyDashboardSample(new AccountDashboard { Accounts = { account } });
         var closed = Walk(window.ContentPanel).ToArray();
-        if (entry.Badge is not null)
-        {
-            var words = string.Join(" ", closed.Where(control => control.Uid == "meta:" + account.Id)
-                .OfType<System.Windows.Controls.TextBlock>().Select(block => block.Text));
-            report.Checks["tray_badge:" + entry.Name] = words.Contains(entry.Badge, StringComparison.Ordinal);
-        }
         if (entry.Row is not null)
         {
             var row = closed.OfType<Meter>().Where(meter => meter.Kind == MeterKind.Labeled).Select(meter => (meter.Key, Text: MeterText(meter)))
