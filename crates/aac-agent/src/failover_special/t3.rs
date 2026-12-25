@@ -177,19 +177,15 @@ fn logins(home: &Path, tracker: &mut ReadTracker) -> Vec<Login> {
             Err(StrictErr::Failed) => tracker.record_failure(),
         }
     }
-    if found.len() < MAX_LOGINS {
-        match strict_read(home, Path::new(AGY_NATIVE), 16_384) {
-            Ok(raw) => match decode_strict_json_object(&raw) {
-                Some(value) => found.push(Login {
-                    folder: None,
-                    raw,
-                    value,
-                }),
-                None => tracker.record_failure(),
-            },
-            Err(StrictErr::Missing) => {}
-            Err(StrictErr::Failed) => tracker.record_failure(),
-        }
+    if found.len() < MAX_LOGINS
+        && let Ok(raw) = strict_read(home, Path::new(AGY_NATIVE), 16_384)
+        && let Some(value) = decode_strict_json_object(&raw)
+    {
+        found.push(Login {
+            folder: None,
+            raw,
+            value,
+        });
     }
     found
 }
@@ -213,9 +209,50 @@ pub(crate) fn native_confirmed(home: &Path, now_ms: f64) -> Option<(String, Stri
     ))
 }
 
-pub(crate) fn native_identity(home: &Path, env: &SpecialEnv<'_>) -> Option<(String, String)> {
-    let (email, subject, _) = native_confirmed(home, now_unix_secs(env.now_secs) * 1000.0)?;
-    agy_identity(Some(&json!(email)), Some(&json!(subject)))
+/// What reading `agy`'s own login came to: no such file, a file that cannot be read, a file no
+/// confirmation covers, or the account Google confirmed for the token the file holds.
+pub(crate) enum NativeLogin {
+    Absent,
+    Unreadable,
+    Unconfirmed,
+    Confirmed {
+        raw: Vec<u8>,
+        credential: Credential,
+        email: String,
+        subject: String,
+    },
+}
+
+pub(crate) fn native_login(home: &Path, env: &SpecialEnv<'_>) -> NativeLogin {
+    let raw = match strict_read(home, Path::new(AGY_NATIVE), 16_384) {
+        Ok(raw) => raw,
+        Err(StrictErr::Missing) => return NativeLogin::Absent,
+        Err(StrictErr::Failed) => return NativeLogin::Unreadable,
+    };
+    let Some(value) = decode_strict_json_object(&raw) else {
+        return NativeLogin::Unreadable;
+    };
+    let Some(credential) = agy_native(&value) else {
+        return NativeLogin::Unreadable;
+    };
+    let login = Login {
+        folder: None,
+        value,
+        raw: raw.clone(),
+    };
+    let now_ms = now_unix_secs(env.now_secs) * 1000.0;
+    let proof = read_proofs(home)
+        .ok()
+        .and_then(|proofs| login.proof(&proofs, now_ms).cloned());
+    match proof {
+        Some(proof) => NativeLogin::Confirmed {
+            raw,
+            credential,
+            email: proof.email,
+            subject: proof.subject,
+        },
+        None => NativeLogin::Unconfirmed,
+    }
 }
 
 pub(crate) fn agy_token(value: &Value) -> Option<String> {
@@ -773,6 +810,61 @@ mod tests {
             .collect()
     }
 
+    fn fake_agy_that_needs_its_full_time(directory: &Path) -> PathBuf {
+        fs::create_dir_all(directory).expect("fake agy directory");
+        fs::set_permissions(directory, fs::Permissions::from_mode(0o755))
+            .expect("fake agy directory mode");
+        let script = format!("#!/bin/sh\nsleep 8\nprintf '%s' '{}'\n", usage_json());
+        let binary = directory.join("agy");
+        aac_test_support::write_executable(&binary, script.as_bytes(), 0o700).expect("fake agy");
+        binary
+    }
+
+    async fn measured_inventory(home: &Path, env: &SpecialEnv<'_>) -> u128 {
+        let started = std::time::Instant::now();
+        crate::failover_special::prepare("antigravity", home, env).await;
+        let _ = listed(home, env);
+        started.elapsed().as_millis()
+    }
+
+    #[tokio::test]
+    async fn measure_what_a_dead_login_costs_a_reading() {
+        let (_kept, agy_home) = fixture_home();
+        let slow = fake_agy_that_needs_its_full_time(&agy_home.join("fake-agy"));
+        let google = Google::new(Vec::new());
+        let env = SpecialEnv {
+            now_secs: Some(NOW),
+            agy_binary: Some(slow),
+            identity: Some(&google),
+            ..SpecialEnv::default()
+        };
+
+        let (_live_dir, live) = fixture_home();
+        sign_in(&live, "access-live", "refresh-live", LATER);
+        let live_ms = measured_inventory(&live, &env).await;
+
+        let (_own_dir, own) = fixture_home();
+        sign_in(&own, "access-live", "refresh-live", LATER);
+        agys_own_login(&own, "dead-access", "dead-refresh", EARLIER);
+        let own_ms = measured_inventory(&own, &env).await;
+
+        let (_t3_dir, dead) = fixture_home();
+        sign_in(&dead, "dead-access", "dead-refresh", EARLIER);
+        let t3_ms = measured_inventory(&dead, &env).await;
+
+        println!(
+            "ONE INVENTORY: a live login {live_ms} ms, a dead agy own login {own_ms} ms, a dead T3 login {t3_ms} ms"
+        );
+        assert!(
+            live_ms < 2_000,
+            "a live login costs no renewal: {live_ms} ms"
+        );
+        assert!(
+            own_ms < 20_000 && t3_ms < 20_000,
+            "a dead login never outlasts the confirmation budget: own {own_ms} ms, t3 {t3_ms} ms"
+        );
+    }
+
     #[tokio::test]
     async fn agys_own_login_is_listed_once_google_confirms_its_account() {
         let (_dir, home) = fixture_home();
@@ -817,9 +909,14 @@ mod tests {
             0,
             "an unconfirmed login is never listed: {found:?}"
         );
-        assert!(
-            found.read_failures > 0,
-            "and the reading says so: {found:?}"
+        assert_eq!(
+            found.incomplete_selectors,
+            vec!["discover".to_owned()],
+            "and only the discover row says so: {found:?}"
+        );
+        assert_eq!(
+            found.read_failures, 0,
+            "a readable login is no unreadable reading: {found:?}"
         );
         assert!(
             found.incomplete_selectors.contains(&"discover".to_owned()),

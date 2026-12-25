@@ -74,6 +74,12 @@ impl ReadTracker {
         self.total_failures
     }
 
+    /// A reading that could not name its account although nothing failed to be read: the selector
+    /// is incomplete, and no reading of this computer counts as unreadable because of it.
+    pub(crate) fn note_incomplete(&mut self, selector: &str) {
+        self.incomplete_selectors.insert(selector.to_owned());
+    }
+
     pub(crate) fn attribute<R>(
         &mut self,
         selectors: &[String],

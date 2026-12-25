@@ -495,12 +495,12 @@ pub fn signal_group(pgid: u32, signal: nix::sys::signal::Signal) -> bool {
     }
 }
 
-/// Whether every program left in group `pgid` names `staging` in its own environment or its own
-/// command line, which is what a program started for that staged home carries. A group is never
-/// signalled on its number alone, and a computer that cannot list a group's programs proves
-/// nothing: the answer is then no.
+/// Whether every program left in group `pgid` names, in its own environment or its own command
+/// line, the home this job's sign-in was staged in: a path below `root` whose last part ends with
+/// `-job`. A group is never signalled on its number alone, and a computer that cannot list a
+/// group's programs proves nothing: the answer is then no.
 #[cfg(unix)]
-pub fn group_staged_at(pgid: u32, staging: &Path) -> bool {
+pub fn group_names_the_job(pgid: u32, root: &Path, job: &str) -> bool {
     if !group_alive(pgid) {
         return false;
     }
@@ -512,7 +512,7 @@ pub fn group_staged_at(pgid: u32, staging: &Path) -> bool {
     }
     members
         .iter()
-        .all(|member| aac_files::process::names_path(*member, staging))
+        .all(|member| aac_files::process::names_home_of(*member, root, job))
 }
 
 /// Whether a process group still exists (`killpg` with no signal).

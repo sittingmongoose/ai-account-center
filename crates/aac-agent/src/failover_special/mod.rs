@@ -562,27 +562,26 @@ fn discover_antigravity(
     tracker: &mut ReadTracker,
 ) -> Vec<Value> {
     let mut result = Vec::new();
-    match strict_read(home, Path::new(AGY_NATIVE), 16_384) {
-        Ok(raw) => match decode_strict_json_object(&raw) {
-            Some(value) => {
-                if let Some(cred) = agy_native(&value) {
-                    match t3::native_identity(home, env) {
-                        Some(ident) => result.push(agy_candidate(
-                            "native",
-                            vec!["discover".to_owned()],
-                            ident,
-                            sha256_hex(&raw),
-                            cred,
-                            None,
-                        )),
-                        None => tracker.record_failure(),
-                    }
-                }
-            }
-            None => tracker.record_failure(),
+    match t3::native_login(home, env) {
+        t3::NativeLogin::Absent => {}
+        t3::NativeLogin::Unreadable => tracker.record_failure(),
+        t3::NativeLogin::Unconfirmed => tracker.note_incomplete("discover"),
+        t3::NativeLogin::Confirmed {
+            raw,
+            credential,
+            email,
+            subject,
+        } => match agy_identity(Some(&json!(email)), Some(&json!(subject))) {
+            Some(identity) => result.push(agy_candidate(
+                "native",
+                vec!["discover".to_owned()],
+                identity,
+                sha256_hex(&raw),
+                credential,
+                None,
+            )),
+            None => tracker.note_incomplete("discover"),
         },
-        Err(StrictErr::Missing) => {}
-        Err(StrictErr::Failed) => tracker.record_failure(),
     }
 
     match strict_path(home, Path::new(".omp/agent/agent.db")) {

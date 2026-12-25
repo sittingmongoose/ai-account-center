@@ -318,6 +318,96 @@ async fn antigravity_signin_again_is_accepted_over_this_dashboards_own_clean_up_
     );
 }
 
+async fn waits_for_the_earlier_clean_up(world: &mut World) -> (HeldAnswer, String) {
+    let _first_ends = end_of_the_program_holding(&world.login_home.join("alive"));
+    let held = world.hold_the_answer_to(r#""action":"discard""#);
+    let first = world.antigravity_waiting_for_the_code().await;
+    world.paste(&first, "good-code").await;
+    let done = world.job(&first, &["succeeded"]).await;
+    assert_eq!(done["result"]["email"], AGY_EMAIL, "{done}");
+    held.arrived().await;
+
+    let (status, body) = world
+        .post("/api/accounts/antigravity:profile:alpha/signin-again")
+        .await;
+    assert_eq!(
+        status,
+        StatusCode::ACCEPTED,
+        "a click during the clean-up is accepted: {body}"
+    );
+    let second = body["job"]["id"].as_str().expect("job id").to_owned();
+    assert_eq!(
+        body["job"]["state"], "starting",
+        "and it says it has not started: {body}"
+    );
+    (held, second)
+}
+
+#[tokio::test]
+async fn antigravity_signin_again_waits_until_the_earlier_clean_up_has_ended() {
+    let mut world = World::open(LoginOn::AnotherComputer).await;
+    world.google_answers_for(AGY_EMAIL, "new");
+    let (held, second) = waits_for_the_earlier_clean_up(&mut world).await;
+
+    let (status, job) = world
+        .get(&format!("/api/accounts/signin-jobs/{second}"))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{job}");
+    assert_eq!(
+        job["state"], "starting",
+        "no second program runs before the first clean-up has answered: {job}"
+    );
+
+    let second_ends = end_of_the_program_holding(&world.login_home.join("alive"));
+    held.deliver().await;
+    let waiting = world.job(&second, &["awaiting_code"]).await;
+    assert_eq!(
+        waiting["verification"]["url"], AGY_PAGE,
+        "and then it shows its own page: {waiting}"
+    );
+
+    world
+        .post(&format!("/api/accounts/signin-jobs/{second}/cancel"))
+        .await;
+    world.job(&second, &["cancelled"]).await;
+    world.staged_login_discarded().await;
+    within("the second program's end", second_ends)
+        .await
+        .unwrap();
+    assert_eq!(world.staged_antigravity_homes(), 0);
+}
+
+#[tokio::test]
+async fn antigravity_signin_again_cancelled_while_it_waits_is_ended_at_once() {
+    let mut world = World::open(LoginOn::AnotherComputer).await;
+    world.google_answers_for(AGY_EMAIL, "new");
+    let (held, second) = waits_for_the_earlier_clean_up(&mut world).await;
+
+    let (status, body) = within(
+        "the cancel of a waiting sign-in",
+        world.post(&format!("/api/accounts/signin-jobs/{second}/cancel")),
+    )
+    .await;
+
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        body["state"], "cancelled",
+        "a sign-in cancelled while it waits is ended before it starts: {body}"
+    );
+
+    held.deliver().await;
+    world.staged_login_discarded().await;
+    let (status, job) = world
+        .get(&format!("/api/accounts/signin-jobs/{second}"))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{job}");
+    assert_eq!(
+        job["state"], "cancelled",
+        "and it never starts a program of its own: {job}"
+    );
+    assert_eq!(world.staged_antigravity_homes(), 0);
+}
+
 #[tokio::test]
 async fn antigravity_signin_again_still_refuses_a_marker_of_another_process() {
     let world = World::open(LoginOn::AnotherComputer).await;

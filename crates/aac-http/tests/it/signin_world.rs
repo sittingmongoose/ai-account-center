@@ -134,8 +134,6 @@ if discards:
 sys.exit(status)
 "#;
 
-/// These restart tests give the dashboard its own process numbers, and a computer that forbids user
-/// namespaces fails them here. The message names the need and the setting, and the test never skips.
 const USER_NAMESPACES_NEEDED: &str = "the dashboard was not ready: these restart tests give it its own process numbers, which need user namespaces; Linux allows them again with kernel.apparmor_restrict_unprivileged_userns=0, and a computer that forbids them fails here";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -652,6 +650,21 @@ impl World {
 
     pub(crate) async fn post(&self, path: &str) -> (StatusCode, Value) {
         self.send(path, json!({})).await
+    }
+
+    pub(crate) async fn get(&self, path: &str) -> (StatusCode, Value) {
+        let reply = self
+            .dashboard
+            .client
+            .get(format!("{}{path}", self.dashboard.base))
+            .header(header::ORIGIN, &self.dashboard.base)
+            .header(header::COOKIE, &self.dashboard.cookie)
+            .send()
+            .await
+            .unwrap();
+        let status = reply.status();
+        let body = reply.bytes().await.unwrap();
+        (status, serde_json::from_slice(&body).unwrap())
     }
 
     pub(crate) async fn send(&self, path: &str, body: Value) -> (StatusCode, Value) {

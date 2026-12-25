@@ -548,7 +548,7 @@ fn special_private_storage_permissions_and_symlinks_are_refused() {
     fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
     let loose = special::inventory("antigravity", &home, "ubuntu", None);
     assert!(loose.candidates.is_empty());
-    assert_eq!(loose.incomplete_selectors, vec!["discover", "t3"]);
+    assert_eq!(loose.incomplete_selectors, vec!["discover"]);
 
     fs::remove_file(&file).unwrap();
     let elsewhere = write_private(
@@ -565,7 +565,7 @@ fn special_private_storage_permissions_and_symlinks_are_refused() {
     symlink(&elsewhere, &file).unwrap();
     let linked = special::inventory("antigravity", &home, "ubuntu", None);
     assert!(linked.candidates.is_empty());
-    assert_eq!(linked.incomplete_selectors, vec!["discover", "t3"]);
+    assert_eq!(linked.incomplete_selectors, vec!["discover"]);
 }
 
 #[tokio::test]

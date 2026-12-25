@@ -69,23 +69,36 @@ pub fn group_members(_pgid: u32) -> Option<Vec<u32>> {
     None
 }
 
-/// Whether this program names `staging` in its own environment or its own command line, which is
-/// what a program started for that private home carries. False where the platform keeps no `/proc`.
+/// Whether this program names, in its own environment or its own command line, a path below `root`
+/// whose last part ends with `-job`: the home a sign-in of this job was staged in, such as
+/// `agy-signin/<account>-<job>`, `codex-signin/<account>-<job>` or
+/// `codex-instances/.staging-<job>`. Another job's home in the same folder does not count.
+/// False where the platform keeps no `/proc`.
 #[cfg(target_os = "linux")]
-pub fn names_path(pid: u32, staging: &std::path::Path) -> bool {
+pub fn names_home_of(pid: u32, root: &std::path::Path, job: &str) -> bool {
+    if job.is_empty() {
+        return false;
+    }
+    let suffix = format!("-{job}");
     let names = |file: &str| {
         std::fs::read(format!("/proc/{pid}/{file}"))
             .unwrap_or_default()
             .split(|byte| *byte == 0)
-            .filter_map(|part| std::str::from_utf8(part).ok().map(str::to_owned))
-            .collect::<Vec<String>>()
-            .iter()
+            .filter_map(|part| std::str::from_utf8(part).ok())
             .any(|part| {
-                let value = part
-                    .split_once('=')
-                    .map_or(part.as_str(), |(_, value)| value);
-                std::path::Path::new(value).starts_with(staging)
-                    || std::path::Path::new(part).starts_with(staging)
+                let value = part.split_once('=').map_or(part, |(_, value)| value);
+                [value, part].iter().any(|named| {
+                    std::path::Path::new(named)
+                        .strip_prefix(root)
+                        .is_ok_and(|below| {
+                            below.components().any(|component| {
+                                component
+                                    .as_os_str()
+                                    .to_str()
+                                    .is_some_and(|name| name.ends_with(suffix.as_str()))
+                            })
+                        })
+                })
             })
     };
     names("environ") || names("cmdline")
@@ -93,7 +106,7 @@ pub fn names_path(pid: u32, staging: &std::path::Path) -> bool {
 
 /// The same question where the platform keeps no `/proc`: nothing can be proven.
 #[cfg(not(target_os = "linux"))]
-pub fn names_path(_pid: u32, _staging: &std::path::Path) -> bool {
+pub fn names_home_of(_pid: u32, _root: &std::path::Path, _job: &str) -> bool {
     false
 }
 

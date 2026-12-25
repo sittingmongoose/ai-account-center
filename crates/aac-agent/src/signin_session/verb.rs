@@ -427,7 +427,9 @@ fn cancel(journal: &Journal, job_id: &str) -> Result<Value, Failure> {
 
 #[cfg(unix)]
 fn kill_and_verify(journal: &Journal, entry: &Entry) {
-    use crate::signin_session::process::{STOP_ANSWER, group_alive, group_staged_at, signal_group};
+    use crate::signin_session::process::{
+        STOP_ANSWER, group_alive, group_names_the_job, signal_group,
+    };
     let mut current = entry.clone();
     let wait_until = std::time::Instant::now() + std::time::Duration::from_millis(1_000);
     while current.relay.is_none() && std::time::Instant::now() < wait_until {
@@ -446,12 +448,11 @@ fn kill_and_verify(journal: &Journal, entry: &Entry) {
             .flatten()
             .map(ProcessMark::of)
     });
-    let staged = super::journal::staged_home(journal.root(), &current);
-    if staged
-        .as_deref()
-        .is_some_and(|staged| group_staged_at(relay.pid, staged))
-        || relay.still_runs()
-    {
+    let ours = |pid: u32| {
+        super::journal::job_of(&current)
+            .is_some_and(|job| group_names_the_job(pid, journal.root(), &job))
+    };
+    if ours(relay.pid) || relay.still_runs() {
         signal_group(relay.pid, nix::sys::signal::Signal::SIGTERM);
         let deadline = std::time::Instant::now() + STOP_ANSWER;
         while group_alive(relay.pid) && std::time::Instant::now() < deadline {
@@ -466,11 +467,7 @@ fn kill_and_verify(journal: &Journal, entry: &Entry) {
         }
     }
     if let Some(cli) = cli {
-        if staged
-            .as_deref()
-            .is_some_and(|staged| group_staged_at(cli.pid, staged))
-            || cli.still_runs()
-        {
+        if ours(cli.pid) || cli.still_runs() {
             signal_group(cli.pid, nix::sys::signal::Signal::SIGKILL);
             let deadline = std::time::Instant::now() + std::time::Duration::from_millis(500);
             while cli.still_runs() && std::time::Instant::now() < deadline {

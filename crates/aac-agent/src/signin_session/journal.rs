@@ -390,12 +390,14 @@ impl Journal {
 fn kill_stray(root: &Path, entry: &Entry) {
     #[cfg(unix)]
     {
-        use crate::signin_session::process::{group_staged_at, signal_group};
-        let Some(staged) = staged_home(root, entry) else {
-            return;
+        use crate::signin_session::process::{group_names_the_job, signal_group};
+        let job = job_of(entry);
+        let ours = |pid: u32| {
+            job.as_deref()
+                .is_some_and(|job| group_names_the_job(pid, root, job))
         };
         if let Some(relay) = entry.relay.as_ref()
-            && (relay.still_runs() || group_staged_at(relay.pid, &staged))
+            && (relay.still_runs() || ours(relay.pid))
         {
             signal_group(
                 relay.pid,
@@ -407,7 +409,7 @@ fn kill_stray(root: &Path, entry: &Entry) {
             );
         }
         if let Some(cli) = entry.cli.as_ref()
-            && (cli.still_runs() || group_staged_at(cli.pid, &staged))
+            && (cli.still_runs() || ours(cli.pid))
         {
             signal_group(cli.pid, nix::sys::signal::Signal::SIGKILL);
         }
@@ -418,14 +420,15 @@ fn kill_stray(root: &Path, entry: &Entry) {
     }
 }
 
-/// The folder this job's sign-in was staged under, or `None` when the job stages no home here.
-pub(super) fn staged_home(root: &Path, entry: &Entry) -> Option<PathBuf> {
-    let tool = match entry.job["provider"].as_str()? {
-        "antigravity" => aac_files::profile_staging::SignInTool::Antigravity,
-        "codex" => aac_files::profile_staging::SignInTool::Codex,
-        _ => return None,
-    };
-    Some(aac_files::profile_staging::staging_folder(root, tool))
+/// The id of this entry's job, which names the home its sign-in was staged in.
+#[cfg(unix)]
+pub(super) fn job_of(entry: &Entry) -> Option<String> {
+    let job = entry.job["id"].as_str()?;
+    (!job.is_empty()
+        && job
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_'))
+    .then(|| job.to_owned())
 }
 
 #[cfg(test)]
@@ -522,22 +525,24 @@ mod tests {
 
     #[test]
     #[cfg(target_os = "linux")]
-    fn the_rest_of_a_group_is_ended_when_it_names_the_staged_home() {
+    fn the_rest_of_a_group_is_ended_when_it_names_this_jobs_home() {
         isolated(
-            "signin_session::journal::tests::the_rest_of_a_group_is_ended_when_it_names_the_staged_home",
-            the_rest_of_a_group_is_ended_when_it_names_the_staged_home_cases,
+            "signin_session::journal::tests::the_rest_of_a_group_is_ended_when_it_names_this_jobs_home",
+            the_rest_of_a_group_is_ended_when_it_names_this_jobs_home_cases,
         );
     }
 
     #[cfg(target_os = "linux")]
-    fn the_rest_of_a_group_is_ended_when_it_names_the_staged_home_cases() {
+    fn the_rest_of_a_group_is_ended_when_it_names_this_jobs_home_cases() {
         let dir = private_dir();
-        let staged = aac_files::profile_staging::staging_folder(
+        let job = "job_0123456789abcdef";
+        let home = aac_files::profile_staging::staging_folder(
             dir.path(),
             aac_files::profile_staging::SignInTool::Antigravity,
-        );
-        let member = a_group_whose_first_program_ended(dir.path(), Some(&staged));
-        let mut stray = entry("job_0123456789abcdef", "waiting", std::process::id(), None);
+        )
+        .join(format!("alpha-{job}"));
+        let member = a_group_whose_first_program_ended(dir.path(), Some(&home));
+        let mut stray = entry(job, "waiting", std::process::id(), None);
         stray.job["provider"] = json!("antigravity");
         stray.relay = Some(member.mark);
         kill_stray(dir.path(), &stray);
@@ -558,15 +563,49 @@ mod tests {
 
     #[test]
     #[cfg(target_os = "linux")]
-    fn the_rest_of_a_group_that_names_no_staged_home_is_left_alone() {
+    fn the_rest_of_a_group_that_names_another_jobs_home_is_left_alone() {
         isolated(
-            "signin_session::journal::tests::the_rest_of_a_group_that_names_no_staged_home_is_left_alone",
-            the_rest_of_a_group_that_names_no_staged_home_is_left_alone_cases,
+            "signin_session::journal::tests::the_rest_of_a_group_that_names_another_jobs_home_is_left_alone",
+            the_rest_of_a_group_that_names_another_jobs_home_is_left_alone_cases,
         );
     }
 
     #[cfg(target_os = "linux")]
-    fn the_rest_of_a_group_that_names_no_staged_home_is_left_alone_cases() {
+    fn the_rest_of_a_group_that_names_another_jobs_home_is_left_alone_cases() {
+        let dir = private_dir();
+        let home = aac_files::profile_staging::staging_folder(
+            dir.path(),
+            aac_files::profile_staging::SignInTool::Antigravity,
+        )
+        .join("alpha-job_fedcba9876543210");
+        let member = a_group_whose_first_program_ended(dir.path(), Some(&home));
+        let mut stray = entry("job_0123456789abcdef", "waiting", std::process::id(), None);
+        stray.job["provider"] = json!("antigravity");
+        stray.relay = Some(member.mark);
+        kill_stray(dir.path(), &stray);
+
+        let left_running = still_runs_after(member.pid, std::time::Duration::from_millis(500));
+        crate::signin_session::process::signal_group(
+            member.group,
+            nix::sys::signal::Signal::SIGKILL,
+        );
+        assert!(
+            left_running,
+            "a group that names another job's home is never signalled"
+        );
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn the_rest_of_a_group_that_names_nothing_is_left_alone() {
+        isolated(
+            "signin_session::journal::tests::the_rest_of_a_group_that_names_nothing_is_left_alone",
+            the_rest_of_a_group_that_names_nothing_is_left_alone_cases,
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    fn the_rest_of_a_group_that_names_nothing_is_left_alone_cases() {
         let dir = private_dir();
         let member = a_group_whose_first_program_ended(dir.path(), None);
         let mut stray = entry("job_0123456789abcdef", "waiting", std::process::id(), None);
@@ -580,8 +619,50 @@ mod tests {
         );
         assert!(
             left_running,
-            "a group that names no staged home is never signalled on its number alone"
+            "a group that names no home is never signalled on its number alone"
         );
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn a_crashed_agents_muse_sign_in_is_ended_while_its_recorded_program_runs() {
+        isolated(
+            "signin_session::journal::tests::a_crashed_agents_muse_sign_in_is_ended_while_its_recorded_program_runs",
+            a_crashed_agents_muse_sign_in_is_ended_while_its_recorded_program_runs_cases,
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    fn a_crashed_agents_muse_sign_in_is_ended_while_its_recorded_program_runs_cases() {
+        let dir = private_dir();
+        let (mark, pid, mut child) = a_program_that_still_runs();
+        let mut stray = entry("job_0123456789abcdef", "waiting", std::process::id(), None);
+        stray.job["provider"] = json!("muse");
+        stray.relay = Some(mark);
+        kill_stray(dir.path(), &stray);
+
+        let left_running = still_runs_after(pid, std::time::Duration::from_secs(5));
+        if left_running {
+            crate::signin_session::process::signal_group(pid, nix::sys::signal::Signal::SIGKILL);
+        }
+        let _ = child.wait();
+        assert!(
+            !left_running,
+            "a muse sign-in stages nothing and is still ended by its mark: {pid} still runs"
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    fn a_program_that_still_runs() -> (ProcessMark, u32, std::process::Child) {
+        use std::os::unix::process::CommandExt;
+        let child = std::process::Command::new("/bin/sleep")
+            .arg("120")
+            .process_group(0)
+            .spawn()
+            .expect("the recorded program");
+        let pid = child.id();
+        let mark = ProcessMark::of(pid);
+        (mark, pid, child)
     }
 
     #[cfg(target_os = "linux")]
