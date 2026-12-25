@@ -105,64 +105,73 @@ impl ErrorCode {
     }
 
     /// The fixed message (`SIGNIN_ERROR_MESSAGES`).
-    pub fn message(self) -> &'static str {
+    pub fn message(self) -> String {
+        self.message_on("that computer")
+    }
+
+    /// The fixed message for a sign-in that ran on `computer`, named as it reads in a sentence.
+    pub fn message_on(self, computer: &str) -> String {
         match self {
-            ErrorCode::ToolMissing => "The sign-in tool is not installed on this server.",
+            ErrorCode::ToolMissing => "The sign-in tool is not installed on this server.".into(),
             ErrorCode::UnexpectedOutput => {
                 "The sign-in tool answered in a way this page does not recognize. Nothing was changed."
+                    .into()
             }
             ErrorCode::IdentityMismatch => {
-                "That sign-in belongs to a different account. Nothing was changed."
+                "That sign-in belongs to a different account. Nothing was changed.".into()
             }
             ErrorCode::DuplicateIdentity => {
-                "That account is already saved in another profile. Nothing was changed."
+                "That account is already saved in another profile. Nothing was changed.".into()
             }
-            ErrorCode::Timeout => "The sign-in was not finished in time. Nothing was changed.",
+            ErrorCode::Timeout => {
+                "The sign-in was not finished in time. Nothing was changed.".into()
+            }
             ErrorCode::ProviderDenied => {
-                "The sign-in was not approved, or its code expired. Nothing was changed."
+                "The sign-in was not approved, or its code expired. Nothing was changed.".into()
             }
             ErrorCode::WriteFailed => {
-                "The new sign-in could not be saved safely. Nothing was changed."
+                "The new sign-in could not be saved safely. Nothing was changed.".into()
             }
-            ErrorCode::LiveLoginNotUpdated => {
-                "The new sign-in was saved to its profile, but the live login on this computer could not be updated. Sign in again."
-            }
+            ErrorCode::LiveLoginNotUpdated => format!(
+                "The new sign-in was saved to its profile, but the live login on {computer} could not be updated. Sign in again."
+            ),
             ErrorCode::ServerRestarted => {
-                "The server restarted, so this sign-in stopped. Start it again."
+                "The server restarted, so this sign-in stopped. Start it again.".into()
             }
             ErrorCode::StillRunning => {
                 "A sign-in tool is still running or being stopped. Nothing was changed. Try again in a moment."
+                    .into()
             }
             ErrorCode::ComputerUnreachable => {
-                "The computer with this login could not be reached. Nothing was changed."
+                format!("AAC could not reach {computer}. Nothing was changed.")
             }
             ErrorCode::CodexMissing => {
-                "Codex is not installed on the computer with this login. Nothing was changed."
+                format!("Codex is not installed on {computer}. Nothing was changed.")
             }
-            ErrorCode::InstanceMissing => {
-                "AAC could not tell which T3 Codex instance on that computer is this account's. Sign in to it in T3 once. Nothing was changed."
-            }
+            ErrorCode::InstanceMissing => format!(
+                "AAC could not tell which T3 Codex instance on {computer} is this account's. Sign in to it in T3 once. Nothing was changed."
+            ),
             ErrorCode::LoginsUnreadable => {
-                "The Codex logins on that computer could not be read. Nothing was changed."
+                format!("The Codex logins on {computer} could not be read. Nothing was changed.")
             }
-            ErrorCode::AgentOutdated => {
-                "The AI Account Center helper on that computer is too old for this. Update it there. Nothing was changed."
-            }
-            ErrorCode::InstallUnconfirmed => {
-                "The computer with this login stopped answering while the sign-in was being saved. Check the account before signing in again."
-            }
+            ErrorCode::AgentOutdated => format!(
+                "The AI Account Center helper on {computer} is too old for this. Update it there. Nothing was changed."
+            ),
+            ErrorCode::InstallUnconfirmed => format!(
+                "The sign-in was being saved when {computer} stopped answering. Check the account before signing in again."
+            ),
             ErrorCode::AgyMissing => {
-                "agy is not installed on the computer with this login. Nothing was changed."
+                format!("agy is not installed on {computer}. Nothing was changed.")
             }
             ErrorCode::AccountUnconfirmed => {
-                "Google did not confirm which account that sign-in is. Nothing was changed."
+                "Google did not confirm which account that sign-in is. Nothing was changed.".into()
             }
-            ErrorCode::AgyLoginsUnreadable => {
-                "The Antigravity logins on that computer could not be read. Nothing was changed."
-            }
-            ErrorCode::SavedCopyNotUpdated => {
-                "The login on that computer was renewed, but the saved copy here was not. Sign in again."
-            }
+            ErrorCode::AgyLoginsUnreadable => format!(
+                "The Antigravity logins on {computer} could not be read. Nothing was changed."
+            ),
+            ErrorCode::SavedCopyNotUpdated => format!(
+                "The login on {computer} was renewed, but the saved copy here was not. Sign in again."
+            ),
         }
     }
 }

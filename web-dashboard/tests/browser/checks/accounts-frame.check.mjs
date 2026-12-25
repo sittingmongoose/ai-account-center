@@ -49,7 +49,7 @@ async function antigravitySignInElsewhere(t, size) {
 	await t.until('the Google sign-in page shows', (selector) => document.querySelector(`${selector} .cb-url`)?.textContent === 'https://accounts.google.com/o/oauth2/auth?fixture=a1', flow, { timeout: 15000 });
 	await t.check('the flow has no sideways scroll', await t.page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
 	await t.page.fill(`${flow} .field-input`, '4/0AbCdEf-test-code');
-	const sentence = 'agy is not installed on the computer with this login. Nothing was changed.';
+	const sentence = 'agy is not installed on Nas1. Nothing was changed.';
 	await t.page.click(`${flow} [data-probe="flow-submit:antigravity"]`);
 	await t.until('it waits for the dashboard to save it', (selector) => /Saving the sign-in/.test(document.querySelector(`${selector} .flow-wait`)?.textContent || ''), flow, { timeout: 15000 });
 	server.s.jobs.set('job_00000000000000ab', [{ id: 'job_00000000000000ab', provider: 'antigravity', kind: 'supervised-cli', mode: 'signin-again', accountId: id, state: 'failed', profileName: 'a1', verification: null, result: null, error: { code: 'agy_missing', message: sentence } }]);

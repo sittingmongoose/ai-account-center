@@ -143,6 +143,10 @@ saves its own copy. An added account is saved as a new profile. That computer
 needs `agy` and a current AAC agent, and the page says so when either is missing
 or the computer cannot be reached.
 
+Cancel stops a Codex, Muse or Antigravity sign-in until it changes a login.
+From then on the sign-in finishes and reports what really happened, also when its
+15 minutes run out.
+
 Without a trusted connection, or with no Linux `ubuntu` computer configured,
 both answer with the terminal command on Ubuntu, which the dashboard shows
 verbatim:

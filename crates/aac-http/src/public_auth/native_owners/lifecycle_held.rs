@@ -68,6 +68,10 @@ impl Held {
         }
     }
 
+    pub(super) fn computer_name(&self) -> String {
+        computer_name(self.computer.ssh_host.as_deref())
+    }
+
     pub(super) async fn ask(
         &self,
         agents: &Arc<Agents>,
@@ -137,6 +141,18 @@ impl Held {
     pub(super) async fn discard(&self, agents: &Arc<Agents>, job: &str) {
         let _ = self.ask(agents, Step::Discard, job).await;
     }
+}
+
+pub(super) fn computer_name(named: Option<&str>) -> String {
+    named
+        .or_else(crate::dashboard_host::this_computer)
+        .map_or_else(
+            || "that computer".to_owned(),
+            |name| {
+                let machine = aac_status::computers::exact_computer(name).unwrap_or(name);
+                aac_status::computers::machine_label(machine).to_owned()
+            },
+        )
 }
 
 pub(super) fn row_host(cache: &AccountUsageCache, account: &str) -> Option<String> {

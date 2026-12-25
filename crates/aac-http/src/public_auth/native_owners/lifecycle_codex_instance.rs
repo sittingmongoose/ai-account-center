@@ -1,6 +1,7 @@
 use super::{
     NativeOwners,
     lifecycle_held::{self, Held, Step},
+    lifecycle_jobs::Jobs,
 };
 use crate::{
     agent_transport::{Agents, Selector},
@@ -39,8 +40,12 @@ impl Instance {
     pub(super) async fn install(
         &self,
         agents: &Arc<Agents>,
+        jobs: &Jobs,
         job: &str,
     ) -> Result<Value, ErrorCode> {
+        if !jobs.commit(job) {
+            return Err(ErrorCode::Timeout);
+        }
         let reply = self.held.ask(agents, Step::Install, job).await?;
         Ok(json!({
             "accountId": format!("codex:{}", self.name),

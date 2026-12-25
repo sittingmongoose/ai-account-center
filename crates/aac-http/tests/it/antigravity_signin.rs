@@ -2,12 +2,12 @@
 #![allow(clippy::unwrap_used)]
 
 use crate::signin_world::{
-    AGY_EMAIL, AGY_PAGE, LoginOn, World, antigravity_login, end_of_the_program_holding, private,
-    saved_antigravity_login, within,
+    AGY_EMAIL, AGY_PAGE, HeldAnswer, LoginOn, World, antigravity_login, end_of_the_program_holding,
+    private, saved_antigravity_login, within,
 };
 use reqwest::StatusCode;
 use serde_json::{Value, json};
-use std::fs;
+use std::{fs, os::unix::fs::PermissionsExt};
 
 impl World {
     fn google_answers_for(&self, email: &str, name: &str) {
@@ -37,6 +37,28 @@ impl World {
         let id = body["job"]["id"].as_str().unwrap().to_owned();
         let job = self.job(&id, &["awaiting_code"]).await;
         assert_eq!(job["verification"]["url"], AGY_PAGE, "{job}");
+        id
+    }
+
+    async fn saving_the_renewal(&mut self) -> (String, HeldAnswer) {
+        self.google_answers_for(AGY_EMAIL, "new");
+        let held = self.hold_the_answer_to(r#""action":"install""#);
+        let id = self.antigravity_waiting_for_the_code().await;
+        self.paste(&id, "good-code").await;
+        held.arrived().await;
+        (id, held)
+    }
+
+    async fn add_waiting_for_the_code(&mut self) -> String {
+        let (status, body) = self
+            .send(
+                "/api/accounts/add",
+                json!({"provider": "antigravity", "profileName": "beta"}),
+            )
+            .await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+        let id = body["job"]["id"].as_str().unwrap().to_owned();
+        self.job(&id, &["awaiting_code"]).await;
         id
     }
 
@@ -193,7 +215,8 @@ async fn antigravity_signin_that_loses_its_connection_ends_the_program_and_its_h
     assert!(killed.success());
 
     within("the program's end", ended).await.unwrap();
-    world.job(&id, &["failed"]).await;
+    let job = world.job(&id, &["failed"]).await;
+    assert_eq!(job["error"]["code"], "still_running", "{job}");
     world.staged_login_discarded().await;
     world.assert_nothing_changed();
     assert_eq!(world.staged_antigravity_homes(), 0);
@@ -254,7 +277,7 @@ async fn antigravity_signin_on_a_computer_without_agy_says_so() {
     assert_eq!(error["code"], "agy_missing", "{error}");
     assert_eq!(
         error["message"],
-        "agy is not installed on the computer with this login. Nothing was changed."
+        "agy is not installed on the VM. Nothing was changed."
     );
 }
 
@@ -263,16 +286,8 @@ async fn antigravity_add_saves_a_new_profile_and_leaves_the_logins_there_alone()
     let mut world = World::open(LoginOn::AnotherComputer).await;
     world.google_answers_for("second@example.test", "second");
     let _ended = end_of_the_program_holding(&world.login_home.join("alive"));
+    let id = world.add_waiting_for_the_code().await;
 
-    let (status, body) = world
-        .send(
-            "/api/accounts/add",
-            json!({"provider": "antigravity", "profileName": "beta"}),
-        )
-        .await;
-    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
-    let id = body["job"]["id"].as_str().unwrap().to_owned();
-    world.job(&id, &["awaiting_code"]).await;
     world.paste(&id, "good-code").await;
     let job = world.job(&id, &["succeeded"]).await;
 
@@ -288,4 +303,99 @@ async fn antigravity_add_saves_a_new_profile_and_leaves_the_logins_there_alone()
     assert_eq!(added.len(), 1);
     assert!(added[0].contains("refresh-second"));
     assert_eq!(world.staged_antigravity_homes(), 0);
+}
+
+#[tokio::test]
+async fn antigravity_cancel_while_the_renewal_is_being_saved_still_saves_it() {
+    let mut world = World::open(LoginOn::AnotherComputer).await;
+    let _ended = end_of_the_program_holding(&world.login_home.join("alive"));
+    let (id, held) = world.saving_the_renewal().await;
+    assert_eq!(world.held_login(), antigravity_login(AGY_EMAIL, "new"));
+
+    world.cancel_while_saving(&id).await;
+    held.deliver().await;
+    let job = world.job(&id, &["succeeded", "cancelled", "failed"]).await;
+
+    assert_eq!(job["state"], "succeeded", "{job}");
+    let (revision, copy) = world.saved_copy();
+    assert_eq!(revision, 2);
+    assert!(copy.contains("refresh-new"));
+}
+
+#[tokio::test]
+async fn antigravity_cancel_while_an_add_is_being_saved_adds_nothing() {
+    let mut world = World::open(LoginOn::AnotherComputer).await;
+    world.google_answers_for("second@example.test", "second");
+    let _ended = end_of_the_program_holding(&world.login_home.join("alive"));
+    let held = world.hold_the_answer_to(r#""action":"install""#);
+    let id = world.add_waiting_for_the_code().await;
+    world.paste(&id, "good-code").await;
+    held.arrived().await;
+
+    world.cancel_while_saving(&id).await;
+    held.deliver().await;
+    let job = world.job(&id, &["succeeded", "cancelled", "failed"]).await;
+
+    assert_eq!(job["state"], "cancelled", "{job}");
+    world.assert_nothing_changed();
+    assert!(!world.ccs.join("antigravity-instances/beta").exists());
+}
+
+#[tokio::test]
+async fn antigravity_cancel_does_not_hide_that_agys_own_login_was_not_updated() {
+    let mut world = World::open(LoginOn::AnotherComputer).await;
+    let _ended = end_of_the_program_holding(&world.login_home.join("alive"));
+    let native = world.login_home.join(".gemini/antigravity-cli");
+    private(
+        &native.join("antigravity-oauth-token"),
+        &antigravity_login(AGY_EMAIL, "old"),
+    );
+    fs::set_permissions(&native, fs::Permissions::from_mode(0o500)).unwrap();
+    let (id, held) = world.saving_the_renewal().await;
+
+    world.cancel_while_saving(&id).await;
+    held.deliver().await;
+    let job = world.job(&id, &["succeeded", "cancelled", "failed"]).await;
+
+    fs::set_permissions(&native, fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(job["error"]["code"], "live_login_not_updated", "{job}");
+    assert_eq!(
+        job["error"]["message"],
+        "The new sign-in was saved to its profile, but the live login on the VM could not be \
+         updated. Sign in again."
+    );
+    assert_eq!(world.saved_copy().0, 2);
+}
+
+#[tokio::test]
+async fn antigravity_cancel_does_not_hide_that_the_saved_copy_was_not_updated() {
+    let mut world = World::open(LoginOn::AnotherComputer).await;
+    let _ended = end_of_the_program_holding(&world.login_home.join("alive"));
+    let (id, held) = world.saving_the_renewal().await;
+    private(
+        &world
+            .ccs
+            .join("antigravity-profiles/registry-000000000002.json"),
+        "damaged",
+    );
+
+    world.cancel_while_saving(&id).await;
+    held.deliver().await;
+    let job = world.job(&id, &["succeeded", "cancelled", "failed"]).await;
+
+    assert_eq!(job["error"]["code"], "saved_copy_not_updated", "{job}");
+    assert_eq!(world.held_login(), antigravity_login(AGY_EMAIL, "new"));
+}
+
+#[tokio::test]
+async fn antigravity_cancel_does_not_hide_that_the_install_answer_was_lost() {
+    let mut world = World::open(LoginOn::AnotherComputer).await;
+    let _ended = end_of_the_program_holding(&world.login_home.join("alive"));
+    let (id, held) = world.saving_the_renewal().await;
+
+    world.cancel_while_saving(&id).await;
+    held.lose().await;
+    let job = world.job(&id, &["succeeded", "cancelled", "failed"]).await;
+
+    assert_eq!(job["error"]["code"], "install_unconfirmed", "{job}");
 }

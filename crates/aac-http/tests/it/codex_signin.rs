@@ -104,3 +104,45 @@ async fn codex_signin_relay_also_starts_the_muse_sign_in_on_the_mac() {
     assert_eq!(status, StatusCode::OK, "{body}");
     within("the program's end", ended).await.unwrap();
 }
+
+#[tokio::test]
+async fn codex_cancel_while_the_sign_in_is_being_saved_keeps_what_the_install_said() {
+    for (answer_arrives, expected) in [(true, "succeeded"), (false, "failed")] {
+        let mut world = World::open(LoginOn::AnotherComputer).await;
+        let _ended = end_of_the_program_holding(&world.login_home.join("alive"));
+        let held = world.hold_the_answer_to(r#""action":"install""#);
+        let id = world.waiting_for_the_code("codex:work").await;
+        world.approve().await;
+        held.arrived().await;
+        assert_eq!(world.instance_login(), login("new"));
+
+        world.cancel_while_saving(&id).await;
+        if answer_arrives {
+            held.deliver().await;
+        } else {
+            held.lose().await;
+        }
+        let job = world.job(&id, &["succeeded", "cancelled", "failed"]).await;
+
+        assert_eq!(job["state"], expected, "{job}");
+        if !answer_arrives {
+            assert_eq!(job["error"]["code"], "install_unconfirmed", "{job}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn muse_cancel_after_the_tool_has_signed_in_is_not_reported_as_cancelled() {
+    let mut world = World::open(LoginOn::AnotherComputer).await;
+    let _ended = end_of_the_program_holding(&world.login_home.join("alive"));
+    let held = world.hold_the_answer_to("muse-login-identity");
+    let id = world.waiting_for_the_code("muse:usage").await;
+    world.approve().await;
+    held.arrived().await;
+
+    world.cancel_while_saving(&id).await;
+    held.deliver().await;
+    let job = world.job(&id, &["succeeded", "cancelled", "failed"]).await;
+
+    assert_eq!(job["error"]["code"], "write_failed", "{job}");
+}

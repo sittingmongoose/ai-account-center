@@ -1,7 +1,7 @@
 use super::{
     NativeOwners, lifecycle_antigravity as antigravity, lifecycle_codex as codex,
-    lifecycle_codex_instance as codex_instance, lifecycle_jobs::Jobs, lifecycle_maintenance,
-    lifecycle_registry::codex_cli, recheck,
+    lifecycle_codex_instance as codex_instance, lifecycle_held, lifecycle_jobs::Jobs,
+    lifecycle_maintenance, lifecycle_registry::codex_cli, recheck,
 };
 use crate::{
     account_reads::public_account_id,
@@ -123,6 +123,19 @@ impl Flow {
         }
     }
 
+    pub(super) fn computer_name(&self) -> String {
+        match self {
+            Self::Codex { .. } => lifecycle_held::computer_name(None),
+            Self::CodexInstance(instance) => instance.held.computer_name(),
+            Self::Muse { alias, .. } => lifecycle_held::computer_name(Some(alias)),
+            Self::Antigravity(signin) => signin.computer_name(),
+        }
+    }
+
+    pub(super) fn sign_in_replaces_the_login(&self) -> bool {
+        matches!(self, Self::Muse { .. })
+    }
+
     pub(super) fn origins(&self) -> &'static [&'static str] {
         match self {
             Self::Codex { .. } | Self::CodexInstance(_) => &["https://auth.openai.com"],
@@ -153,11 +166,11 @@ impl Flow {
                 let id = id.to_owned();
                 tokio::task::spawn_blocking(move||{
                     let stamp=storage::iso(now()).ok_or(ErrorCode::WriteFailed)?;
-                    let identity=codex::install(&root,&id,&name,add,&stamp,||jobs.stopped(&id))?;
+                    let identity=codex::install(&root,&id,&name,add,&stamp,||jobs.commit(&id))?;
                     Ok(json!({"accountId":format!("codex:{name}"),"email":identity.email,"plan":identity.plan}))
                 }).await.map_err(|_|ErrorCode::WriteFailed)?
             }
-            Self::CodexInstance(instance) => instance.install(agents, id).await,
+            Self::CodexInstance(instance) => instance.install(agents, &jobs, id).await,
             Self::Muse {
                 source,
                 alias,
@@ -187,7 +200,7 @@ impl Flow {
                     .and_then(|reply| reply["email"].as_str().map(str::to_owned))
                     .ok_or(ErrorCode::WriteFailed)?;
                 let email = email.trim();
-                if jobs.stopped(id) || !signin_callbacks::muse_email_valid(email) {
+                if !signin_callbacks::muse_email_valid(email) {
                     return Err(ErrorCode::WriteFailed);
                 }
                 Ok(json!({"accountId":source.id,"email":email,"plan":null}))

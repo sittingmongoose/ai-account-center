@@ -164,6 +164,10 @@ impl SignIn {
         })
     }
 
+    pub(super) fn computer_name(&self) -> String {
+        self.held.computer_name()
+    }
+
     pub(super) async fn command(
         &mut self,
         agents: &Arc<Agents>,
@@ -184,6 +188,9 @@ impl SignIn {
         jobs: Arc<Jobs>,
         job: &str,
     ) -> Result<Value, ErrorCode> {
+        if !self.add && !jobs.commit(job) {
+            return Err(ErrorCode::Timeout);
+        }
         let reply = self.held.ask(&native.agents, Step::Install, job).await?;
         let proven = reply["credential"]
             .as_str()
@@ -208,7 +215,7 @@ impl SignIn {
         let add = self.add;
         let id = job.to_owned();
         tokio::task::spawn_blocking(move || {
-            save(&root, &name, add, &identity, &bytes, || jobs.stopped(&id))
+            save(&root, &name, add, &identity, &bytes, || jobs.commit(&id))
         })
         .await
         .map_err(|_| after(ErrorCode::WriteFailed))?
@@ -245,16 +252,13 @@ fn save(
     add: bool,
     identity: &LiveIdentity,
     bytes: &[u8],
-    stopped: impl Fn() -> bool,
+    commit: impl Fn() -> bool,
 ) -> Result<(), ErrorCode> {
     let holder = antigravity_holder_record().ok_or(ErrorCode::WriteFailed)?;
     AntigravityMaintenanceLease::initialize(root).map_err(|_| ErrorCode::WriteFailed)?;
     let lease = AntigravityMaintenanceLease::claim(root, holder.as_bytes())
         .map_err(|_| ErrorCode::WriteFailed)?;
     let (previous, parsed) = current(root)?;
-    if stopped() {
-        return Err(ErrorCode::WriteFailed);
-    }
     let profiles = parsed
         .as_ref()
         .map_or(&[][..], |parsed| parsed.profiles.as_slice());
@@ -279,9 +283,6 @@ fn save(
     }) {
         return Err(ErrorCode::DuplicateIdentity);
     }
-    if stopped() {
-        return Err(ErrorCode::Timeout);
-    }
     let started = storage::iso(now).ok_or(ErrorCode::WriteFailed)?;
     let fingerprint = runtime::sha256_hex(bytes);
     let mut next = previous.clone();
@@ -301,13 +302,13 @@ fn save(
             ),
         }),
     );
+    if !commit() {
+        return Err(ErrorCode::Timeout);
+    }
     lease
         .writer()
         .antigravity_credential(root, profile, &fingerprint, bytes)
         .map_err(|_| ErrorCode::WriteFailed)?;
-    if stopped() {
-        return Err(ErrorCode::Timeout);
-    }
     publish(root, &lease, next).ok_or(ErrorCode::WriteFailed)?;
     let previous = existing.map(|record| record.credential.fingerprint.as_str());
     if let Ok(left) = lease

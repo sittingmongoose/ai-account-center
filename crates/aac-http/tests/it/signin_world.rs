@@ -74,11 +74,15 @@ remote = subprocess.Popen(
     stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
 discards = []
 
+holding = []
+
 def send():
     while True:
         chunk = os.read(0, 65536)
         if not chunk:
             break
+        if os.path.exists(HELD) and open(HELD, 'rb').read() in chunk:
+            holding.append(True)
         if b'"action":"discard"' in chunk:
             discards.append(True)
         try:
@@ -96,6 +100,13 @@ def copy(source, target):
         chunk = os.read(source.fileno(), 65536)
         if not chunk:
             return
+        if holding and target == 1:
+            holding.clear()
+            with open(ASKED, 'w') as asked:
+                asked.write('asked\n')
+            with open(RELEASE) as release:
+                if release.readline() == 'lose\n':
+                    os._exit(255)
         try:
             while chunk:
                 chunk = chunk[os.write(target, chunk):]
@@ -180,6 +191,42 @@ pub(crate) async fn within<T>(what: &str, waited: impl Future<Output = T>) -> T 
     tokio::time::timeout(LIMIT, waited)
         .await
         .unwrap_or_else(|_| panic!("timed out: {what}"))
+}
+
+pub(crate) struct HeldAnswer {
+    asked: PathBuf,
+    release: PathBuf,
+}
+
+impl HeldAnswer {
+    pub(crate) async fn arrived(&self) {
+        let asked = self.asked.clone();
+        within(
+            "the held answer",
+            tokio::task::spawn_blocking(move || fs::read_to_string(asked)),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    }
+
+    pub(crate) async fn deliver(self) {
+        self.end("deliver\n").await;
+    }
+
+    pub(crate) async fn lose(self) {
+        self.end("lose\n").await;
+    }
+
+    async fn end(self, word: &'static str) {
+        within(
+            "the release",
+            tokio::task::spawn_blocking(move || fs::write(self.release, word)),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    }
 }
 
 pub(crate) struct World {
@@ -332,6 +379,9 @@ impl World {
         let agy_login = antigravity_logins(&login_home, &ccs);
         let ssh = SSH
             .replace("UNREACHABLE", &json!(root.join("unreachable")).to_string())
+            .replace("HELD", &json!(root.join("held")).to_string())
+            .replace("ASKED", &json!(root.join("asked")).to_string())
+            .replace("RELEASE", &json!(root.join("release")).to_string())
             .replace("CONNECTION", &json!(root.join("connection")).to_string())
             .replace("ENVIRONMENT", &remote_environment.to_string())
             .replace("DISCARDED", &json!(discarded).to_string());
@@ -436,6 +486,25 @@ impl World {
         }
     }
 
+    pub(crate) fn hold_the_answer_to(&self, request: &str) -> HeldAnswer {
+        let held = HeldAnswer {
+            asked: self.scope.join("asked"),
+            release: self.scope.join("release"),
+        };
+        fifo(&held.asked);
+        fifo(&held.release);
+        fs::write(self.scope.join("held"), request).unwrap();
+        held
+    }
+
+    pub(crate) async fn cancel_while_saving(&self, id: &str) {
+        let (status, body) = self
+            .post(&format!("/api/accounts/signin-jobs/{id}/cancel"))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["state"], "verifying", "{body}");
+    }
+
     pub(crate) async fn post(&self, path: &str) -> (StatusCode, Value) {
         self.send(path, json!({})).await
     }
@@ -520,6 +589,7 @@ pub(crate) fn saved_antigravity_login(name: &str) -> String {
 pub(crate) fn antigravity_login(email: &str, name: &str) -> String {
     let mut login: Value = serde_json::from_str(&saved_antigravity_login(name)).unwrap();
     login["id_token_email"] = json!(email);
+    login["token"]["expires_in"] = json!(3599);
     login.to_string()
 }
 
