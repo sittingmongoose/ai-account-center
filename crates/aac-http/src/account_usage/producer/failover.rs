@@ -1,8 +1,7 @@
 use super::claude::manifest_profile;
 use super::{Producer, source_host};
 use crate::account_usage::coordinator::{
-    FailoverCoordinator, FailoverDeps, PrimarySource, UsageFailoverTarget,
-    UsageHost,
+    FailoverCoordinator, FailoverDeps, PrimarySource, UsageFailoverTarget, UsageHost,
 };
 use crate::agent_transport::Agents;
 use crate::collection::Collection;

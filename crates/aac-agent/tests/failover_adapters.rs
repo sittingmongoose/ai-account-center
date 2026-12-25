@@ -3130,7 +3130,8 @@ async fn a_refused_key_says_it_is_a_key_from_every_store_and_a_refused_login_say
 }
 
 #[tokio::test]
-async fn a_candidate_that_does_not_say_which_credential_it_holds_leaves_the_words_to_the_dashboard() {
+async fn a_candidate_that_does_not_say_which_credential_it_holds_leaves_the_words_to_the_dashboard()
+{
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path().canonicalize().unwrap();
     let vars = test_env(&home);

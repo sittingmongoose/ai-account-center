@@ -1612,8 +1612,7 @@ mod refusal_tests {
         )
         .expect("a refusal");
         assert_eq!(
-            elsewhere.message,
-            "The configured account subscription is inactive.",
+            elsewhere.message, "The configured account subscription is inactive.",
             "the sentence is true for any address, not only OpenCode Go"
         );
         assert_eq!(elsewhere.failure_code, Some("inactive_subscription"));

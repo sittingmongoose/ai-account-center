@@ -2216,7 +2216,8 @@ impl FailoverCoordinator {
                 .and_then(Value::as_str)
                 .unwrap_or("")
                 .to_owned();
-            let supersedes_reading = (requires_sign_in && provider != "claude") || subscription_ended;
+            let supersedes_reading =
+                (requires_sign_in && provider != "claude") || subscription_ended;
             if status != "needs_sign_in" && (!has_usage_value(&account) || supersedes_reading) {
                 account["status"] = json!(if requires_sign_in {
                     "needs_sign_in"
@@ -4915,15 +4916,20 @@ mod tests {
                 Some("sign_in"),
                 "Sign in again on the configured source to refresh usage.",
             ),
-            (None, "Sign in again on the configured source to refresh usage."),
+            (
+                None,
+                "Sign in again on the configured source to refresh usage.",
+            ),
         ] {
             let dir = tempfile::tempdir().expect("account root");
             let state = Arc::new(Mutex::new(Refused {
                 now: 1_791_979_200_000.0,
                 reply: Some(refused_row_for(refused)),
             }));
-            let coordinator =
-                FailoverCoordinator::new(Arc::new(Refusing(Arc::clone(&state))), collection_owners());
+            let coordinator = FailoverCoordinator::new(
+                Arc::new(Refusing(Arc::clone(&state))),
+                collection_owners(),
+            );
             let target = peek_target(dir.path().to_owned());
             let template = json!({
                 "id": "opencode-go:acct:2e034ec2", "provider": "opencode-go",
@@ -5008,7 +5014,8 @@ mod tests {
             _headers: &'a [(String, String)],
             _body: Option<&'a [u8]>,
             _text: bool,
-        ) -> Pin<Box<dyn Future<Output = Result<PlanHttpBody, CollectionError>> + Send + 'a>> {
+        ) -> Pin<Box<dyn Future<Output = Result<PlanHttpBody, CollectionError>> + Send + 'a>>
+        {
             Box::pin(async move { Err(self.0.clone()) })
         }
     }
@@ -5034,7 +5041,9 @@ mod tests {
                     return Ok(agent.inventory.clone());
                 }
                 let Some(reply) = agent.reply.clone() else {
-                    return Ok(json!({"version":1,"action":"collect","sample":Value::Null,"failureCode":"provider_error"}));
+                    return Ok(
+                        json!({"version":1,"action":"collect","sample":Value::Null,"failureCode":"provider_error"}),
+                    );
                 };
                 let mut reply = reply;
                 reply["candidate"] = request["candidate"].clone();
@@ -5079,7 +5088,11 @@ mod tests {
             ..Default::default()
         };
         let inventory = inventory_with("opencode-go", &home, "ubuntu", None, &env);
-        let candidate = inventory.candidates.first().cloned().expect("the key auth.json holds");
+        let candidate = inventory
+            .candidates
+            .first()
+            .cloned()
+            .expect("the key auth.json holds");
         assert_eq!(candidate["selectors"][0], "discover");
 
         let replay = PlanReplay(aac_agent::failover_additional::CollectionError {
@@ -5139,8 +5152,7 @@ mod tests {
             "{row}"
         );
         assert_eq!(
-            row["message"],
-            words.message,
+            row["message"], words.message,
             "one sentence, wherever it is produced"
         );
     }

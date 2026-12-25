@@ -5,8 +5,8 @@
 use aac_files::registry::{self, Owners};
 use aac_http::account_usage::coordinator::UsageIdentity;
 use aac_http::account_usage::coordinator::{
-    FailoverCoordinator, FailoverDeps, PrimarySource, UsageFailoverTarget,
-    UsageHost, identity_cooldown_key,
+    FailoverCoordinator, FailoverDeps, PrimarySource, UsageFailoverTarget, UsageHost,
+    identity_cooldown_key,
 };
 use aac_test_support::tempfile;
 #[cfg(unix)]
