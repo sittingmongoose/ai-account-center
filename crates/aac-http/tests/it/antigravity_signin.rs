@@ -282,6 +282,30 @@ async fn antigravity_signin_on_a_computer_without_agy_says_so() {
 }
 
 #[tokio::test]
+async fn antigravity_signin_again_is_accepted_while_a_clean_up_marker_is_still_there() {
+    let mut world = World::open(LoginOn::AnotherComputer).await;
+    let marker = world.ccs.join("antigravity-signin/alpha.running");
+    fs::create_dir_all(marker.parent().expect("marker folder")).expect("marker folder");
+    fs::write(&marker, "a clean-up that has not answered yet").expect("the marker");
+
+    let (status, body) = world
+        .post("/api/accounts/antigravity:profile:alpha/signin-again")
+        .await;
+    assert_eq!(
+        status,
+        StatusCode::ACCEPTED,
+        "a marker left by an ended sign-in no longer refuses the next one: {body}"
+    );
+    let id = body["job"]["id"].as_str().expect("job id").to_owned();
+
+    let job = world.job(&id, &["failed", "succeeded", "cancelled"]).await;
+    assert_eq!(
+        job["state"], "failed",
+        "two sign-ins of one account still never run at the same time: {job}"
+    );
+}
+
+#[tokio::test]
 async fn antigravity_clean_up_that_cannot_finish_is_logged_once_without_a_path() {
     let mut world = World::open(LoginOn::AnotherComputer).await;
     world.google_answers_for(AGY_EMAIL, "new");

@@ -165,6 +165,11 @@ fn signin_leaf(account: &str, job: &str) -> io::Result<String> {
     Ok(name)
 }
 
+/// The folder this root stages `tool` sign-in homes under: `<root>/<tool folder>`.
+pub fn staging_folder(root: &Path, tool: SignInTool) -> PathBuf {
+    root.join(tool.folder())
+}
+
 /// The private home one sign-in job writes into on the computer that keeps the account's login:
 /// `<root>/<tool folder>/<account>-<job>`.
 pub fn signin_path(root: &Path, tool: SignInTool, account: &str, job: &str) -> io::Result<PathBuf> {

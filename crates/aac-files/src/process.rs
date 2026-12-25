@@ -484,3 +484,69 @@ mod tests {
         assert_eq!(std::mem::offset_of!(KUSER_SHARED_DATA, BootId), 0x2C4);
     }
 }
+
+/// The programs whose process group is `pgid`, where `/proc` lists them. `None` on a computer
+/// that cannot list processes, so a caller never takes an empty answer for proof.
+#[cfg(target_os = "linux")]
+pub fn group_members(pgid: u32) -> Option<Vec<u32>> {
+    let mut members = Vec::new();
+    for entry in std::fs::read_dir("/proc").ok()?.flatten() {
+        let Some(pid) = entry
+            .file_name()
+            .to_str()
+            .and_then(|name| name.parse().ok())
+        else {
+            continue;
+        };
+        let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else {
+            continue;
+        };
+        let Some((_, rest)) = stat.rsplit_once(')') else {
+            continue;
+        };
+        let mut fields = rest.split_whitespace();
+        let _state = fields.next();
+        let _parent = fields.next();
+        let Some(group) = fields.next().and_then(|field| field.parse::<u32>().ok()) else {
+            continue;
+        };
+        if group == pgid {
+            members.push(pid);
+        }
+    }
+    Some(members)
+}
+
+/// The same list where the platform keeps no `/proc`: no programs can be proven.
+#[cfg(not(target_os = "linux"))]
+pub fn group_members(_pgid: u32) -> Option<Vec<u32>> {
+    None
+}
+
+/// Whether this program names `staging` in its own environment or its own command line, which is
+/// what a program started for that private home carries. False where the platform keeps no `/proc`.
+#[cfg(target_os = "linux")]
+pub fn names_path(pid: u32, staging: &std::path::Path) -> bool {
+    let names = |file: &str| {
+        std::fs::read(format!("/proc/{pid}/{file}"))
+            .unwrap_or_default()
+            .split(|byte| *byte == 0)
+            .filter_map(|part| std::str::from_utf8(part).ok().map(str::to_owned))
+            .collect::<Vec<String>>()
+            .iter()
+            .any(|part| {
+                let value = part
+                    .split_once('=')
+                    .map_or(part.as_str(), |(_, value)| value);
+                std::path::Path::new(value).starts_with(staging)
+                    || std::path::Path::new(part).starts_with(staging)
+            })
+    };
+    names("environ") || names("cmdline")
+}
+
+/// The same question where the platform keeps no `/proc`: nothing can be proven.
+#[cfg(not(target_os = "linux"))]
+pub fn names_path(_pid: u32, _staging: &std::path::Path) -> bool {
+    false
+}

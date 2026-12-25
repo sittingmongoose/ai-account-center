@@ -1,6 +1,6 @@
 use super::{
-    AGY_NATIVE, HASH_RE, SUBJECT_RE, SpecialEnv, StrictErr, agy_candidate, agy_identity, agy_native,
-    strict_path, strict_read,
+    AGY_NATIVE, HASH_RE, SUBJECT_RE, SpecialEnv, StrictErr, agy_candidate, agy_identity,
+    agy_native, strict_path, strict_read,
 };
 use crate::failover_additional::desktop::{
     Credential, ReadTracker, decode_strict_json_object, email as desktop_email, now_unix_secs,
@@ -192,10 +192,7 @@ fn logins(home: &Path, tracker: &mut ReadTracker) -> Vec<Login> {
 /// The account of `agy`'s own login, confirmed by the same step as a T3 login: Google's answer
 /// about the token the file holds, matched against the e-mail the file names. `None` while that
 /// login is unconfirmed, so a reader can say so instead of guessing from the file.
-pub(crate) fn native_confirmed(
-    home: &Path,
-    now_ms: f64,
-) -> Option<(String, String, String)> {
+pub(crate) fn native_confirmed(home: &Path, now_ms: f64) -> Option<(String, String, String)> {
     let raw = strict_read(home, Path::new(AGY_NATIVE), 16_384).ok()?;
     let login = Login {
         folder: None,

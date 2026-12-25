@@ -122,6 +122,11 @@ impl Journal {
         })
     }
 
+    /// The CCS root this journal keeps its jobs under.
+    pub(super) fn root(&self) -> &Path {
+        &self.root
+    }
+
     fn store(&self, name: &str) -> Result<aac_files::OwnedStore, Failure> {
         aac_files::registry::claim_as_agent(
             "signin-jobs",
@@ -265,7 +270,7 @@ impl Journal {
             if owner.is_some_and(ProcessMark::still_runs) {
                 continue;
             }
-            kill_stray(&entry);
+            kill_stray(&self.root, &entry);
             let (state, code) = if entry.cancel_requested {
                 (State::Cancelled, None)
             } else {
@@ -382,12 +387,15 @@ impl Journal {
     }
 }
 
-fn kill_stray(entry: &Entry) {
+fn kill_stray(root: &Path, entry: &Entry) {
     #[cfg(unix)]
     {
-        use crate::signin_session::process::{group_of_mark_alive, signal_group};
+        use crate::signin_session::process::{group_staged_at, signal_group};
+        let Some(staged) = staged_home(root, entry) else {
+            return;
+        };
         if let Some(relay) = entry.relay.as_ref()
-            && group_of_mark_alive(relay.pid, relay)
+            && group_staged_at(relay.pid, &staged)
         {
             signal_group(
                 relay.pid,
@@ -399,15 +407,25 @@ fn kill_stray(entry: &Entry) {
             );
         }
         if let Some(cli) = entry.cli.as_ref()
-            && group_of_mark_alive(cli.pid, cli)
+            && group_staged_at(cli.pid, &staged)
         {
             signal_group(cli.pid, nix::sys::signal::Signal::SIGKILL);
         }
     }
     #[cfg(not(unix))]
     {
-        let _ = entry;
+        let _ = (root, entry);
     }
+}
+
+/// The folder this job's sign-in was staged under, or `None` when the job stages no home here.
+pub(super) fn staged_home(root: &Path, entry: &Entry) -> Option<PathBuf> {
+    let tool = match entry.job["provider"].as_str()? {
+        "antigravity" => aac_files::profile_staging::SignInTool::Antigravity,
+        "codex" => aac_files::profile_staging::SignInTool::Codex,
+        _ => return None,
+    };
+    Some(aac_files::profile_staging::staging_folder(root, tool))
 }
 
 #[cfg(test)]
@@ -504,20 +522,88 @@ mod tests {
 
     #[test]
     #[cfg(target_os = "linux")]
-    fn the_rest_of_a_group_is_ended_when_its_first_program_is_gone() {
+    fn the_rest_of_a_group_is_ended_when_it_names_the_staged_home() {
         isolated(
-            "signin_session::journal::tests::the_rest_of_a_group_is_ended_when_its_first_program_is_gone",
-            the_rest_of_a_group_is_ended_when_its_first_program_is_gone_cases,
+            "signin_session::journal::tests::the_rest_of_a_group_is_ended_when_it_names_the_staged_home",
+            the_rest_of_a_group_is_ended_when_it_names_the_staged_home_cases,
         );
     }
 
     #[cfg(target_os = "linux")]
-    fn the_rest_of_a_group_is_ended_when_its_first_program_is_gone_cases() {
+    fn the_rest_of_a_group_is_ended_when_it_names_the_staged_home_cases() {
+        let dir = private_dir();
+        let staged = aac_files::profile_staging::staging_folder(
+            dir.path(),
+            aac_files::profile_staging::SignInTool::Antigravity,
+        );
+        let member = a_group_whose_first_program_ended(dir.path(), Some(&staged));
+        let mut stray = entry("job_0123456789abcdef", "waiting", std::process::id(), None);
+        stray.job["provider"] = json!("antigravity");
+        stray.relay = Some(member.mark);
+        kill_stray(dir.path(), &stray);
+
+        let left_running = still_runs_after(member.pid, std::time::Duration::from_secs(5));
+        if left_running {
+            crate::signin_session::process::signal_group(
+                member.group,
+                nix::sys::signal::Signal::SIGKILL,
+            );
+        }
+        assert!(
+            !left_running,
+            "the rest of the recorded program's group is ended too: {} still runs",
+            member.pid
+        );
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn the_rest_of_a_group_that_names_no_staged_home_is_left_alone() {
+        isolated(
+            "signin_session::journal::tests::the_rest_of_a_group_that_names_no_staged_home_is_left_alone",
+            the_rest_of_a_group_that_names_no_staged_home_is_left_alone_cases,
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    fn the_rest_of_a_group_that_names_no_staged_home_is_left_alone_cases() {
+        let dir = private_dir();
+        let member = a_group_whose_first_program_ended(dir.path(), None);
+        let mut stray = entry("job_0123456789abcdef", "waiting", std::process::id(), None);
+        stray.relay = Some(member.mark);
+        kill_stray(dir.path(), &stray);
+
+        let left_running = still_runs_after(member.pid, std::time::Duration::from_millis(500));
+        crate::signin_session::process::signal_group(
+            member.group,
+            nix::sys::signal::Signal::SIGKILL,
+        );
+        assert!(
+            left_running,
+            "a group that names no staged home is never signalled on its number alone"
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    struct GroupMember {
+        pid: u32,
+        group: u32,
+        mark: ProcessMark,
+    }
+
+    #[cfg(target_os = "linux")]
+    fn a_group_whose_first_program_ended(root: &Path, staged: Option<&Path>) -> GroupMember {
         use std::fs;
         use std::os::unix::process::CommandExt;
-        let dir = private_dir();
-        let pid_file = dir.path().join("member");
+        let pid_file = root.join(format!(
+            "member-{}",
+            aac_core::sha256_hex(format!("{staged:?}").as_bytes())
+        ));
         let mut leader = std::process::Command::new("/bin/sh");
+        if let Some(staged) = staged {
+            fs::create_dir_all(staged).expect("the staged folder");
+            leader.env("HOME", staged);
+        }
         leader
             .arg("-c")
             .arg("sleep 120 & echo $! > \"$1\"; exit 0")
@@ -525,11 +611,11 @@ mod tests {
             .arg(&pid_file)
             .process_group(0);
         let mut recorded = leader.spawn().expect("the recorded program");
-        let recorded_pid = recorded.id();
-        let mark = ProcessMark::of(recorded_pid);
+        let group = recorded.id();
+        let mark = ProcessMark::of(group);
         recorded.wait().expect("the recorded program ends");
-        let mut member = None;
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let mut member = None;
         while member.is_none() && std::time::Instant::now() < deadline {
             member = fs::read_to_string(&pid_file)
                 .ok()
@@ -538,36 +624,21 @@ mod tests {
                 std::thread::sleep(std::time::Duration::from_millis(20));
             }
         }
-        let member = member.expect("the recorded program's group still holds a program");
+        let pid = member.expect("the recorded program's group still holds a program");
         assert!(
-            ProcessMark::of(member).still_runs(),
-            "the rest of the group runs after its first program ended: {member}"
+            still_runs_after(pid, std::time::Duration::ZERO),
+            "the rest of the group runs after its first program ended: {pid}"
         );
+        GroupMember { pid, group, mark }
+    }
 
-        let mut stray = entry(
-            "job_0123456789abcdef",
-            "waiting",
-            std::process::id(),
-            None,
-        );
-        stray.relay = Some(mark);
-        kill_stray(&stray);
-
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        while ProcessMark::of(member).still_runs() && std::time::Instant::now() < deadline {
+    #[cfg(target_os = "linux")]
+    fn still_runs_after(pid: u32, within: std::time::Duration) -> bool {
+        let deadline = std::time::Instant::now() + within;
+        while ProcessMark::of(pid).still_runs() && std::time::Instant::now() < deadline {
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
-        let left_running = ProcessMark::of(member).still_runs();
-        if left_running {
-            crate::signin_session::process::signal_group(
-                recorded_pid,
-                nix::sys::signal::Signal::SIGKILL,
-            );
-        }
-        assert!(
-            !left_running,
-            "the rest of the recorded program's group is ended too: {member} still runs"
-        );
+        ProcessMark::of(pid).still_runs()
     }
 
     #[test]

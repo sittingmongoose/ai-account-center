@@ -1704,10 +1704,7 @@ where
 }
 
 /// Strict bounded byte-stream entry point for the native credential worker protocol.
-pub fn execute_native_bytes<P>(
-    raw: &[u8],
-    store: &UbuntuFileStore<P>,
-) -> Result<Vec<u8>, AuthError>
+pub fn execute_native_bytes<P>(raw: &[u8], store: &UbuntuFileStore<P>) -> Result<Vec<u8>, AuthError>
 where
     P: Fn() -> UbuntuBackendProbe,
 {

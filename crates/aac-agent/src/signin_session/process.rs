@@ -9,8 +9,8 @@
 //! Windows `spawn` refuses before any child starts, so those pieces are unused there.
 #![cfg_attr(not(unix), allow(dead_code))]
 
-use aac_files::profile_writes::ProcessMark;
 use std::collections::BTreeMap;
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use tokio::sync::mpsc;
@@ -495,25 +495,24 @@ pub fn signal_group(pgid: u32, signal: nix::sys::signal::Signal) -> bool {
     }
 }
 
-/// Whether the group `pgid` is the recorded program's own: a group id is not given to another
-/// program while the group still holds one, so a live group of that number in the recorded boot,
-/// with no other program holding the number, is the group the recorded program started. Where the
-/// mark carries no boot id there is no proof and the answer is no.
+/// Whether every program left in group `pgid` names `staging` in its own environment or its own
+/// command line, which is what a program started for that staged home carries. A group is never
+/// signalled on its number alone, and a computer that cannot list a group's programs proves
+/// nothing: the answer is then no.
 #[cfg(unix)]
-pub fn group_of_mark_alive(pgid: u32, mark: &ProcessMark) -> bool {
+pub fn group_staged_at(pgid: u32, staging: &Path) -> bool {
     if !group_alive(pgid) {
         return false;
     }
-    if mark.still_runs() {
-        return true;
-    }
-    if ProcessMark::of(pgid).still_runs() {
+    let Some(members) = aac_files::process::group_members(pgid) else {
+        return false;
+    };
+    if members.is_empty() {
         return false;
     }
-    match (mark.boot_id.as_deref(), aac_files::profile_writes::recorded_boot_id()) {
-        (Some(recorded), Some(here)) => recorded == here,
-        _ => false,
-    }
+    members
+        .iter()
+        .all(|member| aac_files::process::names_path(*member, staging))
 }
 
 /// Whether a process group still exists (`killpg` with no signal).
@@ -529,6 +528,7 @@ pub fn group_alive(pgid: u32) -> bool {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+    use aac_files::profile_writes::ProcessMark;
 
     #[test]
     fn decoder_buffers_split_code_points() {

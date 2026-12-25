@@ -133,7 +133,13 @@ or marked "coming" where the server has no flow or route yet.
 Antigravity add and sign in again run `agy login --no-browser` on the computer
 that keeps the login: the computer the row names when its reading comes from
 there, else the Linux `ubuntu` computer, which can be the dashboard computer
-itself. The panel shows Google's sign-in page and you paste back the code Google
+itself. An account that exists only as that computer's own `agy` login is listed
+too, and T3's own login, a saved copy and `agy` itself are one account, never
+three: the account is only listed once Google confirms which one the login
+belongs to, and a login that cannot be confirmed is said so rather than guessed.
+Clicking Sign in again while an earlier sign-in is still being cleaned up is
+accepted and waits behind that clean-up; two sign-ins of one account still never
+run at the same time. The panel shows Google's sign-in page and you paste back the code Google
 gives you. The sign-in is staged in a private temporary home and put in place
 only after Google confirms which account it is. Sign in again refuses another
 account and changes nothing. For the same account it replaces the login the row
@@ -509,7 +515,9 @@ dashboard's user needs that alias to be reachable without a prompt.
 ## Antigravity on Ubuntu
 
 `ai-account-center antigravity signin <profile>` adds or signs in again a saved
-profile of the Antigravity CLI (`agy`) on the Linux dashboard computer.
+profile of the Antigravity CLI (`agy`) on the Linux dashboard computer. It
+accepts the login `agy` 1.6.4 writes and confirms the account through the same
+step the page uses, so it needs no `id_token` in the file.
 Antigravity limits are read only through `agy usage`, run by the AAC agent on
 the dashboard computer; AI Account Center never calls Google's internal
 Antigravity APIs, and the Antigravity plan text, Google AI credits and project

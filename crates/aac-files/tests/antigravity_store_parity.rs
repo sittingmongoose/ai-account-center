@@ -7,9 +7,9 @@
 
 use aac_files::antigravity_store::{
     AuthErrorKind, MaskedCredentialState, PrivateCredential, SecureFileStore, UbuntuBackendProbe,
-    UbuntuFileStore, execute_native_bytes, execute_native_packet,
-    masked_credential_state, parse_credential, parse_strict_json_object, probe_ubuntu_backend_at,
-    read_masked_credential, runtime_health, sha256_hex,
+    UbuntuFileStore, execute_native_bytes, execute_native_packet, masked_credential_state,
+    parse_credential, parse_strict_json_object, probe_ubuntu_backend_at, read_masked_credential,
+    runtime_health, sha256_hex,
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
@@ -249,20 +249,16 @@ fn native_credential_worker_protocol_round_trip() {
         raw_a
     );
 
-    let bound =
-        execute_native_packet(&json!({"operation": "bind-current"}), &store).unwrap();
+    let bound = execute_native_packet(&json!({"operation": "bind-current"}), &store).unwrap();
     assert_eq!(bound["credentialCurrent"], true);
     assert_eq!(bound["credentialFingerprint"], sha256_hex(&raw_a));
     assert_eq!(bound["nativeSnapshotIdentity"].as_array().unwrap().len(), 4);
-    assert!(bound.get("email").is_none(), "a bound file names no account");
-
     assert!(
-        execute_native_bytes(
-            br#"{"operation":"read","operation":"read"}"#,
-            &store
-        )
-        .is_err()
+        bound.get("email").is_none(),
+        "a bound file names no account"
     );
+
+    assert!(execute_native_bytes(br#"{"operation":"read","operation":"read"}"#, &store).is_err());
 
     let install_req = json!({
         "operation": "install",

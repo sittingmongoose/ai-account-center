@@ -140,11 +140,7 @@ impl Held {
 
     pub(super) async fn discard(&self, agents: &Arc<Agents>, job: &str) {
         if let Err(code) = self.ask(agents, Step::Discard, job).await {
-            tracing::warn!(
-                code = code.word(),
-                "{}",
-                aac_core::signin::LEFT_STAGED_HOME
-            );
+            tracing::warn!(code = code.word(), "{}", aac_core::signin::LEFT_STAGED_HOME);
         }
     }
 }

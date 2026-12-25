@@ -556,24 +556,29 @@ fn saved_profiles(ccs_dir: &Path, tracker: &mut ReadTracker) -> Vec<Value> {
     result
 }
 
-fn discover_antigravity(home: &Path, env: &SpecialEnv<'_>, tracker: &mut ReadTracker) -> Vec<Value> {
+fn discover_antigravity(
+    home: &Path,
+    env: &SpecialEnv<'_>,
+    tracker: &mut ReadTracker,
+) -> Vec<Value> {
     let mut result = Vec::new();
     match strict_read(home, Path::new(AGY_NATIVE), 16_384) {
         Ok(raw) => match decode_strict_json_object(&raw) {
-            Some(value) => match agy_native(&value) {
-                Some(cred) => match t3::native_identity(home, env) {
-                    Some(ident) => result.push(agy_candidate(
-                        "native",
-                        vec!["discover".to_owned()],
-                        ident,
-                        sha256_hex(&raw),
-                        cred,
-                        None,
-                    )),
-                    None => tracker.record_failure(),
-                },
-                None => {}
-            },
+            Some(value) => {
+                if let Some(cred) = agy_native(&value) {
+                    match t3::native_identity(home, env) {
+                        Some(ident) => result.push(agy_candidate(
+                            "native",
+                            vec!["discover".to_owned()],
+                            ident,
+                            sha256_hex(&raw),
+                            cred,
+                            None,
+                        )),
+                        None => tracker.record_failure(),
+                    }
+                }
+            }
             None => tracker.record_failure(),
         },
         Err(StrictErr::Missing) => {}
