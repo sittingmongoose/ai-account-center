@@ -14,7 +14,7 @@ use aac_files::{
     registry::Owners,
 };
 use aac_transport::CancellationToken;
-use serde_json::{Value, json};
+use serde_json::Value;
 use std::{
     path::{Path, PathBuf},
     sync::Arc,

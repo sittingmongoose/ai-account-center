@@ -1331,7 +1331,7 @@ describe('push ci workflow coverage', () => {
     expect(jobs['ci-gate'].needs).toContain('mac-tests');
     expect(commandsOf(mac).split('\n').map((line) => line.trim()).filter(Boolean)).toEqual([
       'cargo test --locked -p aac-agent --lib signin_session --no-fail-fast',
-      'cargo test --locked -p aac-agent --test signin_cancel --test antigravity_driver_parity --no-fail-fast',
+      'cargo test --locked -p aac-agent --test signin_cancel --test antigravity_verb --no-fail-fast',
       'cargo test --locked -p aac-http --lib --no-fail-fast -- lifecycle_jobs signin_callbacks',
       ...appUpdates,
     ]);
@@ -1733,7 +1733,7 @@ describe('the commands each job runs', () => {
     ],
     'mac-tests': [
       'cargo test --locked -p aac-agent --lib signin_session --no-fail-fast',
-      'cargo test --locked -p aac-agent --test signin_cancel --test antigravity_driver_parity --no-fail-fast',
+      'cargo test --locked -p aac-agent --test signin_cancel --test antigravity_verb --no-fail-fast',
       'cargo test --locked -p aac-http --lib --no-fail-fast -- lifecycle_jobs signin_callbacks',
       ...appUpdates,
     ],

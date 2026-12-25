@@ -1,0 +1,289 @@
+#![cfg(target_os = "linux")]
+#![allow(clippy::unwrap_used)]
+
+use crate::signin_world::{
+    AGY_EMAIL, AGY_PAGE, LoginOn, World, antigravity_login, end_of_the_program_holding, private,
+    saved_antigravity_login, within,
+};
+use reqwest::StatusCode;
+use serde_json::{Value, json};
+use std::fs;
+
+impl World {
+    fn google_answers_for(&self, email: &str, name: &str) {
+        private(
+            &self.login_home.join("agy-issued.json"),
+            &antigravity_login(email, name),
+        );
+        let digest = |word: String| aac_core::sha256_hex(word.as_bytes());
+        let proofs = json!({"version": 2, "proofs": {
+            (digest(format!("antigravity-t3:refresh-{name}"))): {
+                "email": email, "subject": if email == AGY_EMAIL { "1234" } else { "9999" },
+                "access": digest(format!("antigravity-t3-access:access-{name}")),
+                "verifiedAt": now()}}});
+        private(
+            &self
+                .login_home
+                .join(".cache/ai-account-center/antigravity-t3-identities.json"),
+            &proofs.to_string(),
+        );
+    }
+
+    async fn antigravity_waiting_for_the_code(&mut self) -> String {
+        let (status, body) = self
+            .post("/api/accounts/antigravity:profile:alpha/signin-again")
+            .await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+        let id = body["job"]["id"].as_str().unwrap().to_owned();
+        let job = self.job(&id, &["awaiting_code"]).await;
+        assert_eq!(job["verification"]["url"], AGY_PAGE, "{job}");
+        id
+    }
+
+    async fn paste(&self, id: &str, code: &str) {
+        let (status, body) = self
+            .send(
+                &format!("/api/accounts/signin-jobs/{id}/code"),
+                json!({"code": code}),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
+
+    fn held_login(&self) -> String {
+        fs::read_to_string(&self.agy_login).unwrap()
+    }
+
+    fn saved_copy(&self) -> (i64, String) {
+        let folder = self.ccs.join("antigravity-profiles");
+        let newest = fs::read_dir(&folder)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| {
+                path.extension()
+                    .is_some_and(|extension| extension == "json")
+            })
+            .max()
+            .unwrap();
+        let registry: Value = serde_json::from_slice(&fs::read(newest).unwrap()).unwrap();
+        let fingerprint = registry["profiles"][0]["credential"]["fingerprint"]
+            .as_str()
+            .unwrap();
+        let copy = self.ccs.join(format!(
+            "antigravity-instances/alpha/ubuntu/credential-{fingerprint}.bin"
+        ));
+        (
+            registry["revision"].as_i64().unwrap(),
+            fs::read_to_string(copy).unwrap(),
+        )
+    }
+
+    fn staged_antigravity_homes(&self) -> usize {
+        fs::read_dir(self.login_home.join(".ccs/agy-signin"))
+            .map(|entries| entries.count())
+            .unwrap_or(0)
+    }
+
+    fn assert_nothing_changed(&self) {
+        assert_eq!(self.held_login(), antigravity_login(AGY_EMAIL, "old"));
+        assert_eq!(self.saved_copy(), (1, saved_antigravity_login("old")));
+    }
+}
+
+fn now() -> String {
+    chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+}
+
+async fn antigravity_signs_in_from_the_button(login_on: LoginOn) {
+    let mut world = World::open(login_on).await;
+    world.google_answers_for(AGY_EMAIL, "new");
+    let ended = end_of_the_program_holding(&world.login_home.join("alive"));
+    let id = world.antigravity_waiting_for_the_code().await;
+    world.assert_nothing_changed();
+
+    world.paste(&id, "good-code").await;
+    let job = world.job(&id, &["succeeded"]).await;
+
+    assert_eq!(job["result"]["email"], AGY_EMAIL, "{job}");
+    assert_eq!(world.held_login(), antigravity_login(AGY_EMAIL, "new"));
+    let (revision, copy) = world.saved_copy();
+    assert_eq!(revision, 2);
+    assert!(copy.contains("refresh-new"));
+    assert_eq!(world.staged_antigravity_homes(), 0);
+    within("the program's end", ended).await.unwrap();
+}
+
+async fn a_paste_ends_without_a_change(email: &str, code: &str) -> Value {
+    let mut world = World::open(LoginOn::AnotherComputer).await;
+    world.google_answers_for(email, "new");
+    let ended = end_of_the_program_holding(&world.login_home.join("alive"));
+    let id = world.antigravity_waiting_for_the_code().await;
+
+    world.paste(&id, code).await;
+    let job = world.job(&id, &["failed"]).await;
+
+    world.assert_nothing_changed();
+    assert_eq!(world.staged_antigravity_homes(), 0);
+    within("the program's end", ended).await.unwrap();
+    job
+}
+
+async fn cancels_a_waiting_antigravity_sign_in(login_on: LoginOn) {
+    let mut world = World::open(login_on).await;
+    let ended = end_of_the_program_holding(&world.login_home.join("alive"));
+    let id = world.antigravity_waiting_for_the_code().await;
+
+    let (status, body) = world
+        .post(&format!("/api/accounts/signin-jobs/{id}/cancel"))
+        .await;
+
+    assert_eq!(status, StatusCode::OK, "{body}");
+    within("the program's end", ended).await.unwrap();
+    world.job(&id, &["cancelled"]).await;
+    if login_on == LoginOn::AnotherComputer {
+        world.staged_login_discarded().await;
+    }
+    world.assert_nothing_changed();
+    assert_eq!(world.staged_antigravity_homes(), 0);
+}
+
+#[tokio::test]
+async fn antigravity_signin_from_the_button_renews_the_login_on_another_computer() {
+    antigravity_signs_in_from_the_button(LoginOn::AnotherComputer).await;
+}
+
+#[tokio::test]
+async fn antigravity_signin_from_the_button_renews_the_login_on_the_dashboards_computer() {
+    antigravity_signs_in_from_the_button(LoginOn::TheDashboardsComputer).await;
+}
+
+#[tokio::test]
+async fn antigravity_signin_of_another_account_changes_nothing() {
+    let job = a_paste_ends_without_a_change("other@example.test", "good-code").await;
+    assert_eq!(job["error"]["code"], "identity_mismatch", "{job}");
+}
+
+#[tokio::test]
+async fn antigravity_signin_with_a_wrong_code_changes_nothing() {
+    let job = a_paste_ends_without_a_change(AGY_EMAIL, "wrong-code").await;
+    assert!(job["error"]["code"].is_string(), "{job}");
+}
+
+#[tokio::test]
+async fn antigravity_signin_cancel_ends_the_program_on_another_computer() {
+    cancels_a_waiting_antigravity_sign_in(LoginOn::AnotherComputer).await;
+}
+
+#[tokio::test]
+async fn antigravity_signin_cancel_ends_the_program_on_the_dashboards_computer() {
+    cancels_a_waiting_antigravity_sign_in(LoginOn::TheDashboardsComputer).await;
+}
+
+#[tokio::test]
+async fn antigravity_signin_that_loses_its_connection_ends_the_program_and_its_home() {
+    let mut world = World::open(LoginOn::AnotherComputer).await;
+    let ended = end_of_the_program_holding(&world.login_home.join("alive"));
+    let id = world.antigravity_waiting_for_the_code().await;
+
+    let connection = fs::read_to_string(world.scope.join("connection")).unwrap();
+    let killed = std::process::Command::new("/bin/kill")
+        .args(["-KILL", connection.as_str()])
+        .status()
+        .unwrap();
+    assert!(killed.success());
+
+    within("the program's end", ended).await.unwrap();
+    world.job(&id, &["failed"]).await;
+    world.staged_login_discarded().await;
+    world.assert_nothing_changed();
+    assert_eq!(world.staged_antigravity_homes(), 0);
+}
+
+#[tokio::test]
+async fn antigravity_signin_runs_once_at_a_time() {
+    let mut world = World::open(LoginOn::AnotherComputer).await;
+    let id = world.antigravity_waiting_for_the_code().await;
+
+    let (status, body) = world
+        .post("/api/accounts/antigravity:profile:alpha/signin-again")
+        .await;
+
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert!(
+        ["job_running", "signin_running"].contains(&body["code"].as_str().unwrap()),
+        "{body}"
+    );
+    world
+        .post(&format!("/api/accounts/signin-jobs/{id}/cancel"))
+        .await;
+    world.job(&id, &["cancelled"]).await;
+}
+
+async fn the_job_says_why_it_cannot_start(break_it: fn(&World)) -> Value {
+    let mut world = World::open(LoginOn::AnotherComputer).await;
+    break_it(&world);
+
+    let (status, body) = world
+        .post("/api/accounts/antigravity:profile:alpha/signin-again")
+        .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    let id = body["job"]["id"].as_str().unwrap().to_owned();
+    let job = world.job(&id, &["failed"]).await;
+
+    world.assert_nothing_changed();
+    job["error"].clone()
+}
+
+#[tokio::test]
+async fn antigravity_signin_on_a_computer_that_cannot_be_reached_says_so() {
+    let error = the_job_says_why_it_cannot_start(|world| {
+        fs::write(world.scope.join("unreachable"), "").unwrap();
+    })
+    .await;
+    assert_eq!(error["code"], "computer_unreachable", "{error}");
+    assert!(!error["message"].as_str().unwrap().is_empty(), "{error}");
+}
+
+#[tokio::test]
+async fn antigravity_signin_on_a_computer_without_agy_says_so() {
+    let error = the_job_says_why_it_cannot_start(|world| {
+        fs::remove_file(world.login_home.join(".local/bin/agy")).unwrap();
+    })
+    .await;
+    assert_eq!(error["code"], "agy_missing", "{error}");
+    assert_eq!(
+        error["message"],
+        "agy is not installed on the computer with this login. Nothing was changed."
+    );
+}
+
+#[tokio::test]
+async fn antigravity_add_saves_a_new_profile_and_leaves_the_logins_there_alone() {
+    let mut world = World::open(LoginOn::AnotherComputer).await;
+    world.google_answers_for("second@example.test", "second");
+
+    let (status, body) = world
+        .send(
+            "/api/accounts/add",
+            json!({"provider": "antigravity", "profileName": "beta"}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    let id = body["job"]["id"].as_str().unwrap().to_owned();
+    world.job(&id, &["awaiting_code"]).await;
+    world.paste(&id, "good-code").await;
+    let job = world.job(&id, &["succeeded"]).await;
+
+    assert_eq!(job["result"]["email"], "second@example.test", "{job}");
+    assert_eq!(world.held_login(), antigravity_login(AGY_EMAIL, "old"));
+    let (revision, copy) = world.saved_copy();
+    assert_eq!(revision, 2);
+    assert_eq!(copy, saved_antigravity_login("old"));
+    let added: Vec<String> = fs::read_dir(world.ccs.join("antigravity-instances/beta/ubuntu"))
+        .unwrap()
+        .map(|entry| fs::read_to_string(entry.unwrap().path()).unwrap())
+        .collect();
+    assert_eq!(added.len(), 1);
+    assert!(added[0].contains("refresh-second"));
+    assert_eq!(world.staged_antigravity_homes(), 0);
+}

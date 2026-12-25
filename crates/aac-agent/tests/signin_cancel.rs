@@ -340,7 +340,7 @@ impl Case {
     fn start(fixture: &Fixture) -> Self {
         let mut stage = Stage::set(fixture);
         let root = stage.dir.path().canonicalize().unwrap();
-        let mut command = stage.command.clone();
+        let command = stage.command.clone();
         let (provider, origin) = if fixture.shape == Piped {
             ("antigravity", "https://accounts.google.com")
         } else {
