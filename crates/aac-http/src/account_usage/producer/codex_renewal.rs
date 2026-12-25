@@ -889,4 +889,171 @@ for line in sys.stdin:
             assert_eq!(row["status"] == "needs_sign_in", asks, "{answer}: {row}");
         }
     }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_login_two_folders_hold_says_why_it_was_not_renewed() {
+        let row = row_when_the_renewal_call(Ok(json!({"outcome": "failed", "reason": "shared"})))
+            .await;
+        let said = row["message"].as_str().unwrap_or_default();
+        assert!(
+            said.contains("two folders on that computer hold one login"),
+            "{row}"
+        );
+        assert!(said.contains("Sign in again repairs it"), "{row}");
+        assert_ne!(row["status"], "needs_sign_in", "{row}");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_renewal_answered_for_another_reason_does_not_blame_two_folders() {
+        let row =
+            row_when_the_renewal_call(Ok(json!({"outcome": "failed", "reason": "busy"}))).await;
+        let said = row["message"].as_str().unwrap_or_default();
+        assert!(!said.contains("two folders"), "{row}");
+        assert!(!said.contains("Sign in again"), "{row}");
+    }
+
+    #[cfg(target_os = "linux")]
+    fn outstanding_sample() -> Value {
+        let stamp = |millis: i64| {
+            chrono::DateTime::from_timestamp_millis(millis)
+                .map(|at| at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true))
+                .unwrap_or_default()
+        };
+        let mut answer = sample("ubuntu");
+        answer["sampledAt"] = json!(stamp(now() - 1_000));
+        answer["fetchedAt"] = json!(stamp(now() - 1_000));
+        answer["windows"][0]["resetAt"] = json!(stamp(now() + 3_600_000));
+        answer
+    }
+
+    #[cfg(target_os = "linux")]
+    async fn reading_row(producer: &Producer, identity: &str) -> Value {
+        use crate::account_usage::producer::SavedCodex;
+        let pins = std::collections::BTreeMap::from([("work".to_owned(), pin(identity))]);
+        producer
+            .instance_codex_rows(
+                vec![SavedCodex {
+                    name: "work".into(),
+                    last_used: String::new(),
+                    label: None,
+                }],
+                codex_instances::Mode::Instance(pins),
+                now(),
+            )
+            .await
+            .remove(0)
+    }
+
+    #[cfg(target_os = "linux")]
+    async fn after_a_good_reading(answer: Result<Value, &'static str>) -> (Value, Value, usize) {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        let half = Half::new(now() + 5 * DAY_MS, true);
+        let mut producer = half.producer();
+        let real = half.answers(true, &[]);
+        let refusing = Arc::new(AtomicBool::new(false));
+        let asked = Arc::new(AtomicUsize::new(0));
+        let (flag, count) = (refusing.clone(), asked.clone());
+        producer.ask_fixture = Some(Arc::new(move |platform, alias, verb, args| match verb {
+            "codex-renew" => {
+                count.fetch_add(1, Ordering::SeqCst);
+                answer.clone()
+            }
+            "failover-collect" if !flag.load(Ordering::SeqCst) => Ok(json!({
+                "version": 1,
+                "action": "collect",
+                "candidate": args["candidate"],
+                "failureCode": Value::Null,
+                "sample": outstanding_sample(),
+            })),
+            _ => real(platform, alias, verb, args),
+        }));
+        let good = reading_row(&producer, &half.identity).await;
+        assert_eq!(good["status"], "ok", "the reading before: {good}");
+        refusing.store(true, Ordering::SeqCst);
+        let second = reading_row(&producer, &half.identity).await;
+        let third = reading_row(&producer, &half.identity).await;
+        (second, third, asked.load(Ordering::SeqCst))
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_kept_reading_carries_the_renewed_but_refused_sentence() {
+        let (second, third, asked) =
+            after_a_good_reading(Ok(json!({"outcome":"failed","reason":"renewed-before"}))).await;
+        for row in [&second, &third] {
+            let said = row["message"].as_str().unwrap_or_default();
+            assert_eq!(row["status"], "cached", "{row}");
+            assert!(
+                said.contains("OpenAI refuses AAC's reading although Codex renewed the login"),
+                "{row}"
+            );
+        }
+        assert_eq!(asked, 2, "each refused pass asks again");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_kept_reading_after_a_busy_renewal_keeps_the_plain_words() {
+        let (second, _, _) =
+            after_a_good_reading(Ok(json!({"outcome":"failed","reason":"busy"}))).await;
+        let said = second["message"].as_str().unwrap_or_default();
+        assert_eq!(second["status"], "cached", "{second}");
+        assert!(
+            said.contains("The Codex usage read failed or was skipped"),
+            "{second}"
+        );
+        assert!(!said.contains("Codex renewed the login"), "{second}");
+    }
+
+    #[cfg(target_os = "linux")]
+    async fn renewed_then(relisting_answers: bool) -> (Value, usize) {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        let half = Half::new(now() + 5 * DAY_MS, false);
+        let mut producer = half.producer();
+        let real = half.answers(false, &[]);
+        let renewed = Arc::new(AtomicBool::new(false));
+        let reads = Arc::new(AtomicUsize::new(0));
+        let (flag, count) = (renewed.clone(), reads.clone());
+        producer.ask_fixture = Some(Arc::new(move |platform, alias, verb, args| {
+            if verb == "failover-inventory" && flag.load(Ordering::SeqCst) && !relisting_answers {
+                return Err("fixture transport");
+            }
+            if verb == "failover-collect" {
+                count.fetch_add(1, Ordering::SeqCst);
+            }
+            let mut answered = real(platform, alias, verb, args);
+            if verb == "failover-collect"
+                && let Ok(reply) = answered.as_mut()
+                && reply["sample"].is_object()
+            {
+                reply["sample"] = outstanding_sample();
+            }
+            if verb == "codex-renew" {
+                flag.store(true, Ordering::SeqCst);
+            }
+            answered
+        }));
+        let row = reading_row(&producer, &half.identity).await;
+        assert_ne!(half.renewed(), half.before, "Codex renewed the file");
+        (row, reads.load(Ordering::SeqCst))
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_renewal_whose_second_listing_is_lost_is_a_plain_failed_reading() {
+        let (row, reads) = renewed_then(false).await;
+        assert_eq!(reads, 1, "only the reading before the renewal was made");
+        let said = row["message"].as_str().unwrap_or_default();
+        assert!(!said.contains("OpenAI refuses"), "{row}");
+        assert_ne!(row["status"], "needs_sign_in", "{row}");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_renewal_that_is_read_again_is_the_reading() {
+        let (row, reads) = renewed_then(true).await;
+        assert_eq!((row["status"].as_str(), reads), (Some("ok"), 2), "{row}");
+    }
 }

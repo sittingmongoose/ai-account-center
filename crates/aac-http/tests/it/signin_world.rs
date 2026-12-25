@@ -402,6 +402,10 @@ pub(crate) struct World {
 
 impl World {
     pub(crate) async fn open(login_on: LoginOn) -> Self {
+        Self::open_with(login_on, CODEX, login("old")).await
+    }
+
+    pub(crate) async fn open_with(login_on: LoginOn, codex: &str, instance_login: String) -> Self {
         let scope = tempfile::tempdir().unwrap();
         let root = scope.path().canonicalize().unwrap();
         let dashboard_home = root.join("dashboard");
@@ -456,7 +460,7 @@ impl World {
         folder(installed.parent().unwrap());
         fs::copy(&agent, &installed).unwrap();
 
-        program(&login_home.join(".local/bin/codex"), CODEX);
+        program(&login_home.join(".local/bin/codex"), codex);
         program(&login_home.join(".local/bin/muse"), MUSE);
         for name in ["approve", "alive"] {
             fifo(&login_home.join(name));
@@ -488,7 +492,7 @@ impl World {
                 )
             }
         };
-        private(&instance.join("auth.json"), &login("old"));
+        private(&instance.join("auth.json"), &instance_login);
         private(&login_home.join(".t3/userdata/settings.json"), &settings);
 
         let identity = aac_core::sha256_hex(

@@ -1061,4 +1061,75 @@ mod tests {
         assert_eq!(answer["status"], "ok", "{answer}");
         assert_eq!(text(&mine), login("Person@Example.com", "new-access"));
     }
+
+    fn age(path: &Path, minutes: u64) {
+        let when = std::time::SystemTime::now() - std::time::Duration::from_secs(minutes * 60);
+        fs::File::open(path)
+            .unwrap()
+            .set_modified(when)
+            .unwrap();
+    }
+
+    fn journal_the_running(world: &World, job: &str) -> std::process::Child {
+        let program = Command::new("/bin/sleep").arg("60").spawn().unwrap();
+        crate::signin_session::journal::Journal::open(&world.ccs)
+            .unwrap()
+            .record(&crate::signin_session::journal::Entry {
+                job: json!({"id": job}),
+                relay: None,
+                cli: None,
+                owner: aac_files::profile_writes::ProcessMark::of(program.id()),
+                front_door: None,
+                install_pending: false,
+                cancel_requested: false,
+                finished_at: None,
+            })
+            .unwrap();
+        program
+    }
+
+    fn routine_pass(world: &World) {
+        let _ = crate::failover_special::SpecialAdapter::new().inventory_for(
+            "antigravity",
+            "ubuntu",
+            &world.home,
+            &world.ccs,
+        );
+    }
+
+    async fn left_a_sign_in_behind(world: &World) {
+        world.install_agy("new-access");
+        let prepared = world.ask("prepare", Some(&identity())).await;
+        assert!(World::run_the_sign_in(&prepared, "good"));
+        let staged = fs::read_dir(world.ccs.join("agy-signin"))
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        age(&staged, 31);
+        assert_eq!(world.staged_homes(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_sign_in_left_behind_nobody_fetched_is_swept_by_a_routine_pass() {
+        let world = World::new();
+        left_a_sign_in_behind(&world).await;
+
+        routine_pass(&world);
+
+        assert_eq!(world.staged_homes(), 0);
+    }
+
+    #[tokio::test]
+    async fn a_sign_in_left_behind_while_its_program_runs_survives_a_routine_pass() {
+        let world = World::new();
+        left_a_sign_in_behind(&world).await;
+        let running = journal_the_running(&world, JOB);
+
+        routine_pass(&world);
+
+        assert_eq!(world.staged_homes(), 1);
+        drop(running);
+    }
 }

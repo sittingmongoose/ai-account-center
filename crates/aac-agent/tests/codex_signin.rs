@@ -1,7 +1,11 @@
 #![cfg(target_os = "linux")]
 #![allow(clippy::unwrap_used, clippy::expect_used, missing_docs)]
 
-use aac_agent::signin_session::process::relay_argv;
+use aac_agent::signin_session::{
+    journal::{Entry, Journal},
+    process::relay_argv,
+};
+use aac_files::profile_writes::ProcessMark;
 use base64::Engine;
 use serde_json::{Value, json};
 use std::{
@@ -40,6 +44,16 @@ fn file(path: &Path, text: &str) {
     folder(path.parent().unwrap());
     std::fs::write(path, text).unwrap();
     private(path, 0o600);
+}
+
+fn age(folder: &Path, minutes: u64) {
+    let when = std::time::SystemTime::now() - std::time::Duration::from_secs(minutes * 60);
+    for entry in std::fs::read_dir(folder).unwrap().flatten() {
+        std::fs::File::open(entry.path())
+            .unwrap()
+            .set_modified(when)
+            .unwrap();
+    }
 }
 
 fn jwt(claims: &Value) -> String {
@@ -225,6 +239,24 @@ impl Computer {
             .map(|entries| entries.count())
             .unwrap_or(0)
     }
+
+    fn journal_the_running(&self, job: &str) -> Child {
+        let program = self.command("/bin/sleep").arg("60").spawn().unwrap();
+        Journal::open(&self.home.join(".ccs"))
+            .unwrap()
+            .record(&Entry {
+                job: json!({"id": job}),
+                relay: None,
+                cli: None,
+                owner: ProcessMark::of(program.id()),
+                front_door: None,
+                install_pending: false,
+                cancel_requested: false,
+                finished_at: None,
+            })
+            .unwrap();
+        program
+    }
 }
 
 #[test]
@@ -400,6 +432,39 @@ fn a_login_nobody_installed_is_cleared_by_the_next_sign_in() {
         computer.read_instance("work").unwrap(),
         login("work", "old")
     );
+}
+
+#[test]
+fn a_staged_login_nobody_fetched_is_cleared_by_a_later_pass() {
+    let computer = Computer::new();
+    computer.sign_in_instance("work", &login("work", "old"));
+    file(&computer.home.join("issued.json"), &login("work", "new"));
+    assert!(computer.run_cli(computer.prepared("work", JOB)));
+    assert_eq!(computer.staged_homes(), 1);
+    age(&computer.home.join(".ccs/codex-signin"), 31);
+
+    computer.inventory();
+
+    assert_eq!(computer.staged_homes(), 0);
+    assert_eq!(
+        computer.read_instance("work").unwrap(),
+        login("work", "old")
+    );
+}
+
+#[test]
+fn a_staged_login_whose_program_still_runs_is_left_alone() {
+    let computer = Computer::new();
+    computer.sign_in_instance("work", &login("work", "old"));
+    file(&computer.home.join("issued.json"), &login("work", "new"));
+    assert!(computer.run_cli(computer.prepared("work", JOB)));
+    age(&computer.home.join(".ccs/codex-signin"), 31);
+    let running = computer.journal_the_running(JOB);
+
+    computer.inventory();
+
+    assert_eq!(computer.staged_homes(), 1);
+    drop(running);
 }
 
 #[test]
@@ -599,6 +664,28 @@ fn a_signed_out_shadow_home_takes_the_login_and_the_shared_home_stays() {
 }
 
 #[test]
+fn a_sign_in_separates_two_folders_that_hold_one_login() {
+    let computer = Computer::new();
+    let shared = login("work", "one-login");
+    computer.t3_settings(&[("gmail", "work@example.test")]);
+    computer.sign_in_instance("gmail", &shared);
+    file(&computer.default_login(), &shared);
+
+    let issued = computer.sign_in_anew();
+
+    assert_eq!(
+        computer.read_instance("gmail"),
+        Some(issued),
+        "the instance's own home takes the new login"
+    );
+    assert_eq!(
+        computer.read_default(),
+        shared,
+        "the other copy keeps the login they shared"
+    );
+}
+
+#[test]
 fn a_leftover_folder_never_outranks_the_instances_own_login() {
     let computer = Computer::new();
     let own = computer.shadow_name(false);
@@ -618,12 +705,31 @@ fn a_leftover_folder_never_outranks_the_instances_own_login() {
 }
 
 #[test]
-fn a_leftover_folder_still_comes_before_the_shared_base() {
-    let computer = Computer::new();
-    computer.t3_settings(&[("gmail", "team@example.test")]);
-    file(&computer.default_login(), &login("work", "shared-base"));
-    computer.sign_in_instance("gmail_bak", &login("work", "leftover"));
-    assert_eq!(computer.claimed_folder(), computer.instance("gmail_bak"));
+fn the_unnamed_instances_own_login_comes_before_a_leftover_folder() {
+    for leftover in [false, true] {
+        let computer = Computer::new();
+        computer.t3_settings(&[("gmail", "team@example.test")]);
+        file(&computer.default_login(), &login("work", "shared-base"));
+        if leftover {
+            computer.sign_in_instance("gmail_bak", &login("work", "leftover"));
+        }
+        assert_eq!(
+            computer.claimed_folder(),
+            computer.home.join(".codex"),
+            "leftover {leftover}"
+        );
+
+        let issued = computer.sign_in_anew();
+
+        assert_eq!(computer.read_default(), issued, "leftover {leftover}");
+        if leftover {
+            assert_eq!(
+                computer.read_instance("gmail_bak"),
+                Some(login("work", "leftover")),
+                "leftover {leftover}"
+            );
+        }
+    }
 }
 
 #[test]

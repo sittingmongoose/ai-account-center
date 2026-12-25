@@ -4,8 +4,10 @@
 use crate::signin_world::{
     EMAIL, LoginOn, Numbering, World, end_of_the_program_holding, login, within,
 };
+use base64::Engine;
 use reqwest::StatusCode;
-use std::fs;
+use serde_json::{Value, json};
+use std::{fs, time::Duration};
 
 impl World {
     async fn waiting_for_the_code(&mut self, account: &str) -> String {
@@ -156,4 +158,93 @@ async fn codex_signin_starts_after_a_restart_under_the_same_process_number() {
 #[tokio::test]
 async fn codex_signin_starts_after_a_restart_under_another_process_number() {
     a_sign_in_starts_after_a_restart_cut_one_off_while_saving(Numbering::Shifted).await;
+}
+
+const RENEWING_CODEX: &str = r#"#!/usr/bin/python3
+import base64, json, os, sys
+auth = os.path.join(os.environ['CODEX_HOME'], 'auth.json')
+if 'app-server' not in sys.argv:
+    sys.exit(1)
+for line in sys.stdin:
+    request = json.loads(line)
+    if 'id' not in request:
+        continue
+    result = {}
+    if request.get('method') == 'getAuthStatus':
+        with open(auth) as handle:
+            current = json.load(handle)
+        claims = base64.urlsafe_b64encode(json.dumps({'exp': 4102444800}).encode()).decode().rstrip('=')
+        current['tokens']['access_token'] = 'e30.' + claims + '.c2ln'
+        current['last_refresh'] = 'renewed'
+        with open(auth, 'w') as handle:
+            json.dump(current, handle)
+        result = {'authMethod': 'chatgpt', 'authToken': 'x'}
+    print(json.dumps({'id': request['id'], 'result': result}), flush=True)
+"#;
+
+fn login_ending_in(seconds: i64) -> String {
+    let ends = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64
+        + seconds;
+    let mut value: Value = serde_json::from_str(&login("old")).unwrap();
+    let claims = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(
+        json!({"exp": ends, "https://api.openai.com/auth": {"chatgpt_account_id": "account-work"}})
+            .to_string(),
+    );
+    value["tokens"]["access_token"] = json!(format!("e30.{claims}.c2ln"));
+    value.to_string()
+}
+
+async fn renewed_after(login_on: LoginOn, ends_in: i64, waited: u64) -> Option<u64> {
+    let world = World::open_with(login_on, RENEWING_CODEX, login_ending_in(ends_in)).await;
+    for second in 0..waited {
+        if fs::read_to_string(world.instance.join("auth.json"))
+            .is_ok_and(|text| text.contains("renewed"))
+        {
+            return Some(second);
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+    None
+}
+
+#[tokio::test]
+async fn codex_reading_pass_renews_an_ended_login_on_another_computer() {
+    assert!(
+        renewed_after(LoginOn::AnotherComputer, -3600, 80)
+            .await
+            .is_some()
+    );
+}
+
+#[tokio::test]
+async fn codex_reading_pass_renews_an_ended_login_on_the_dashboards_computer() {
+    assert!(
+        renewed_after(LoginOn::TheDashboardsComputer, -3600, 80)
+            .await
+            .is_some()
+    );
+}
+
+#[tokio::test]
+async fn codex_round_renews_a_due_login_on_another_computer() {
+    let after = renewed_after(LoginOn::AnotherComputer, 2 * 86_400, 220).await;
+    assert!(after.is_some_and(|after| after >= 90), "{after:?}");
+}
+
+#[tokio::test]
+async fn codex_round_renews_a_due_login_on_the_dashboards_computer() {
+    let after = renewed_after(LoginOn::TheDashboardsComputer, 2 * 86_400, 220).await;
+    assert!(after.is_some_and(|after| after >= 90), "{after:?}");
+}
+
+#[tokio::test]
+async fn codex_round_leaves_a_login_eight_days_from_its_end() {
+    assert!(
+        renewed_after(LoginOn::AnotherComputer, 8 * 86_400, 170)
+            .await
+            .is_none()
+    );
 }
