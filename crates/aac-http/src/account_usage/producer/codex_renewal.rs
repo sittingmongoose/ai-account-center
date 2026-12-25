@@ -240,7 +240,7 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     fn owners() -> aac_files::registry::Owners {
-        aac_files::registry::Owners::defaults(aac_files::registry::rows().expect("registry"))
+        super::super::tests::collection_owners()
     }
 
     #[test]
