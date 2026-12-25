@@ -245,10 +245,8 @@ impl SignIn {
     ) -> Result<Option<ErrorCode>, ErrorCode> {
         let unreadable = ErrorCode::AgyLoginsUnreadable;
         let row = reading.login.as_deref();
-        let folder = match row {
-            Some(location) => location
-                .strip_prefix("t3:")
-                .map(|folder| t3::login_folder(&self.home, folder)),
+        let folder = match row.and_then(|location| location.strip_prefix("t3:")) {
+            Some(folder) => Some(t3::login_folder(&self.home, folder)),
             None => t3::unconfirmed_folder_of(&self.home, &account.email, &account.identity),
         };
         let saved = match row {
@@ -282,7 +280,8 @@ impl SignIn {
                 Err(_) => agy_left = true,
             }
         }
-        let row_left = row.is_some_and(|row| !renewed.is_some_and(|kind| row.starts_with(kind)));
+        let row_left = folder.is_none()
+            && row.is_some_and(|row| !renewed.is_some_and(|kind| row.starts_with(kind)));
         Ok(if row_left {
             Some(ErrorCode::OtherLoginKept)
         } else {
@@ -966,6 +965,22 @@ mod tests {
         assert_eq!(
             fs::read(world.home.join(".omp/agent/agent.db")).unwrap(),
             database
+        );
+    }
+
+    #[tokio::test]
+    async fn a_signed_out_t3_login_beside_another_tools_login_is_renewed_and_then_read() {
+        let world = World::new();
+        world.omp_login();
+        let mine = world.t3_login("one", "Person@Example.com", "unknown-to-google");
+
+        let answer = world.signed_in("new-access", Some(&identity())).await;
+
+        assert_eq!(answer["notRenewed"], Value::Null, "{answer}");
+        assert_eq!(text(&mine), login("Person@Example.com", "new-access"));
+        assert_eq!(
+            world.row_reads().await,
+            Some(format!("t3:{}", sha256_hex("one")))
         );
     }
 
