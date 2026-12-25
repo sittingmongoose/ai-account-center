@@ -299,7 +299,11 @@ the LAN) and "sign out other browsers" through a session epoch in `~/.ccs/auth/s
 Browser sessions survive a dashboard restart: the
 session store keeps them in
 `~/.ccs/auth/sessions.json` (0600, keyed by a SHA-256 of the session id, never the id) and ends
-each one after its lifetime without use, 7 days by default and set in Settings. A sign-in or
+each one after its lifetime without use, 7 days by default and set in Settings. At most 500 are
+kept: when the list is full, the browser that has gone unused longest and did not ask to be
+remembered makes room, a remembered one only when all 500 are remembered, and the browser
+signing in now or in use at that moment never makes room while another can; the file and
+`Sessions::open` decide that by the same rule. A sign-in or
 sign-out is on disk before it is answered; one dashboard process writes the file. A password
 changed outside the dashboard (via environment variables or direct `config.yaml` edits) while
 it was down signs every kept session out at the next start (`~/.ccs/auth/credential.json` holds
