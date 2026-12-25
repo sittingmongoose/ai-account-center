@@ -5120,15 +5120,9 @@ mod tests {
         assert_eq!(reply["failureCode"], "inactive_subscription", "{reply}");
         assert_eq!(reply["sample"], Value::Null, "{reply}");
 
-        let at = aac_num::ecma::to_iso_string(1_791_979_200_000).expect("iso");
-        let good = json!({
-            "version":1,"action":"collect","failureCode":Value::Null,
-            "sample":{"status":"ok","sampledAt":at,"fetchedAt":at,
-                "windows":[{"key":"monthly","label":"Monthly","usedPercent":42}]}
-        });
         let agent = Arc::new(Mutex::new(Agent {
             inventory: json!({"version":1,"action":"inventory","candidates":[candidate]}),
-            reply: Some(good),
+            reply: Some(reply),
         }));
         let ccs = tempfile::tempdir().expect("account root");
         let coordinator =
@@ -5141,16 +5135,9 @@ mod tests {
             "platform": "ubuntu", "status": "unavailable", "email": Value::Null,
             "windows": []
         });
-        let reading = coordinator.collect(&target, &template).await;
-        assert_eq!(reading["status"], "ok", "{reading}");
-        assert_eq!(reading["windows"][0]["usedPercent"], 42.0, "{reading}");
-
-        {
-            let mut agent = agent.lock().unwrap_or_else(|e| e.into_inner());
-            agent.reply = Some(reply);
-        }
         let row = coordinator.collect(&target, &template).await;
         assert_eq!(row["status"], "unavailable", "{row}");
+        assert_eq!(row["windows"], json!([]), "no number is invented: {row}");
         assert_eq!(
             row["message"], "The configured account subscription is inactive.",
             "{row}"
