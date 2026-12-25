@@ -63,7 +63,7 @@ impl Command {
             .map_err(|_| Decline::Shape)
     }
 
-    async fn answer(self, root: PathBuf, package: PathBuf) -> Result<Value, Decline> {
+    async fn answer(self, root: PathBuf, package: Option<PathBuf>) -> Result<Value, Decline> {
         let (binary, os, billing) = tokio::task::spawn_blocking(move || local_reader(package))
             .await
             .map_err(|_| Decline::Internal)??;
@@ -92,13 +92,6 @@ impl Reader {
             package: Some(package),
             ..Self::default()
         }
-    }
-
-    fn package(&self) -> Result<PathBuf, Decline> {
-        self.package
-            .clone()
-            .or_else(crate::agent_transport::package_root)
-            .ok_or(Decline::Unsupported)
     }
 }
 
@@ -146,7 +139,12 @@ fn billing_enabled(explicit: Option<&OsStr>, node_env: Option<&OsStr>, package: 
     aac_files::deployed_build::read_packaged_build(package).is_some()
 }
 
-fn local_reader(package: PathBuf) -> Result<(Option<PathBuf>, OperatingSystem, bool), Decline> {
+fn local_reader(
+    package: Option<PathBuf>,
+) -> Result<(Option<PathBuf>, OperatingSystem, bool), Decline> {
+    let package = package
+        .or_else(crate::agent_transport::package_root)
+        .ok_or(Decline::Unsupported)?;
     let (target, os) = target().ok_or(Decline::Unsupported)?;
     let billing = billing_enabled(
         std::env::var_os("AAC_CURSOR_BILLING_ENABLED").as_deref(),
@@ -251,7 +249,7 @@ impl Reader {
             force,
         };
         let read_root = root.clone();
-        let package = self.package().ok()?;
+        let package = self.package.clone();
         let task = tokio::spawn(async move { self.read(read_root, owners, request).await });
         let observation = match tokio::time::timeout(Duration::from_millis(200), task).await {
             Ok(Ok(Ok(value))) => value,
@@ -323,7 +321,7 @@ impl Reader {
 
     pub(crate) async fn command(&self, command: Command, root: PathBuf) -> Result<Value, Decline> {
         let _permit = self.commands.lock().await;
-        command.answer(root, self.package()?).await
+        command.answer(root, self.package.clone()).await
     }
 
     pub(crate) async fn read(
@@ -342,7 +340,7 @@ impl Reader {
         }
         let read_root = root.clone();
         let last = memory.as_ref().map(|(_, value)| value.clone());
-        let package = self.package()?;
+        let package = self.package.clone();
         let (previous, launch) = tokio::task::spawn_blocking(move || {
             let previous = match last {
                 Some(value) => Some((*value).clone()),
@@ -626,6 +624,36 @@ mod tests {
             std::fs::write(dir.path().join("src/ccs.ts"), "").unwrap();
         }
         dir
+    }
+
+    #[tokio::test]
+    async fn a_fresh_kept_reading_is_served_with_no_package_folder_known() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(dir.path()).unwrap();
+        let row = aac_files::registry::row("cursor-account-observation").unwrap();
+        let file = root.join(row.file(None).unwrap());
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let now = UtcMs::now().unwrap().get() as i64;
+        let at = aac_num::ecma::to_iso_string(now).unwrap();
+        std::fs::write(
+            &file,
+            json!({"state":"read","checkedAt":at,"readAt":at,"rows":[]}).to_string(),
+        )
+        .unwrap();
+        let owners = Owners::defaults(aac_files::registry::rows().unwrap());
+        let keep = Reader::default()
+            .read(
+                root.clone(),
+                owners,
+                Request {
+                    since_ms: 0,
+                    until_ms: now,
+                    force: false,
+                },
+            )
+            .await
+            .expect("the kept reading, with no package folder to read a new one with");
+        assert_eq!(keep["checkedAt"], json!(at), "{keep}");
     }
 
     #[cfg(all(windows, target_arch = "x86_64"))]
