@@ -21,6 +21,8 @@ const HOMES: &str = ".t3/userdata/providers/antigravity";
 const TOKEN: &str = "antigravity-acp/antigravity-oauth-token";
 const PROOFS: &str = "antigravity-t3-identities.json";
 const PROOFS_LOCK: &str = "antigravity-t3-identities.lock";
+const REFUSALS: &str = "antigravity-t3-refusals.json";
+const ASK_AGAIN_MS: f64 = 600_000.0;
 const MAX_LOGINS: usize = 32;
 const MAX_FOLDERS: usize = 1024;
 const MAX_PROOF_BYTES: usize = 65_536;
@@ -319,6 +321,75 @@ fn read_proofs(home: &Path) -> Result<BTreeMap<String, Proof>, ()> {
         .collect())
 }
 
+#[derive(Clone, Debug, PartialEq)]
+struct Refusal {
+    digest: String,
+    at_ms: f64,
+}
+
+fn refusals_file() -> PathBuf {
+    Path::new(".cache").join("ai-account-center").join(REFUSALS)
+}
+
+fn read_refusals(home: &Path) -> Result<BTreeMap<String, Refusal>, ()> {
+    let raw = match strict_read(home, &refusals_file(), MAX_PROOF_BYTES) {
+        Ok(raw) => raw,
+        Err(StrictErr::Missing) => return Ok(BTreeMap::new()),
+        Err(StrictErr::Failed) => return Err(()),
+    };
+    let Some(value) = decode_strict_json_object(&raw) else {
+        return Ok(BTreeMap::new());
+    };
+    let rows = match (value.get("version"), value.get("refused")) {
+        (Some(version), Some(Value::Object(rows))) if version == 1 => rows,
+        _ => return Ok(BTreeMap::new()),
+    };
+    Ok(rows
+        .iter()
+        .take(MAX_LOGINS)
+        .filter(|(key, _)| HASH_RE.is_match(key))
+        .filter_map(|(key, row)| {
+            let digest = row
+                .get("digest")
+                .and_then(Value::as_str)
+                .filter(|digest| HASH_RE.is_match(digest))?
+                .to_owned();
+            let at_ms = row
+                .get("atMs")
+                .and_then(Value::as_f64)
+                .filter(|at| at.is_finite())?;
+            Some((key.clone(), Refusal { digest, at_ms }))
+        })
+        .collect())
+}
+
+fn write_refusals(directory: &Path, refusals: &BTreeMap<String, Refusal>) {
+    let rows: Map<String, Value> = refusals
+        .iter()
+        .map(|(key, refusal)| {
+            (
+                key.clone(),
+                json!({"digest": refusal.digest, "atMs": refusal.at_ms}),
+            )
+        })
+        .collect();
+    let body = json!({"version": 1, "refused": rows}).to_string();
+    let _ = aac_files::share::write_atomically(directory, REFUSALS, &body, 0o600);
+}
+
+/// Whether this login was already asked about, in this very shape, a moment ago: a computer whose
+/// login is dead is not asked again in every reading of it, but only after a while or once the file
+/// itself changed.
+fn refused_recently(refusals: &BTreeMap<String, Refusal>, login: &Login, now_ms: f64) -> bool {
+    let Some(key) = login.key() else {
+        return false;
+    };
+    let Some(refusal) = refusals.get(&key) else {
+        return false;
+    };
+    refusal.digest == sha256_hex(&login.raw) && now_ms - refusal.at_ms < ASK_AGAIN_MS
+}
+
 fn write_proofs(directory: &Path, proofs: &BTreeMap<String, Proof>) {
     let rows: Map<String, Value> = proofs
         .iter()
@@ -338,7 +409,12 @@ fn write_proofs(directory: &Path, proofs: &BTreeMap<String, Proof>) {
     let _ = aac_files::share::write_atomically(directory, PROOFS, &body, 0o600);
 }
 
-fn merge_proofs(home: &Path, verified: Vec<(String, Proof)>) {
+fn merge_answers(
+    home: &Path,
+    verified: Vec<(String, Proof)>,
+    refused: Vec<(String, String)>,
+    at_ms: f64,
+) {
     let Ok(directory) = crate::agy_usage::private_cache_dir(home) else {
         return;
     };
@@ -351,8 +427,17 @@ fn merge_proofs(home: &Path, verified: Vec<(String, Proof)>) {
     let Ok(mut proofs) = read_proofs(home) else {
         return;
     };
-    let before = proofs.clone();
+    let Ok(mut refusals) = read_refusals(home) else {
+        return;
+    };
+    let before = (proofs.clone(), refusals.clone());
+    let answered: Vec<String> = verified.iter().map(|(key, _)| key.clone()).collect();
     proofs.extend(verified);
+    refusals.extend(
+        refused
+            .into_iter()
+            .map(|(key, digest)| (key, Refusal { digest, at_ms })),
+    );
     let mut tracker = ReadTracker::default();
     let current: Vec<String> = logins(home, &mut tracker)
         .iter()
@@ -360,9 +445,15 @@ fn merge_proofs(home: &Path, verified: Vec<(String, Proof)>) {
         .collect();
     if tracker.total_failures() == 0 {
         proofs.retain(|key, _| current.contains(key));
+        refusals.retain(|key, _| current.contains(key) && !answered.contains(key));
+    } else {
+        refusals.retain(|key, _| !answered.contains(key));
     }
-    if proofs != before {
+    if proofs != before.0 {
         write_proofs(&directory, &proofs);
+    }
+    if refusals != before.1 {
+        write_refusals(&directory, &refusals);
     }
 }
 
@@ -448,13 +539,18 @@ async fn prove_within(home: &Path, env: &SpecialEnv<'_>, budget: Duration) {
     let Ok(proofs) = read_proofs(home) else {
         return;
     };
+    let Ok(refusals) = read_refusals(home) else {
+        return;
+    };
     let google = GoogleUserinfo;
     let transport: &dyn IdentityTransport = env.identity.unwrap_or(&google);
-    let pending = found
+    let pending: Vec<&Login> = found
         .iter()
-        .filter(|login| login.email().is_some() && login.proof(&proofs, now_ms).is_none());
+        .filter(|login| login.email().is_some() && login.proof(&proofs, now_ms).is_none())
+        .filter(|login| !refused_recently(&refusals, login, now_ms))
+        .collect();
     let deadline = tokio::time::Instant::now() + budget;
-    let mut checks = futures_util::stream::iter(pending)
+    let mut checks = futures_util::stream::iter(pending.iter().copied())
         .map(|login| check(home, env, transport, login, now_ms, deadline))
         .buffer_unordered(CHECKS_AT_ONCE);
     let mut verified = Vec::new();
@@ -462,11 +558,18 @@ async fn prove_within(home: &Path, env: &SpecialEnv<'_>, budget: Duration) {
         verified.extend(answer);
     }
     drop(checks);
+    let refused: Vec<(String, String)> = pending
+        .iter()
+        .filter_map(|login| login.key().map(|key| (key, sha256_hex(&login.raw))))
+        .filter(|(key, _)| !verified.iter().any(|(answered, _)| answered == key))
+        .collect();
     let live: Vec<String> = found.iter().filter_map(Login::key).collect();
     let stale = tracker.total_failures() == 0 && proofs.keys().any(|key| !live.contains(key));
-    if !verified.is_empty() || stale {
+    if !verified.is_empty() || !refused.is_empty() || stale {
         let home = home.to_path_buf();
-        let _ = tokio::task::spawn_blocking(move || merge_proofs(&home, verified)).await;
+        let _ =
+            tokio::task::spawn_blocking(move || merge_answers(&home, verified, refused, now_ms))
+                .await;
     }
 }
 
@@ -480,7 +583,8 @@ pub(crate) struct Account {
 
 impl Account {
     pub(crate) fn remember(&self, home: &Path) {
-        merge_proofs(home, vec![self.proof.clone()]);
+        let at_ms = now_unix_secs(None) * 1000.0;
+        merge_answers(home, vec![self.proof.clone()], Vec::new(), at_ms);
     }
 }
 
@@ -825,6 +929,66 @@ mod tests {
         crate::failover_special::prepare("antigravity", home, env).await;
         let _ = listed(home, env);
         started.elapsed().as_millis()
+    }
+
+    #[tokio::test]
+    async fn a_dead_own_login_is_asked_again_only_after_a_while_or_a_changed_file() {
+        let (_kept, agy_home) = fixture_home();
+        let slow = fake_agy_that_needs_its_full_time(&agy_home.join("fake-agy"));
+        let google = Google::new(Vec::new());
+        let env = SpecialEnv {
+            now_secs: Some(NOW),
+            agy_binary: Some(slow),
+            identity: Some(&google),
+            ..SpecialEnv::default()
+        };
+        let (_dir, home) = fixture_home();
+        agys_own_login(&home, "dead-access", "dead-refresh", EARLIER);
+
+        let first = measured_inventory(&home, &env).await;
+        let again = measured_inventory(&home, &env).await;
+        agys_own_login(&home, "dead-access-2", "dead-refresh", EARLIER);
+        let changed = measured_inventory(&home, &env).await;
+
+        assert!(first > 5_000, "a dead login is asked once: {first} ms");
+        assert!(
+            again < 1_500,
+            "and not again in the next reading of it: {again} ms"
+        );
+        assert!(
+            changed > 5_000,
+            "a changed file is asked again at once: {changed} ms"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_dead_t3_login_is_asked_again_only_after_a_while_or_a_changed_file() {
+        let (_kept, agy_home) = fixture_home();
+        let slow = fake_agy_that_needs_its_full_time(&agy_home.join("fake-agy"));
+        let google = Google::new(Vec::new());
+        let env = SpecialEnv {
+            now_secs: Some(NOW),
+            agy_binary: Some(slow),
+            identity: Some(&google),
+            ..SpecialEnv::default()
+        };
+        let (_dir, home) = fixture_home();
+        sign_in(&home, "dead-access", "refresh-dead", EARLIER);
+
+        let first = measured_inventory(&home, &env).await;
+        let again = measured_inventory(&home, &env).await;
+        sign_in(&home, "dead-access-2", "refresh-dead", EARLIER);
+        let changed = measured_inventory(&home, &env).await;
+
+        assert!(first > 5_000, "a dead login is asked once: {first} ms");
+        assert!(
+            again < 1_500,
+            "and not again in the next reading of it: {again} ms"
+        );
+        assert!(
+            changed > 5_000,
+            "a changed file is asked again at once: {changed} ms"
+        );
     }
 
     #[tokio::test]
@@ -1251,7 +1415,12 @@ mod tests {
         let transport = Concurrent {
             home: &home,
             during: Box::new(|home| {
-                merge_proofs(home, vec![other_proof("refresh-a", "1234", "access-a")])
+                merge_answers(
+                    home,
+                    vec![other_proof("refresh-a", "1234", "access-a")],
+                    Vec::new(),
+                    now_unix_secs(None) * 1000.0,
+                )
             }),
             answers: vec![("access-b", person("5678", "person@example.com", true))],
         };
@@ -1279,7 +1448,12 @@ mod tests {
                     "refresh-c",
                     LATER,
                 );
-                merge_proofs(home, vec![other_proof("refresh-c", "4321", "access-c")]);
+                merge_answers(
+                    home,
+                    vec![other_proof("refresh-c", "4321", "access-c")],
+                    Vec::new(),
+                    now_unix_secs(None) * 1000.0,
+                );
             }),
             answers: vec![("access-a", person("1234", "person@example.com", true))],
         };

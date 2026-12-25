@@ -641,13 +641,21 @@ mod tests {
         stray.relay = Some(mark);
         kill_stray(dir.path(), &stray);
 
-        let left_running = still_runs_after(pid, std::time::Duration::from_secs(5));
-        if left_running {
-            crate::signin_session::process::signal_group(pid, nix::sys::signal::Signal::SIGKILL);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let mut ended = false;
+        while std::time::Instant::now() < deadline {
+            if matches!(child.try_wait(), Ok(Some(_))) {
+                ended = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
         }
-        let _ = child.wait();
+        if !ended {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
         assert!(
-            !left_running,
+            ended,
             "a muse sign-in stages nothing and is still ended by its mark: {pid} still runs"
         );
     }
