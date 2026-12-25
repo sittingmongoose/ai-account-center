@@ -584,6 +584,7 @@ impl World {
 
     pub(crate) async fn send(&self, path: &str, body: Value) -> (StatusCode, Value) {
         let reply = self
+            .dashboard
             .client
             .post(format!("{}{path}", self.dashboard.base))
             .header(header::ORIGIN, &self.dashboard.base)
