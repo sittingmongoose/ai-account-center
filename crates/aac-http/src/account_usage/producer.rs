@@ -2837,6 +2837,176 @@ for line in sys.stdin:
         assert_codex_fallback_unavailable(&row, "unreadConfiguredComputers");
     }
 
+    const AGY_NOW: f64 = 1_796_220_000_000.0;
+
+    struct AgyAsks {
+        inventory: Value,
+        collect: Value,
+    }
+
+    struct AgyDeps(Arc<std::sync::Mutex<AgyAsks>>);
+
+    impl crate::account_usage::coordinator::FailoverDeps for AgyDeps {
+        fn transport<'a>(
+            &'a self,
+            _host: &'a crate::account_usage::coordinator::UsageHost,
+            request: &'a Value,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Value, ()>> + Send + 'a>>
+        {
+            let asks = Arc::clone(&self.0);
+            let request = request.clone();
+            Box::pin(async move {
+                let mut asks = asks.lock().unwrap_or_else(|e| e.into_inner());
+                if request["action"] == "inventory" {
+                    return Ok(asks.inventory.clone());
+                }
+                let mut reply = asks.collect.clone();
+                if reply.get("candidate").is_none() {
+                    reply["candidate"] = request["candidate"].clone();
+                }
+                Ok(reply)
+            })
+        }
+
+        fn hosts<'a>(
+            &'a self,
+        ) -> std::pin::Pin<
+            Box<
+                dyn std::future::Future<Output = Vec<crate::account_usage::coordinator::UsageHost>>
+                    + Send
+                    + 'a,
+            >,
+        > {
+            Box::pin(async { Vec::new() })
+        }
+
+        fn now(&self) -> f64 {
+            AGY_NOW
+        }
+    }
+
+    fn antigravity_source(id: &str, profile: Option<&str>) -> sources::Source {
+        sources::Source {
+            id: id.to_owned(),
+            provider: "antigravity".into(),
+            platform: "ubuntu".into(),
+            ssh_host: None,
+            label: None,
+            email: None,
+            credential: match profile {
+                Some(profile) => sources::Credential::AntigravityProfile {
+                    profile_id: profile.to_owned(),
+                },
+                None => sources::Credential::Discover,
+            },
+            created_at: None,
+            created_by: Some("migration".into()),
+            discovered_key: None,
+        }
+    }
+
+    fn agy_account(key: &str, email: &str, selectors: &[&str]) -> Value {
+        json!({
+            "locator": "3".repeat(64),
+            "selectors": selectors,
+            "revision": "4".repeat(64),
+            "identity": {"kind": "antigravity-subject", "key": key.repeat(64)},
+            "email": email
+        })
+    }
+
+    fn agy_reading() -> Value {
+        let at = aac_num::ecma::to_iso_string(AGY_NOW as i64).expect("iso");
+        json!({"version":1,"action":"collect","sample":{
+            "status": "ok", "email": "t3@example.test",
+            "sampledAt": at, "fetchedAt": at,
+            "windows": [{
+                "key": "gemini-5h", "label": "5-Hour Limit Remaining",
+                "usedPercent": 25.0, "remainingPercent": 75.0,
+                "resetAt": at, "windowMinutes": 300
+            }]
+        }})
+    }
+
+    async fn antigravity_rows(candidates: Vec<Value>, sources: Vec<sources::Source>) -> Vec<Value> {
+        let dir = one_this_computer();
+        let asks = Arc::new(std::sync::Mutex::new(AgyAsks {
+            inventory: json!({"version":1,"action":"inventory","candidates":candidates}),
+            collect: agy_reading(),
+        }));
+        let coordinator = crate::account_usage::coordinator::FailoverCoordinator::new(
+            Arc::new(AgyDeps(asks)),
+            collection_owners(),
+        );
+        let producer = codex_fallback_producer(dir.path())
+            .with_home(None)
+            .with_failover(Arc::new(coordinator));
+        producer
+            .additional(sources, false, None, false, AGY_NOW as i64, true)
+            .await
+    }
+
+    fn one_this_computer() -> tempfile::TempDir {
+        let dir = tempfile::tempdir().expect("fixture root");
+        private_bytes(
+            &dir.path().join("computers.json"),
+            br#"{"ubuntu": {"label":"This computer", "os":"linux"}}"#,
+        );
+        dir
+    }
+
+    fn discovered_rows(rows: &[Value]) -> Vec<&Value> {
+        rows.iter()
+            .filter(|row| {
+                row["id"]
+                    .as_str()
+                    .is_some_and(|id| id.starts_with("antigravity:usage"))
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn a_proven_account_beside_a_saved_copy_still_gets_its_row() {
+        let rows = antigravity_rows(
+            vec![
+                agy_account("a", "saved@example.test", &["antigravity-profile:work"]),
+                agy_account("b", "t3@example.test", &["t3"]),
+            ],
+            vec![
+                antigravity_source("antigravity:usage", None),
+                antigravity_source("antigravity:profile:work", Some("work")),
+            ],
+        )
+        .await;
+
+        let found = discovered_rows(&rows);
+        assert_eq!(found.len(), 1, "one row for the account no copy holds");
+        assert_eq!(found[0]["email"], "t3@example.test");
+        assert_eq!(found[0]["status"], "ok");
+        assert_eq!(found[0]["windows"][0]["remainingPercent"], 75.0);
+    }
+
+    #[tokio::test]
+    async fn an_account_with_a_saved_copy_gets_no_second_row_from_the_source() {
+        let rows = antigravity_rows(
+            vec![agy_account(
+                "a",
+                "saved@example.test",
+                &["antigravity-profile:work", "discover"],
+            )],
+            vec![
+                antigravity_source("antigravity:usage", None),
+                antigravity_source("antigravity:profile:work", Some("work")),
+            ],
+        )
+        .await;
+
+        assert!(
+            discovered_rows(&rows).is_empty(),
+            "the saved copy is the row this account gets"
+        );
+    }
+
     fn fallback_inventory(listed: bool) -> Value {
         let candidates = listed
             .then(|| {
