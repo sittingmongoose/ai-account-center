@@ -523,7 +523,7 @@ fn renew(login: &ToolCodexLogin, ccs: &Path, terms: &Terms<'_>, others: &[String
             .as_deref()
             .is_some_and(|address| address.eq_ignore_ascii_case(&login.email))
     {
-        state.account = Some(login.account.clone());
+        state.account = Some(login.identity.clone());
         state.address = Some(login.email.to_lowercase());
         state.write(terms.state_dir, &state_name);
     }

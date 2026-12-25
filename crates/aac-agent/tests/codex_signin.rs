@@ -252,22 +252,6 @@ impl Computer {
         );
     }
 
-    fn remember_the_account(&self, folder: &Path, identity: &str, who: &str) {
-        use std::os::unix::ffi::OsStrExt;
-        let auth = folder.join("auth.json");
-        let resolved = std::fs::canonicalize(&auth).unwrap_or(auth);
-        let tag = aac_core::sha256_hex(resolved.as_os_str().as_bytes());
-        file(
-            &self
-                .home
-                .join(".ccs")
-                .join(format!("codex-renew-{}.json", &tag[..32])),
-            &json!({"version":1,"nextAttempt":0,"failures":0,"refusedEnd":null,
-                "refusedLogin":null,"account":identity,"address":format!("{who}@example.test")})
-            .to_string(),
-        );
-    }
-
     fn read_default(&self) -> String {
         std::fs::read_to_string(self.default_login()).unwrap()
     }
@@ -1418,12 +1402,21 @@ fn owner_unchanged_neighbour_installs() {
     assert_eq!(held, Some(login("work", "new")));
 }
 
+fn the_round_has_read_it(computer: &Computer, who: &str) {
+    let answer = computer.agent(
+        "codex-renew",
+        json!({"pinIdentity": computer.pin(who), "pinEmail": format!("{who}@example.test")}),
+    );
+    assert_ne!(answer["outcome"], "no-login", "{answer}");
+}
+
 #[test]
 fn the_memory_names_a_home_whose_name_holds_no_address() {
     let computer = Computer::new();
     computer.name_instances(&[("spare", "Work laptop")]);
-    folder(&computer.instance("spare"));
-    computer.remember_the_account(&computer.instance("spare"), &computer.pin("work"), "work");
+    computer.sign_in_instance("spare", &login("work", "own"));
+    the_round_has_read_it(&computer, "work");
+    std::fs::remove_file(computer.instance("spare").join("auth.json")).unwrap();
 
     let offered = computer.offered("work");
 
@@ -1435,8 +1428,9 @@ fn the_memory_names_a_home_whose_name_holds_no_address() {
 fn neighbour_a_name_with_another_address_silences_the_memory() {
     let computer = Computer::new();
     computer.name_instances(&[("spare", "team@example.test")]);
-    folder(&computer.instance("spare"));
-    computer.remember_the_account(&computer.instance("spare"), &computer.pin("work"), "work");
+    computer.sign_in_instance("spare", &login("work", "own"));
+    the_round_has_read_it(&computer, "work");
+    std::fs::remove_file(computer.instance("spare").join("auth.json")).unwrap();
 
     let offered = computer.offered("work");
 
@@ -1447,8 +1441,9 @@ fn neighbour_a_name_with_another_address_silences_the_memory() {
 fn neighbour_a_name_holding_the_remembered_address_still_counts() {
     let computer = Computer::new();
     computer.name_instances(&[("spare", "work@example.test")]);
-    folder(&computer.instance("spare"));
-    computer.remember_the_account(&computer.instance("spare"), &computer.pin("work"), "work");
+    computer.sign_in_instance("spare", &login("work", "own"));
+    the_round_has_read_it(&computer, "work");
+    std::fs::remove_file(computer.instance("spare").join("auth.json")).unwrap();
 
     let offered = computer.offered("work");
 
@@ -1460,9 +1455,17 @@ fn neighbour_a_name_holding_the_remembered_address_still_counts() {
 fn a_home_the_memory_gives_away_is_not_the_only_unnamed() {
     let computer = Computer::new();
     computer.name_instances(&[("spare", "Spare"), ("other", "Other")]);
+    computer.sign_in_instance("other", &login("team", "own"));
+    let team = computer.pin("team");
+    assert_eq!(
+        computer.agent(
+            "codex-renew",
+            json!({"pinIdentity": team, "pinEmail": "team@example.test"}),
+        )["outcome"],
+        "not-due"
+    );
+    std::fs::remove_file(computer.instance("other").join("auth.json")).unwrap();
     folder(&computer.instance("spare"));
-    folder(&computer.instance("other"));
-    computer.remember_the_account(&computer.instance("other"), &computer.pin("team"), "team");
     let issued = login("work", "new");
     file(&computer.home.join("issued.json"), &issued);
 
@@ -1499,4 +1502,141 @@ fn neighbour_a_key_codex_uses_is_never_a_login() {
 
     assert!(failed != true && incomplete.is_null() && candidates == 0);
     assert!(computer.offered("work").is_empty());
+}
+
+fn settings_text(computer: &Computer, text: &str) {
+    file(&computer.home.join(".t3/userdata/settings.json"), text);
+}
+
+fn the_terminal_signs_in(label: &str) {
+    let computer = Computer::new();
+    folder(&computer.home.join(".codex"));
+    settings_text(
+        &computer,
+        &json!({"providerInstances":{"codex":{"driver":"codex","displayName":label}}}).to_string(),
+    );
+    let issued = login("work", "new");
+    file(&computer.home.join("issued.json"), &issued);
+
+    let reply = computer.step("prepare", "work", JOB);
+    assert_eq!(reply["status"], "ok", "{reply}");
+    let argv: Vec<String> = serde_json::from_value(reply["argv"].clone()).unwrap();
+    assert!(computer.run_cli(argv));
+    assert_eq!(computer.step("install", "work", JOB)["status"], "ok");
+    assert_eq!(computer.read_default(), issued);
+}
+
+#[test]
+fn the_terminal_that_is_the_only_unnamed_instance_takes_the_login() {
+    the_terminal_signs_in("Codex");
+}
+
+#[test]
+fn the_terminal_named_for_the_account_takes_the_login() {
+    the_terminal_signs_in("work@example.test");
+}
+
+#[test]
+fn an_api_key_home_named_for_the_account_is_not_signed_over() {
+    let computer = Computer::new();
+    computer.name_instances(&[("keyed", "work@example.test")]);
+    computer.sign_in_instance(
+        "keyed",
+        "{\"auth_mode\":\"apikey\",\"OPENAI_API_KEY\":\"INVENTED-KEY\"}",
+    );
+
+    let reply = computer.step("prepare", "work", JOB);
+
+    assert_eq!(reply["status"], "refused", "{reply}");
+}
+
+fn not_a_clean_empty_list(computer: &Computer) {
+    let answered = computer.inventory();
+    let found = answered["candidates"].as_array().map_or(0, Vec::len);
+    assert!(
+        answered["failed"] == true || found == 1,
+        "failed {} found {found} unreadable {} homes {}",
+        answered["failed"],
+        answered["unreadable"],
+        answered["homes"].is_array()
+    );
+}
+
+#[test]
+fn damaged_t3_settings_are_not_a_clean_empty_list() {
+    let computer = Computer::new();
+    file(&computer.default_login(), &login("work", "own"));
+    settings_text(&computer, "{\"providerInstances\":");
+    not_a_clean_empty_list(&computer);
+}
+
+#[test]
+fn a_linked_login_is_not_a_clean_empty_list() {
+    let computer = Computer::new();
+    file(&computer.default_login(), &login("work", "own"));
+    folder(&computer.instance("linked"));
+    file(
+        &computer.home.join("elsewhere.json"),
+        &login("other", "own"),
+    );
+    std::os::unix::fs::symlink(
+        computer.home.join("elsewhere.json"),
+        computer.instance("linked").join("auth.json"),
+    )
+    .unwrap();
+    not_a_clean_empty_list(&computer);
+}
+
+#[test]
+fn a_folder_without_permission_is_not_a_clean_empty_list() {
+    let computer = Computer::new();
+    file(&computer.default_login(), &login("work", "own"));
+    computer.sign_in_instance("locked", &login("other", "own"));
+    private(&computer.instance("locked"), 0o000);
+    not_a_clean_empty_list(&computer);
+    private(&computer.instance("locked"), 0o700);
+}
+
+#[test]
+fn a_key_beside_tokens_without_a_mode_is_what_codex_uses() {
+    let computer = Computer::new();
+    let mut both: Value = serde_json::from_str(&login("work", "own")).unwrap();
+    both["OPENAI_API_KEY"] = json!("INVENTED-KEY");
+    both.as_object_mut().unwrap().remove("auth_mode");
+    file(&computer.default_login(), &both.to_string());
+
+    let (failed, _, candidates) = reading(&computer);
+
+    assert!(failed != true && candidates == 0, "{candidates}");
+}
+
+fn after_a_real_round(label: &str, then: impl Fn(&Computer)) -> Value {
+    let computer = Computer::new();
+    computer.name_instances(&[("work", label)]);
+    computer.sign_in_instance("work", &login("work", "own"));
+    let round = computer.agent(
+        "codex-renew",
+        json!({"pinIdentity": computer.pin("work"), "pinEmail": "work@example.test"}),
+    );
+    assert_eq!(round["outcome"], "not-due", "{round}");
+    then(&computer);
+    computer.step("prepare", "work", JOB)
+}
+
+#[test]
+fn a_home_the_real_round_remembers_takes_its_account_back() {
+    let reply = after_a_real_round("work@example.test", |computer| {
+        std::fs::remove_file(computer.instance("work").join("auth.json")).unwrap();
+    });
+
+    assert_eq!(reply["status"], "ok", "{reply}");
+}
+
+#[test]
+fn an_unnamed_home_the_real_round_remembers_takes_its_account_back() {
+    let reply = after_a_real_round("Codex", |computer| {
+        std::fs::remove_file(computer.instance("work").join("auth.json")).unwrap();
+    });
+
+    assert_eq!(reply["status"], "ok", "{reply}");
 }

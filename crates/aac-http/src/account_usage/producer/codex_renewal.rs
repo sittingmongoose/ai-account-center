@@ -1131,6 +1131,21 @@ for line in sys.stdin:
     }
 
     #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn the_only_login_damaged_says_it_cannot_be_read() {
+        let half = Half::new(now() + 5 * DAY_MS, false);
+        write_home_file(&half.auth, "{\"tokens\":");
+        let row = row_for(&half).await;
+
+        assert!(
+            row["message"]
+                .as_str()
+                .is_some_and(|text| text.contains("cannot be read")),
+            "{row}"
+        );
+    }
+
+    #[cfg(target_os = "linux")]
     fn ended_terminal(half: &Half) {
         let login = login_at(now() - 30 * DAY_MS).replace("SYNTHETIC-NEVER-EXPOSE-REFRESH", "");
         write_home_file(&half.home.join(".codex/auth.json"), &login);

@@ -686,6 +686,7 @@ impl Producer {
         use codex_instances::Unavailable;
         use reading::Grade;
         let mut unreadable = Vec::new();
+        let mut damaged = Vec::new();
         let mut best: Option<CodexFound<'a>> = None;
         for computer in computers {
             let inventory = self.fallback_inventory(computer, "codex").await;
@@ -731,12 +732,14 @@ impl Producer {
                     });
                 }
                 Err(Unavailable::NotListed) => unreadable.push(computer.label.clone()),
+                Err(Unavailable::LoginUnreadable) => damaged.push(computer.label.clone()),
                 Err(Unavailable::NoLogin) => {}
                 Err(why) => return Err(why),
             }
         }
         match best {
             Some(found) => Ok(found),
+            None if !damaged.is_empty() => Err(Unavailable::FallbackComputersUnreadable(damaged)),
             None if unreadable.is_empty() => Err(Unavailable::NoLogin),
             None => Err(Unavailable::FallbackComputersUnreadable(unreadable)),
         }
@@ -3194,6 +3197,30 @@ for line in sys.stdin:
                 outage_call("1070ti", "collect"),
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn damage_on_one_other_computer_hides_no_login_on_the_next() {
+        let dir = tempfile::tempdir().expect("fixture root");
+        let (rows, calls) = outage_rows(dir.path(), &[("work", 'a')], |host, verb, args| {
+            match (host, verb) {
+                ("nas1", "failover-inventory") => Ok(json!({
+                    "version": 1,
+                    "action": "inventory",
+                    "candidates": [outage_login('b', '6')],
+                    "unreadable": ["d".repeat(64)],
+                })),
+                ("ubuntu" | "odroid", "failover-inventory") => outage_inventory(vec![]),
+                ("1070ti", "failover-inventory") => outage_inventory(vec![outage_login('a', '5')]),
+                ("1070ti", "failover-collect") => {
+                    outage_collect(args, None, 18.0, "2026-11-29T14:00:00.000Z")
+                }
+                _ => panic!("unexpected call {host} {verb}"),
+            }
+        })
+        .await;
+
+        assert_eq!(rows[0]["status"], "ok", "{} {calls:?}", rows[0]);
     }
 
     #[tokio::test]
