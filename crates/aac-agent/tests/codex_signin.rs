@@ -1027,6 +1027,7 @@ fn an_instance_that_names_no_path_names_the_terminal() {
             "config":{"homePath":"~/.codex-t3/spare"}},
     }));
     folder(&computer.instance("spare"));
+    folder(&computer.home.join(".codex"));
     computer.sign_in_instance("spare", &login("work", "spare"));
 
     let offered = computer.offered("work");
