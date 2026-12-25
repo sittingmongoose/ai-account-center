@@ -1473,7 +1473,6 @@ pub(crate) struct AHomeAndTheAccountsItOffers {
 
 pub(crate) struct CodexHomes {
     pub(crate) list: Vec<AHomeAndTheAccountsItOffers>,
-    pub(crate) known: Vec<(String, String)>,
     pub(crate) unreadable: Vec<String>,
     pub(crate) damaged_saved_home_selectors: Vec<String>,
 }
@@ -1645,7 +1644,6 @@ fn codex_homes(
     damaged_saved_home_selectors.dedup();
     CodexHomes {
         list,
-        known,
         unreadable,
         damaged_saved_home_selectors,
     }
