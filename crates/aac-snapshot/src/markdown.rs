@@ -19,10 +19,12 @@ fn status_words(status: &str) -> &'static str {
     }
 }
 
-fn badge_words(badge: &str) -> Option<&'static str> {
-    match badge {
-        "New key needed" => Some("needs a new key"),
-        _ => None,
+/// The words for an account's state, from its whole row: a badge (a refused credential's word) wins
+/// over the status, which alone cannot tell a key from a sign-in.
+fn account_words(status: &str, badge: &str) -> &'static str {
+    match aac_core::usage_words::next_step(status, badge) {
+        aac_core::usage_words::NextStep::ReplaceKey => "needs a new key",
+        _ => status_words(status),
     }
 }
 
@@ -611,8 +613,7 @@ pub fn render_snapshot_markdown(snapshot: &Value, sign_in_now: i64) -> String {
             format!(" ({})", who.join(", "))
         };
         let status = member(account, "status").as_str().unwrap_or("");
-        let words = badge_words(member(account, "badge").as_str().unwrap_or(""))
-            .unwrap_or_else(|| status_words(status));
+        let words = account_words(status, member(account, "badge").as_str().unwrap_or(""));
         lines.push(format!(
             "- **{label}**{who_text}, {}: {words}, {age}",
             facts.join(", ")

@@ -5,6 +5,11 @@
 //! `localeCompare`, display-zone clock and day words) come from the shared M3 presentation envelope
 //! (`aac_status::read_context`), or, for Home's fed path (R1), from the page's zone and the facts of a fed
 //! generation. The specs: the M3 parity corpora, and `tests/spec/views/home` for Home.
+
+/// What an account's row says it is, and what the person has to do: `aac-core`'s word layer, which
+/// the page reads too (this crate is built for wasm without the server feature).
+pub use aac_core::usage_words;
+
 #[cfg(feature = "server")]
 pub mod analytics;
 #[cfg(feature = "server")]

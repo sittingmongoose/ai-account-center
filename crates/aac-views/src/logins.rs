@@ -209,12 +209,16 @@ fn provider_facts(provider: &str) -> (&'static str, &'static str, &'static str, 
     }
 }
 
-fn status_health(status: &str) -> (&'static str, &'static str) {
-    match status {
-        "ok" => ("ok", "Working"),
-        "cached" => ("ok", "Working, cached"),
-        "needs_sign_in" => ("needs_you", "Sign in again"),
-        _ => ("unknown", "Not read"),
+/// What the card says about an account: a refused key is called by its own badge, still needing you.
+fn status_health(status: &str, badge: &str) -> (&'static str, String) {
+    match aac_core::usage_words::next_step(status, badge) {
+        aac_core::usage_words::NextStep::ReplaceKey => ("needs_you", badge.to_owned()),
+        _ => match status {
+            "ok" => ("ok", "Working".to_owned()),
+            "cached" => ("ok", "Working, cached".to_owned()),
+            "needs_sign_in" => ("needs_you", "Sign in again".to_owned()),
+            _ => ("unknown", "Not read".to_owned()),
+        },
     }
 }
 
@@ -590,7 +594,8 @@ fn account_row(account: &Value) -> Option<LoginRow> {
         _ => tool.to_owned(),
     };
     let status = account.get("status").and_then(Value::as_str).unwrap_or("");
-    let (health, health_text) = status_health(status);
+    let badge = account.get("badge").and_then(Value::as_str).unwrap_or("");
+    let (health, health_text) = status_health(status, badge);
     let location = if omp_cursor && kind == "tool" {
         "OMP settings"
     } else {
@@ -1961,5 +1966,55 @@ mod tests {
             aac_core::signin::CLAUDE_DESKTOP_UNREADABLE_STEP
         );
         assert_eq!(view.counts.needs_you, 1);
+    }
+
+    #[cfg(test)]
+    #[allow(clippy::unwrap_used)]
+    mod r2kb_logins {
+        use super::*;
+
+        fn health(provider: &str, source: &str, badge: Option<&str>) -> (String, String, String) {
+            let mut account = serde_json::json!({
+                "id": format!("{provider}:usage"), "provider": provider, "label": "Fixture",
+                "platform": "ubuntu", "source": source, "status": "needs_sign_in"
+            });
+            if let Some(badge) = badge {
+                account["badge"] = serde_json::json!(badge);
+            }
+            let row = account_row(&account).unwrap();
+            (row.kind, row.health, row.health_text)
+        }
+
+        #[test]
+        fn r2kb_the_logins_card_calls_a_refused_key_a_key_and_a_signed_out_account_a_sign_in() {
+            let refused_key = health("opencode-go", "OpenCode on Ubuntu", Some("New key needed"));
+            println!("R2KB logins | refused OpenCode key {refused_key:?}");
+            assert_eq!(
+                refused_key,
+                (
+                    "static".to_owned(),
+                    "needs_you".to_owned(),
+                    "New key needed".to_owned()
+                )
+            );
+            let refused_cursor = health("cursor", "Cursor API key", Some("New key needed"));
+            assert_eq!(
+                refused_cursor,
+                (
+                    "static".to_owned(),
+                    "needs_you".to_owned(),
+                    "New key needed".to_owned()
+                )
+            );
+            let signed_out = health("cursor", "Cursor desktop app on Ubuntu", None);
+            assert_eq!(
+                signed_out,
+                (
+                    "tool".to_owned(),
+                    "needs_you".to_owned(),
+                    "Sign in again".to_owned()
+                )
+            );
+        }
     }
 }

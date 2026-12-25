@@ -16,11 +16,11 @@ workspace = true
 # takes this crate with `default-features = false`: Home's word layer and the JavaScript facts it
 # reads are then wasm-safe and the page builds the same words the server's parity tests prove.
 default = ["server"]
-server = ["dep:aac-core", "dep:aac-status", "dep:chrono", "dep:chrono-tz"]
+server = ["dep:aac-status", "dep:chrono", "dep:chrono-tz"]
 
 [dependencies]
 aac-api.workspace = true
-aac-core = { workspace = true, optional = true }
+aac-core.workspace = true
 aac-num.workspace = true
 aac-presentation.workspace = true
 aac-providers.workspace = true

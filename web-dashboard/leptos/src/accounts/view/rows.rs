@@ -78,12 +78,7 @@ pub fn row_status(
             .get("windows")
             .and_then(Value::as_array)
             .is_some_and(|windows| !windows.is_empty());
-    let badge = text(account, "badge");
-    let badge_word = if badge.is_empty() {
-        words::status_word(status)
-    } else {
-        badge
-    };
+    let (badge_word, _) = words::account_word(status, text(account, "badge"));
     let word = if !sign_in.is_empty() {
         format!("Sign-in needed on {sign_in}")
     } else if expired_with_cache {

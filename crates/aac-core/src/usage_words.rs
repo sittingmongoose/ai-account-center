@@ -1,5 +1,8 @@
 //! What a refused credential is called, and the one sentence each word shows.
 
+/// The badge an account's row carries when its credential was refused.
+pub const NEW_KEY_BADGE: &str = "New key needed";
+
 /// The words a refused credential can carry, in the order a row may meet them.
 pub const REFUSED_CREDENTIAL_WORDS: [&str; 6] = [
     "settings_key",
@@ -58,9 +61,32 @@ pub fn row_refusal_sentence(word: &str, expired: bool) -> Option<&'static str> {
 pub fn refusal_badge(word: Option<&str>) -> Option<&'static str> {
     match word {
         Some("settings_key" | "opencode_key" | "omp_key" | "environment_key" | "cursor_key") => {
-            Some("New key needed")
+            Some(NEW_KEY_BADGE)
         }
         _ => None,
+    }
+}
+
+/// What the person has to do about an account, decided from its whole row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NextStep {
+    /// Nothing is wrong with the account.
+    Nothing,
+    /// The account has to be signed in again; no key was refused.
+    SignIn,
+    /// The account's credential was refused and has to be replaced.
+    ReplaceKey,
+}
+
+/// The step an account's row asks for: a badge (a refused credential's word) wins over the status,
+/// because a status of `needs_sign_in` cannot say whether the key or the sign-in is the problem.
+pub fn next_step(status: &str, badge: &str) -> NextStep {
+    if !badge.is_empty() {
+        NextStep::ReplaceKey
+    } else if status == "needs_sign_in" {
+        NextStep::SignIn
+    } else {
+        NextStep::Nothing
     }
 }
 

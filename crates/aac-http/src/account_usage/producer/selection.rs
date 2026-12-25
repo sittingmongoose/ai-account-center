@@ -533,6 +533,10 @@ impl Producer {
             return Some(cached);
         }
         let at = aac_num::ecma::to_iso_string(now)?;
+        let refused = previous
+            .as_ref()
+            .and_then(|old| old["refusedWord"].as_str())
+            .map(str::to_owned);
         let answer = if fingerprint.is_some() {
             self.cursor
                 .command(Command::Quota, self.root.clone())
@@ -592,6 +596,15 @@ impl Producer {
                     row["badge"] = json!(badge);
                 }
             }
+        } else if answer["state"] != "read"
+            && let Some((sentence, badge)) =
+                aac_core::usage_words::refusal_row(None, refused.as_deref(), false)
+        {
+            row["status"] = json!("needs_sign_in");
+            row["message"] = json!(sentence);
+            if let Some(badge) = badge {
+                row["badge"] = json!(badge);
+            }
         } else if let Some(old) = previous.as_ref().map(|old| &old["account"]).filter(|old| {
             old["sampledAt"].is_string() && old["windows"].as_array().is_some_and(|w| !w.is_empty())
         }) {
@@ -605,9 +618,10 @@ impl Producer {
         } else {
             row["message"] = json!("Cursor quota could not be read.");
         }
+        let refused_word = row["badge"].is_string().then_some("cursor_key");
         if let Some(fingerprint) = fingerprint {
-            let record =
-                json!({"version":1,"fingerprint":fingerprint,"checkedAt":at,"account":row});
+            let record = json!({"version":1,"fingerprint":fingerprint,"checkedAt":at,
+                "refusedWord":refused_word,"account":row});
             let _ = crate::collection_cache::write(
                 &self.owners,
                 &self.root,
@@ -1278,5 +1292,140 @@ mod tests {
             )
             .await;
         assert_eq!(ids(distinct), ["zai:usage", "zai:acct:11223344"]);
+    }
+
+    #[cfg(all(test, unix, target_arch = "x86_64"))]
+    #[allow(clippy::unwrap_used)]
+    mod r2kb_cursor {
+        use crate::account_usage::producer::Producer;
+        use aac_files::registry::Owners;
+        use serde_json::{Value, json};
+        use std::os::unix::fs::PermissionsExt as _;
+
+        fn owners() -> Owners {
+            Owners::defaults(aac_files::registry::rows().expect("bundled private files"))
+        }
+
+        fn badge(row: &Option<Value>) -> Value {
+            row.as_ref()
+                .and_then(|row| row.get("badge"))
+                .cloned()
+                .unwrap_or(Value::Null)
+        }
+
+        #[tokio::test]
+        #[ignore = "the Cursor reader stand-in needs a package root: run in a badge lane with AAC_AGENT_PACKAGE_ROOT set"]
+        async fn r2kb_the_cursor_refusal_stays_with_its_key_through_a_timeout_and_a_limit() {
+            let package = std::path::PathBuf::from(
+                std::env::var_os("AAC_AGENT_PACKAGE_ROOT").expect("stand-in package"),
+            );
+            let target = "x86_64-unknown-linux-gnu";
+            let dir = package.join("dist/native/aac-cursor-account");
+            std::fs::create_dir_all(dir.join(target)).unwrap();
+            let script = format!(
+                "#!/bin/sh\ncase \"$1\" in key) cat {0}/key.json;; quota) cat {0}/quota.json;; esac\n",
+                dir.display()
+            );
+            let file = format!("{target}/aac-cursor-account");
+            aac_test_support::write_executable(&dir.join(&file), &script, 0o755).unwrap();
+            std::fs::write(
+                dir.join("manifest.json"),
+                json!({"name":"aac-cursor-account","targets":{target:{
+                "file":file,"size":script.len(),"sha256":aac_core::sha256_hex(script.as_bytes())}}})
+                .to_string(),
+            )
+            .unwrap();
+            let answer = |name: &str, value: Value| {
+                std::fs::write(dir.join(name), format!("{value}\n")).unwrap();
+            };
+            let held = tempfile::tempdir().unwrap();
+            let root = std::fs::canonicalize(held.path()).unwrap();
+            std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).unwrap();
+            let template = || {
+                json!({"id":"cursor:usage","provider":"cursor","providerLabel":"Cursor","label":"Cursor",
+                "status":"unavailable","platform":"ubuntu","host":"ubuntu","windows":[]})
+            };
+            let now = 1_795_280_400_000_i64;
+            let producer = Producer::new(root.clone(), owners());
+            answer(
+                "key.json",
+                json!({"present":true,"fingerprint":"sha256:0123456789abcdef"}),
+            );
+            answer("quota.json", json!({"state":"key_rejected"}));
+            let rejected = producer.cursor_quota(now, template(), true).await;
+            println!("R2KB cursor | key rejected {rejected:?}");
+            assert_eq!(badge(&rejected), json!("New key needed"), "{rejected:?}");
+            assert_eq!(
+                rejected.as_ref().map(|row| row["status"].clone()),
+                Some(json!("needs_sign_in"))
+            );
+            let restarted = Producer::new(root.clone(), owners());
+            let kept = restarted
+                .cursor_quota(now + 60_000, template(), false)
+                .await;
+            assert_eq!(badge(&kept), json!("New key needed"), "{kept:?}");
+            answer(
+                "quota.json",
+                json!({"state":"unavailable","cause":"timeout"}),
+            );
+            let timed_out = restarted
+                .cursor_quota(now + 700_000, template(), true)
+                .await;
+            println!("R2KB cursor | same key, then the read times out {timed_out:?}");
+            assert_eq!(
+                badge(&timed_out),
+                json!("New key needed"),
+                "the key is still the one refused: {timed_out:?}"
+            );
+            assert_eq!(
+                timed_out.as_ref().map(|row| row["message"].clone()),
+                Some(json!(
+                    "The provider no longer accepts the Cursor key; run cursor-key set to replace it."
+                ))
+            );
+            answer("quota.json", json!({"state":"rate_limited"}));
+            let limited = restarted
+                .cursor_quota(now + 1_400_000, template(), true)
+                .await;
+            println!("R2KB cursor | same key, then rate limited {limited:?}");
+            assert_eq!(
+                badge(&limited),
+                json!("New key needed"),
+                "a limit is not an answer about the key: {limited:?}"
+            );
+            answer(
+                "quota.json",
+                json!({"state":"read","planUsage":{"totalPercentUsed":12,"autoPercentUsed":3},
+            "billingCycleEndMs":null,"readAt":now + 2_100_000}),
+            );
+            let read = restarted
+                .cursor_quota(now + 2_100_000, template(), true)
+                .await;
+            assert_eq!(badge(&read), Value::Null, "the key works: {read:?}");
+            assert_eq!(
+                read.as_ref().map(|row| row["status"].clone()),
+                Some(json!("ok")),
+                "{read:?}"
+            );
+
+            answer(
+                "key.json",
+                json!({"present":true,"fingerprint":"sha256:fedcba9876543210"}),
+            );
+            answer(
+                "quota.json",
+                json!({"state":"unavailable","cause":"timeout"}),
+            );
+            let replaced = restarted
+                .cursor_quota(now + 2_160_000, template(), false)
+                .await;
+            println!("R2KB cursor | key replaced, first read times out {replaced:?}");
+            assert_eq!(badge(&replaced), Value::Null, "{replaced:?}");
+            answer("key.json", json!({"present":false}));
+            let gone = restarted
+                .cursor_quota(now + 2_800_000, template(), true)
+                .await;
+            assert_eq!(gone, None, "no key, no row of its own: {gone:?}");
+        }
     }
 }
