@@ -52,7 +52,18 @@ fn agy_native_json(access: &str, expiry: &str, id_token: &str) -> Value {
 }
 
 fn confirm_agy_own_login(root: &Path, access: &str, refresh: &str, email: &str, subject: &str) {
-    let key = sha256_hex(format!("antigravity-t3:native:{refresh}").as_bytes());
+    confirm_login(root, "native", access, refresh, email, subject);
+}
+
+fn confirm_login(
+    root: &Path,
+    place: &str,
+    access: &str,
+    refresh: &str,
+    email: &str,
+    subject: &str,
+) {
+    let key = sha256_hex(format!("antigravity-t3:{place}:{refresh}").as_bytes());
     let access_digest = sha256_hex(format!("antigravity-t3-access:{access}").as_bytes());
     let proofs = json!({
         "version": 2,
@@ -1416,6 +1427,14 @@ fn the_same_account_through_t3_a_saved_copy_and_agy_is_one_account() {
     );
     confirm_agy_own_login(
         &home,
+        "fixture-private-access",
+        "fixture-private-refresh",
+        EMAIL,
+        SUBJECT,
+    );
+    confirm_login(
+        &home,
+        &folder,
         "fixture-private-access",
         "fixture-private-refresh",
         EMAIL,

@@ -16,11 +16,14 @@ impl World {
             &antigravity_login(email, name),
         );
         let digest = |word: String| aac_core::sha256_hex(word.as_bytes());
+        let proof = json!({
+            "email": email, "subject": if email == AGY_EMAIL { "1234" } else { "9999" },
+            "access": digest(format!("antigravity-t3-access:access-{name}")),
+            "verifiedAt": now()});
+        let folder = aac_core::sha256_hex(b"antigravity-work");
         let proofs = json!({"version": 2, "proofs": {
-            (digest(format!("antigravity-t3:refresh-{name}"))): {
-                "email": email, "subject": if email == AGY_EMAIL { "1234" } else { "9999" },
-                "access": digest(format!("antigravity-t3-access:access-{name}")),
-                "verifiedAt": now()}}});
+            (digest(format!("antigravity-t3:{folder}:refresh-{name}"))): proof.clone(),
+            (digest(format!("antigravity-t3:native:refresh-{name}"))): proof}});
         private(
             &self
                 .login_home
