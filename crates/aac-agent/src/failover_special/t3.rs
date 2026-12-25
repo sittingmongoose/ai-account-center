@@ -486,7 +486,7 @@ fn unexpired_access(token: &[u8], now_ms: f64) -> Option<String> {
 
 enum Access {
     Live(String),
-    Unrenewable,
+    SignedOut,
     NotAsked,
 }
 
@@ -515,23 +515,25 @@ async fn current_access(
         return Access::NotAsked;
     }
     let clock = env.renewal_clock.clone();
-    let renewed = tokio::task::spawn_blocking(move || {
+    let (outcome, renewed) = tokio::task::spawn_blocking(move || {
         let now = || clock.as_ref().map_or_else(Instant::now, |clock| clock());
         crate::agy_usage::refreshed_token(&binary, &home, token.as_bytes(), renew_ms, now)
     })
     .await
-    .ok()
-    .flatten();
+    .unwrap_or((crate::agy_usage::AgyUsageOutcome::Unavailable, None));
+    if outcome == crate::agy_usage::AgyUsageOutcome::NotSignedIn {
+        return Access::SignedOut;
+    }
     match renewed.and_then(|renewed| unexpired_access(&renewed, now_ms)) {
         Some(access) => Access::Live(access),
-        None => Access::Unrenewable,
+        None => Access::NotAsked,
     }
 }
 
 enum Verdict {
     Proved(String, Proof),
     Refused(String),
-    Unrenewable(String),
+    SignedOut(String),
     Unanswered,
 }
 
@@ -548,7 +550,7 @@ async fn check(
     };
     let access = match current_access(home, login, env, now_ms, deadline).await {
         Access::Live(access) => access,
-        Access::Unrenewable => return Verdict::Unrenewable(key),
+        Access::SignedOut => return Verdict::SignedOut(key),
         Access::NotAsked => return Verdict::Unanswered,
     };
     let Some(answer) = transport.userinfo(&access).await else {
@@ -589,7 +591,7 @@ async fn prove_within(home: &Path, env: &SpecialEnv<'_>, budget: Duration) {
     while let Ok(Some(verdict)) = tokio::time::timeout_at(deadline, checks.next()).await {
         match verdict {
             Verdict::Proved(key, proof) => verified.push((key, proof)),
-            Verdict::Refused(key) | Verdict::Unrenewable(key) => remembered.push(key),
+            Verdict::Refused(key) | Verdict::SignedOut(key) => remembered.push(key),
             Verdict::Unanswered => {}
         }
     }
@@ -956,6 +958,20 @@ mod tests {
             .collect()
     }
 
+    fn agy_that_ends_with(directory: &Path, words: &str) -> PathBuf {
+        fs::create_dir_all(directory).expect("fake agy directory");
+        fs::set_permissions(directory, fs::Permissions::from_mode(0o755))
+            .expect("fake agy directory mode");
+        let calls = directory.join("calls");
+        let script = format!(
+            "#!/bin/sh\necho \"$*\" >> '{}'\nprintf '%s\\n' '{words}' >&2\nexit 1\n",
+            calls.display()
+        );
+        let binary = directory.join("agy");
+        aac_test_support::write_executable(&binary, script.as_bytes(), 0o700).expect("fake agy");
+        binary
+    }
+
     async fn read_once(home: &Path, env: &SpecialEnv<'_>) {
         crate::failover_special::prepare("antigravity", home, env).await;
         let _ = listed(home, env);
@@ -984,7 +1000,10 @@ mod tests {
         let google = Google::new(Vec::new());
         let env = SpecialEnv {
             now_secs: Some(NOW),
-            agy_binary: Some(fake_agy(&directory, None)),
+            agy_binary: Some(agy_that_ends_with(
+                &directory,
+                "Please sign in to continue.",
+            )),
             identity: Some(&google),
             ..SpecialEnv::default()
         };
@@ -1015,7 +1034,10 @@ mod tests {
         let google = Google::new(Vec::new());
         let env = SpecialEnv {
             now_secs: Some(NOW),
-            agy_binary: Some(fake_agy(&directory, None)),
+            agy_binary: Some(agy_that_ends_with(
+                &directory,
+                "Please sign in to continue.",
+            )),
             identity: Some(&google),
             ..SpecialEnv::default()
         };
@@ -1036,6 +1058,33 @@ mod tests {
             agy_starts(&directory),
             2,
             "a changed file is asked again at once"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_login_agy_could_not_ask_google_about_is_asked_again_at_once() {
+        let tools = tempfile::tempdir().expect("tools");
+        let directory = tools.path().join("agy");
+        let google = Google::new(Vec::new());
+        let env = SpecialEnv {
+            now_secs: Some(NOW),
+            agy_binary: Some(agy_that_ends_with(
+                &directory,
+                "Could not reach accounts.google.com. Check your connection.",
+            )),
+            identity: Some(&google),
+            ..SpecialEnv::default()
+        };
+        let (_dir, home) = fixture_home();
+        agys_own_login(&home, "dead-access", "dead-refresh", EARLIER);
+
+        read_once(&home, &env).await;
+        read_once(&home, &env).await;
+
+        assert_eq!(
+            agy_starts(&directory),
+            2,
+            "agy said nothing about the login, so nothing is remembered"
         );
     }
 
