@@ -1644,3 +1644,63 @@ fn an_unnamed_home_the_real_round_remembers_takes_its_account_back() {
 
     assert_eq!(reply["status"], "ok", "{reply}");
 }
+
+fn two_instances(computer: &Computer, first: &str, second: Option<&str>) {
+    let mut entries = serde_json::Map::new();
+    entries.insert(
+        "codex_0".into(),
+        json!({"driver":"codex","displayName":first,"config":{"homePath":computer.instance("gone")}}),
+    );
+    if let Some(second) = second {
+        folder(&computer.instance("spare"));
+        entries.insert(
+            "codex_1".into(),
+            json!({"driver":"codex","displayName":second,"config":{"homePath":computer.instance("spare")}}),
+        );
+    }
+    file(
+        &computer.home.join(".t3/userdata/settings.json"),
+        &json!({"providerInstances": entries}).to_string(),
+    );
+}
+
+#[test]
+fn an_instance_whose_folder_is_gone_does_not_stop_the_other_ones_sign_in() {
+    let computer = Computer::new();
+    two_instances(&computer, "Gone", Some("Spare"));
+    let reply = computer.step("prepare", "work", JOB);
+    assert_eq!(reply["status"], "ok", "{reply}");
+}
+
+#[test]
+fn an_instance_whose_folder_is_gone_starts_no_sign_in() {
+    let computer = Computer::new();
+    two_instances(&computer, "work@example.test", None);
+    let reply = computer.step("prepare", "work", JOB);
+    assert_eq!(reply["status"], "refused", "{reply}");
+}
+
+fn beside_tokens(field: &str, value: Value) -> usize {
+    let computer = Computer::new();
+    let mut both: Value = serde_json::from_str(&login("work", "own")).unwrap();
+    both[field] = value;
+    both.as_object_mut().unwrap().remove("auth_mode");
+    file(&computer.default_login(), &both.to_string());
+    reading(&computer).2
+}
+
+#[test]
+fn a_personal_access_token_beside_tokens_is_what_codex_uses() {
+    assert_eq!(beside_tokens("personal_access_token", json!("INVENTED")), 0);
+}
+
+#[test]
+fn a_bedrock_key_beside_tokens_is_what_codex_uses() {
+    assert_eq!(
+        beside_tokens(
+            "bedrock_api_key",
+            json!({"api_key":"INVENTED","region":"us-east-1"})
+        ),
+        0
+    );
+}

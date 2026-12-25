@@ -1146,6 +1146,17 @@ for line in sys.stdin:
     }
 
     #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_login_damaged_after_a_good_reading_keeps_that_reading() {
+        let half = Half::new(now() + 5 * DAY_MS, false);
+        let first = row_for(&half).await;
+        assert_eq!(first["status"], "ok", "{first}");
+        write_home_file(&half.auth, "{\"tokens\":");
+        let second = row_for(&half).await;
+        assert_eq!(second["status"], "cached", "{second}");
+    }
+
+    #[cfg(target_os = "linux")]
     fn ended_terminal(half: &Half) {
         let login = login_at(now() - 30 * DAY_MS).replace("SYNTHETIC-NEVER-EXPOSE-REFRESH", "");
         write_home_file(&half.home.join(".codex/auth.json"), &login);

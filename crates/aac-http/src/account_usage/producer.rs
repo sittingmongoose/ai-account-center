@@ -685,8 +685,7 @@ impl Producer {
     ) -> Result<CodexFound<'a>, codex_instances::Unavailable> {
         use codex_instances::Unavailable;
         use reading::Grade;
-        let mut unreadable = Vec::new();
-        let mut damaged = Vec::new();
+        let mut silent = Vec::new();
         let mut best: Option<CodexFound<'a>> = None;
         for computer in computers {
             let inventory = self.fallback_inventory(computer, "codex").await;
@@ -731,17 +730,19 @@ impl Producer {
                         None => found,
                     });
                 }
-                Err(Unavailable::NotListed) => unreadable.push(computer.label.clone()),
-                Err(Unavailable::LoginUnreadable) => damaged.push(computer.label.clone()),
+                Err(Unavailable::NotListed) | Err(Unavailable::LoginUnreadable) => {
+                    if !silent.contains(&computer.label) {
+                        silent.push(computer.label.clone());
+                    }
+                }
                 Err(Unavailable::NoLogin) => {}
                 Err(why) => return Err(why),
             }
         }
         match best {
             Some(found) => Ok(found),
-            None if !damaged.is_empty() => Err(Unavailable::FallbackComputersUnreadable(damaged)),
-            None if unreadable.is_empty() => Err(Unavailable::NoLogin),
-            None => Err(Unavailable::FallbackComputersUnreadable(unreadable)),
+            None if silent.is_empty() => Err(Unavailable::NoLogin),
+            None => Err(Unavailable::FallbackComputersUnreadable(silent)),
         }
     }
 

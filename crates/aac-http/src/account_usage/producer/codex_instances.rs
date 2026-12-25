@@ -85,6 +85,7 @@ impl Unavailable {
             self,
             Unavailable::NotListed
                 | Unavailable::NotListedThen(_)
+                | Unavailable::LoginUnreadable
                 | Unavailable::Held
                 | Unavailable::FallbackListUnreadable
                 | Unavailable::FallbackComputersUnreadable(_)

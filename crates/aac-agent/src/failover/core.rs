@@ -46,7 +46,7 @@ impl Adapter for Native {
                     None => answer["failed"] = json!(true),
                 }
             } else {
-                match super::core_candidates(&c.provider, &c.home, &c.ccs) {
+                match super::claude_candidates(&c.home, &c.ccs) {
                     Some(candidates) => answer["candidates"] = json!(candidates),
                     None => answer["failed"] = json!(true),
                 }
