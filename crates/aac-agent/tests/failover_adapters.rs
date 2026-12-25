@@ -52,7 +52,7 @@ fn agy_native_json(access: &str, expiry: &str, id_token: &str) -> Value {
 }
 
 fn confirm_agy_own_login(root: &Path, access: &str, refresh: &str, email: &str, subject: &str) {
-    let key = sha256_hex(format!("antigravity-t3:{refresh}").as_bytes());
+    let key = sha256_hex(format!("antigravity-t3:native:{refresh}").as_bytes());
     let access_digest = sha256_hex(format!("antigravity-t3-access:{access}").as_bytes());
     let proofs = json!({
         "version": 2,

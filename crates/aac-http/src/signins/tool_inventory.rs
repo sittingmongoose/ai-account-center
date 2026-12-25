@@ -238,18 +238,18 @@ mod tests {
         let mut value = answer(&[json!({"location":"t3-home","account":"person@example.com"})]);
         value["unconfirmedSelectors"] = json!(["discover"]);
         let rows = project(&value, ToolProvider::Antigravity, NOW).expect("the others are listed");
-        assert_eq!(rows.len(), 2, "{rows:?}");
+        assert_eq!(rows.len(), 2);
         assert!(
             rows.iter()
                 .any(|row| row.account.as_deref() == Some("person@example.com")),
-            "the confirmed login is listed: {rows:?}"
+            "the confirmed login is listed"
         );
         assert_eq!(
             rows.iter()
                 .find(|row| row.location == Location::AntigravityCli)
                 .and_then(|row| row.account.clone()),
             None,
-            "the tool's own login is listed with no account: {rows:?}"
+            "the tool's own login is listed with no account"
         );
 
         value["unconfirmedSelectors"] = json!([]);

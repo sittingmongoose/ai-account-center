@@ -998,13 +998,13 @@ mod tests {
         assert_eq!(text(&mine), login("Person@Example.com", "new-access"));
     }
 
-    fn remembered(world: &World, access_of_the_login: &str, access_seen: &str) {
+    fn remembered(world: &World, place: &str, access_of_the_login: &str, access_seen: &str) {
         private(
             &world
                 .home
                 .join(".cache/ai-account-center/antigravity-t3-identities.json"),
             json!({"version": 2, "proofs": {
-                (sha256_hex(format!("antigravity-t3:refresh-of-{access_of_the_login}"))): {
+                (sha256_hex(format!("antigravity-t3:{place}:refresh-of-{access_of_the_login}"))): {
                     "email": "person@example.com", "subject": "1234",
                     "access": sha256_hex(format!("antigravity-t3-access:{access_seen}")),
                     "verifiedAt": "2026-12-20T00:00:00Z"}}})
@@ -1018,7 +1018,7 @@ mod tests {
         let (first, second) = two_folders();
         let leftover = world.t3_login(first, "Person@Example.com", "leftover-access");
         let used = world.t3_login(second, "Person@Example.com", "used-access");
-        remembered(&world, "used-access", access_seen);
+        remembered(&world, second, "used-access", access_seen);
 
         let answer = world.signed_in("new-access", Some(&identity())).await;
 

@@ -980,12 +980,16 @@ mod tests {
         fs::read_to_string(directory.join("calls")).map_or(0, |calls| calls.lines().count())
     }
 
-    fn refuse(home: &Path, refresh: &str, raw: &[u8], at_ms: f64) {
+    fn proof_key(place: &str, refresh: &str) -> String {
+        sha256_hex(format!("antigravity-t3:{place}:{refresh}"))
+    }
+
+    fn refuse(home: &Path, place: &str, refresh: &str, raw: &[u8], at_ms: f64) {
         let file = home.join(".cache").join("ai-account-center").join(REFUSALS);
         fs::create_dir_all(file.parent().expect("cache")).expect("cache");
         let mut rows = Map::new();
         rows.insert(
-            sha256_hex(format!("antigravity-t3:{refresh}")),
+            proof_key(place, refresh),
             json!({"digest": sha256_hex(raw), "atMs": at_ms}),
         );
         fs::write(&file, json!({"version": 1, "refused": rows}).to_string()).expect("refusals");
@@ -1151,7 +1155,13 @@ mod tests {
         let (_dir, home) = fixture_home();
         let file = sign_in(&home, "access-live", "refresh-live", LATER);
         let raw = fs::read(&file).expect("sign-in");
-        refuse(&home, "refresh-live", &raw, (NOW + 3_600.0) * 1000.0);
+        refuse(
+            &home,
+            FOLDER,
+            "refresh-live",
+            &raw,
+            (NOW + 3_600.0) * 1000.0,
+        );
         let google = Google::new(vec![(
             "access-live",
             person("1234", "person@example.com", true),
@@ -1325,7 +1335,7 @@ mod tests {
         assert_eq!(proof.access, access_digest("access-a"));
         assert_eq!(
             proofs.keys().next().map(String::as_str),
-            Some(sha256_hex("antigravity-t3:refresh-a").as_str())
+            Some(proof_key(FOLDER, "refresh-a").as_str())
         );
     }
 
@@ -1554,9 +1564,9 @@ mod tests {
         }
     }
 
-    fn other_proof(key_of: &str, sub: &str, access: &str) -> (String, Proof) {
+    fn other_proof(place: &str, key_of: &str, sub: &str, access: &str) -> (String, Proof) {
         (
-            sha256_hex(format!("antigravity-t3:{key_of}")),
+            proof_key(place, key_of),
             Proof {
                 email: "person@example.com".into(),
                 subject: sub.into(),
@@ -1584,7 +1594,7 @@ mod tests {
             during: Box::new(|home| {
                 merge_answers(
                     home,
-                    vec![other_proof("refresh-a", "1234", "access-a")],
+                    vec![other_proof(FOLDER, "refresh-a", "1234", "access-a")],
                     Vec::new(),
                     now_unix_secs(None) * 1000.0,
                 )
@@ -1617,7 +1627,12 @@ mod tests {
                 );
                 merge_answers(
                     home,
-                    vec![other_proof("refresh-c", "4321", "access-c")],
+                    vec![other_proof(
+                        &"2".repeat(64),
+                        "refresh-c",
+                        "4321",
+                        "access-c",
+                    )],
                     Vec::new(),
                     now_unix_secs(None) * 1000.0,
                 );
@@ -1633,7 +1648,7 @@ mod tests {
         let proofs = read_proofs(&home).expect("answers");
         assert_eq!(
             proofs.keys().cloned().collect::<Vec<_>>(),
-            [sha256_hex("antigravity-t3:refresh-c")],
+            [proof_key(&"2".repeat(64), "refresh-c")],
             "the replaced sign-in's answer goes and the new one stays"
         );
     }
