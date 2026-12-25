@@ -46,11 +46,13 @@ pub fn row_refusal_sentence(word: &str, expired: bool) -> Option<&'static str> {
     refusal_sentence(word)
 }
 
-/// The badge a row shows above its sentence, from the word that says what was refused.
-pub fn refusal_badge(word: Option<&str>) -> &'static str {
+/// The badge a row carries when it says something its status word does not.
+pub fn refusal_badge(word: Option<&str>) -> Option<&'static str> {
     match word {
-        Some("settings_key" | "opencode_key" | "omp_key" | "environment_key") => "New key needed",
-        _ => "Sign-in needed",
+        Some("settings_key" | "opencode_key" | "omp_key" | "environment_key") => {
+            Some("New key needed")
+        }
+        _ => None,
     }
 }
 
@@ -80,14 +82,14 @@ mod tests {
     }
 
     #[test]
-    fn a_refused_key_is_badged_as_a_key_and_a_real_sign_in_keeps_its_sign_in_badge() {
+    fn a_refused_key_carries_a_badge_of_its_own_and_a_real_sign_in_carries_none() {
         for word in ["settings_key", "opencode_key", "omp_key", "environment_key"] {
-            assert_eq!(refusal_badge(Some(word)), "New key needed", "{word}");
+            assert_eq!(refusal_badge(Some(word)), Some("New key needed"), "{word}");
         }
-        assert_eq!(refusal_badge(Some("sign_in")), "Sign-in needed");
-        assert_eq!(refusal_badge(None), "Sign-in needed");
-        assert_eq!(refusal_badge(Some("key")), "Sign-in needed");
-        assert_eq!(refusal_badge(Some("")), "Sign-in needed");
+        assert_eq!(refusal_badge(Some("sign_in")), None);
+        assert_eq!(refusal_badge(None), None);
+        assert_eq!(refusal_badge(Some("key")), None);
+        assert_eq!(refusal_badge(Some("")), None);
     }
 
     #[test]
