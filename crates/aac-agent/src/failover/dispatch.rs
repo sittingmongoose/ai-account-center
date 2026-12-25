@@ -1055,7 +1055,6 @@ mod rev1_dispatch {
     }
 
     async fn through_dispatch(answer: CollectionError) -> (Value, Value) {
-        use std::os::unix::fs::PermissionsExt;
         let dir = aac_test_support::tempfile::tempdir().unwrap();
         let home = dir.path().canonicalize().unwrap();
         let folder = home.join(".local/share/opencode");
@@ -1066,11 +1065,16 @@ mod rev1_dispatch {
                 .to_string(),
         )
         .unwrap();
-        std::fs::set_permissions(
-            folder.join("auth.json"),
-            std::fs::Permissions::from_mode(0o600),
-        )
-        .unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(
+                folder.join("auth.json"),
+                std::fs::Permissions::from_mode(0o600),
+            )
+            .unwrap();
+            std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
         let mut adapter = Real {
             adapter: AdditionalAdapter::new(),
             answer,
