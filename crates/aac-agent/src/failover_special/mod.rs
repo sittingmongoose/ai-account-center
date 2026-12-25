@@ -566,22 +566,25 @@ fn discover_antigravity(
         t3::NativeLogin::Absent => {}
         t3::NativeLogin::Unreadable => tracker.record_failure(),
         t3::NativeLogin::Unconfirmed => tracker.note_incomplete("discover"),
-        t3::NativeLogin::Confirmed {
-            raw,
-            credential,
-            email,
-            subject,
-        } => match agy_identity(Some(&json!(email)), Some(&json!(subject))) {
-            Some(identity) => result.push(agy_candidate(
-                "native",
-                vec!["discover".to_owned()],
-                identity,
-                sha256_hex(&raw),
+        t3::NativeLogin::Confirmed(confirmed) => {
+            let t3::ConfirmedNative {
+                raw,
                 credential,
-                None,
-            )),
-            None => tracker.note_incomplete("discover"),
-        },
+                email,
+                subject,
+            } = *confirmed;
+            match agy_identity(Some(&json!(email)), Some(&json!(subject))) {
+                Some(identity) => result.push(agy_candidate(
+                    "native",
+                    vec!["discover".to_owned()],
+                    identity,
+                    sha256_hex(&raw),
+                    credential,
+                    None,
+                )),
+                None => tracker.note_incomplete("discover"),
+            }
+        }
     }
 
     match strict_path(home, Path::new(".omp/agent/agent.db")) {

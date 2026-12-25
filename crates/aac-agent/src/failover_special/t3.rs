@@ -217,12 +217,15 @@ pub(crate) enum NativeLogin {
     Absent,
     Unreadable,
     Unconfirmed,
-    Confirmed {
-        raw: Vec<u8>,
-        credential: Credential,
-        email: String,
-        subject: String,
-    },
+    Confirmed(Box<ConfirmedNative>),
+}
+
+#[allow(missing_docs)]
+pub(crate) struct ConfirmedNative {
+    pub raw: Vec<u8>,
+    pub credential: Credential,
+    pub email: String,
+    pub subject: String,
 }
 
 pub(crate) fn native_login(home: &Path, env: &SpecialEnv<'_>) -> NativeLogin {
@@ -247,12 +250,12 @@ pub(crate) fn native_login(home: &Path, env: &SpecialEnv<'_>) -> NativeLogin {
         .ok()
         .and_then(|proofs| login.proof(&proofs, now_ms).cloned());
     match proof {
-        Some(proof) => NativeLogin::Confirmed {
+        Some(proof) => NativeLogin::Confirmed(Box::new(ConfirmedNative {
             raw,
             credential,
             email: proof.email,
             subject: proof.subject,
-        },
+        })),
         None => NativeLogin::Unconfirmed,
     }
 }
