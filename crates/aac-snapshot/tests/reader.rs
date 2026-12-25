@@ -1853,9 +1853,8 @@ impl InstalledProgram {
         } else {
             std::path::PathBuf::from(env!("CARGO_BIN_EXE_aac-usage"))
         };
-        let staging = path.with_extension("installing");
-        std::fs::copy(source, &staging).expect("installed writer");
-        std::fs::rename(&staging, &path).expect("installed writer");
+        let program = std::fs::read(source).expect("installed writer");
+        aac_test_support::write_executable(&path, program, 0o755).expect("installed writer");
     }
 
     fn output(&self, args: &[String], portable: bool) -> RunOutput {
@@ -1978,9 +1977,22 @@ struct LaunchedShare {
 }
 
 #[cfg(unix)]
+fn hand_over_to_a_file_no_test_ever_wrote(launcher: &std::path::Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = std::fs::metadata(launcher)
+        .expect("published launcher")
+        .permissions()
+        .mode()
+        & 0o777;
+    assert_eq!(mode, 0o755, "the published launcher can be run");
+    let body = std::fs::read(launcher).expect("published launcher");
+    std::fs::remove_file(launcher).expect("published launcher");
+    aac_test_support::write_executable(launcher, body, mode).expect("published launcher");
+}
+
+#[cfg(unix)]
 impl LaunchedShare {
     fn new(prefix: &str) -> LaunchedShare {
-        use std::os::unix::fs::PermissionsExt;
         let root = tempfile::Builder::new()
             .prefix(prefix)
             .tempdir()
@@ -2001,15 +2013,13 @@ impl LaunchedShare {
             &computers,
         )
         .expect("native publication");
+        hand_over_to_a_file_no_test_ever_wrote(&share.join("aac-usage-native"));
         std::fs::write(share.join("usage.json"), "{}\n").expect("snapshot");
         let reader = bin.join("tool/aac-usage");
         std::fs::create_dir_all(reader.parent().expect("parent"))
             .expect("valid offline reader fixture");
-        let staging = reader.with_extension("installing");
-        std::fs::copy(env!("CARGO_BIN_EXE_aac-usage"), &staging).expect("installed writer");
-        std::fs::set_permissions(&staging, std::fs::Permissions::from_mode(0o755))
-            .expect("installed writer");
-        std::fs::rename(&staging, &reader).expect("installed writer");
+        let program = std::fs::read(env!("CARGO_BIN_EXE_aac-usage")).expect("installed writer");
+        aac_test_support::write_executable(&reader, program, 0o755).expect("installed writer");
         aac_test_support::write_executable(
             bin.join("ai-account-center"),
             "#!/bin/sh\n[ \"$1\" = usage ] || exit 23\nshift\nexec \"$AAC_READER_BIN\" \"$@\"\n",
@@ -2540,7 +2550,6 @@ fn code_span_after(text: &str, marker: &str) -> String {
 #[cfg(unix)]
 #[test]
 fn printed_and_installed_rules_commands_run_with_the_real_folder_path() {
-    use std::os::unix::fs::PermissionsExt;
     let root = tempfile::Builder::new()
         .prefix("aac-rules-run-")
         .tempdir()
@@ -2557,9 +2566,7 @@ fn printed_and_installed_rules_commands_run_with_the_real_folder_path() {
     let program = "#!/usr/bin/env python3\nprint(\"rules-command-ok\")\n";
     for folder in [&snapshot, &plain] {
         let script = folder.join("aac-usage");
-        std::fs::write(&script, program).expect("valid script fixture");
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))
-            .expect("valid script fixture");
+        aac_test_support::write_executable(&script, program, 0o755).expect("valid script fixture");
     }
     let exe = std::path::Path::new(env!("CARGO_BIN_EXE_aac-usage"));
     let reader = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
