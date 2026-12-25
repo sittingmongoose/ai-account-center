@@ -3077,17 +3077,17 @@ async fn a_refused_key_says_it_is_a_key_from_every_store_and_a_refused_login_say
             ..Default::default()
         },
     );
-    let words = |credential: &str| CollectionError {
+    let refused_words = || CollectionError {
         status: "needs_sign_in",
         message: "The saved credential was rejected by the usage service.",
-        failure_code: Some(credential),
+        failure_code: Some("needs_sign_in"),
         retry_after: None,
     };
     let refused = MockPlanTransport::json_replies(vec![
-        Err(words("needs_sign_in")),
-        Err(words("needs_sign_in")),
-        Err(words("needs_sign_in")),
-        Err(words("needs_sign_in")),
+        Err(refused_words()),
+        Err(refused_words()),
+        Err(refused_words()),
+        Err(refused_words()),
     ]);
     let mut seen = Vec::new();
     for candidate in &inv.candidates {
