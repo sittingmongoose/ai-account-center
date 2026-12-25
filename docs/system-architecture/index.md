@@ -302,8 +302,9 @@ session store keeps them in
 each one after its lifetime without use, 7 days by default and set in Settings. At most 500 are
 kept: when the list is full, the browser that has gone unused longest and did not ask to be
 remembered makes room, a remembered one only when all 500 are remembered, and the browser
-signing in now or in use at that moment never makes room while another can; the file and
-`Sessions::open` decide that by the same rule. A sign-in or
+signing in now, or one whose dashboard page is open now (a watcher with a live receiver),
+never makes room while another can; the file and `Sessions::open`, which knows nobody yet
+watches, decide that by the same rule. A sign-in or
 sign-out is on disk before it is answered; one dashboard process writes the file. A password
 changed outside the dashboard (via environment variables or direct `config.yaml` edits) while
 it was down signs every kept session out at the next start (`~/.ccs/auth/credential.json` holds
