@@ -1354,7 +1354,7 @@ fn a_recheck_of_a_refused_key_asks_for_the_key_and_of_a_signed_out_one_for_the_s
         (
             "opencode-go",
             None,
-            "Sign-in needed. Sign in, then re-check.",
+            "Sign-in needed. Sign in again on the configured source to refresh usage.",
         ),
     ] {
         let id = format!("{provider}:usage:aaaaaaaa");
@@ -1382,4 +1382,87 @@ fn a_recheck_of_a_refused_key_asks_for_the_key_and_of_a_signed_out_one_for_the_s
         let said = server.toasts.last().expect("a toast");
         assert_eq!(said.2, wanted, "{provider} {badge:?}");
     }
+}
+
+#[test]
+fn a_recheck_says_the_rows_own_word_and_sentence_for_every_answer() {
+    let refused_key = "The provider no longer accepts the key saved in OpenCode; replace it there.";
+    let limit = "Usage refresh is rate limited. The provider cooldown is being respected.";
+    for (status, badge, sentence, there, wanted) in [
+        (
+            "needs_sign_in",
+            "New key needed",
+            refused_key,
+            "",
+            "New key needed. The provider no longer accepts the key saved in OpenCode; replace it there.",
+        ),
+        (
+            "needs_sign_in",
+            "New key needed",
+            refused_key,
+            " there",
+            "New key needed. The provider no longer accepts the key saved in OpenCode; replace it there.",
+        ),
+        ("needs_sign_in", "New key needed", "", "", "New key needed"),
+        (
+            "unavailable",
+            "",
+            limit,
+            "",
+            "Unavailable. Usage refresh is rate limited. The provider cooldown is being respected.",
+        ),
+        (
+            "unavailable",
+            "",
+            "The configured account subscription is inactive.",
+            "",
+            "Unavailable. The configured account subscription is inactive.",
+        ),
+        (
+            "needs_sign_in",
+            "",
+            "Choose a team in the configured browser quota session.",
+            "",
+            "Sign-in needed. Choose a team in the configured browser quota session.",
+        ),
+        (
+            "needs_sign_in",
+            "",
+            "Sign in again on the configured source to refresh usage.",
+            "",
+            "Sign-in needed. Sign in again on the configured source to refresh usage.",
+        ),
+        (
+            "unavailable",
+            "",
+            "",
+            "",
+            "Unavailable. Sign in, then re-check.",
+        ),
+        (
+            "unavailable",
+            "",
+            "",
+            " there",
+            "Unavailable. Sign in there, then re-check.",
+        ),
+    ] {
+        let mut row = json!({ "status": status, "message": sentence });
+        if !badge.is_empty() {
+            row["badge"] = json!(badge);
+        }
+        assert_eq!(
+            flows::recheck_words(&row, there),
+            wanted,
+            "{status} {badge} '{sentence}'"
+        );
+    }
+    assert_eq!(
+        flows::recheck_words(&Value::Null, ""),
+        "No reading. Sign in, then re-check."
+    );
+    assert_eq!(
+        flows::recheck_words(&Value::Null, " there"),
+        "No reading. Sign in there, then re-check."
+    );
 }

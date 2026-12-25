@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 
 /// What a Re-check answers, from the answered row: a refused key asks for the key in the row's own
 /// words, and only a row with no refused credential asks for a sign-in.
-fn recheck_words(account: &Value, there: &str) -> String {
+pub(super) fn recheck_words(account: &Value, there: &str) -> String {
     if account.is_null() {
         return format!("No reading. Sign in{there}, then re-check.");
     }
