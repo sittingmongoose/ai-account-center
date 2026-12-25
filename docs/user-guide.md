@@ -137,11 +137,14 @@ itself. An account that exists only as that computer's own `agy` login is read
 too, and T3's own login, a saved copy and `agy` itself are one account, never
 three: the account is only read once Google confirms which one the login belongs
 to, and a login that cannot be confirmed is said so rather than guessed. Its
-reading is what the usage rows use; a row of its own on the page needs a saved
-copy of that account. A login that cannot be confirmed is asked about again only
-after ten minutes or once its file has changed, so a dead one does not hold up
-the readings of that computer. Clicking Sign in again while an earlier sign-in is
-still being cleaned up is accepted and waits behind that clean-up; two sign-ins
+reading is what the usage rows use, and a computer whose `agy` login is the only
+account read there already shows it as a row with what was read. Two accounts
+that way, or one beside a saved copy, do not each get a row of their own yet;
+Sign in again and Remove act on a saved copy. A login that cannot be confirmed is
+asked about again only after ten minutes or once its file has changed, so a dead
+one does not hold up the readings of that computer. Clicking Sign in again while
+an earlier sign-in is still being cleaned up is accepted and waits behind that
+clean-up; two sign-ins
 of one account still never run at the same time, and the waiting one can be
 cancelled at once, before it starts anything. The panel shows Google's sign-in page and you paste back the code Google
 gives you. The sign-in is staged in a private temporary home and put in place
