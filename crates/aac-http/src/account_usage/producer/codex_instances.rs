@@ -281,15 +281,25 @@ pub(super) fn unavailable_row(
     row
 }
 
-/// The other home of this account on that computer, when a body an instance names holds none of it:
-/// what a page may offer to sign in there instead.
-pub(super) fn other_signed_out_home(inventory: Option<&Value>, pin: &CodexPin) -> Option<Value> {
+/// The other home of this account on that computer: one the agent offers to it because it needs a
+/// sign-in there, never the home this row was read from. What a page may offer instead.
+pub(super) fn other_signed_out_home(
+    inventory: Option<&Value>,
+    pin: &CodexPin,
+    read: &str,
+) -> Option<Value> {
     inventory?
         .get("homes")?
         .as_array()?
         .iter()
         .find(|home| {
-            home["account"].as_str() == Some(pin.identity.as_str()) && home["identity"].is_null()
+            home["locator"].as_str() != Some(read)
+                && home["offers"].as_array().is_some_and(|offers| {
+                    offers.iter().any(|offer| {
+                        offer["needsSignIn"] == true
+                            && offer["identity"].as_str() == Some(pin.identity.as_str())
+                    })
+                })
         })
         .map(|home| json!({"key": home["key"], "kind": home["kind"]}))
 }
@@ -313,6 +323,7 @@ pub(super) fn last_good_row(
     cached: &LastGood,
     failure: Option<&str>,
     display: Option<&str>,
+    other_home: Option<&Value>,
 ) -> Value {
     let mut row = rows::codex(
         name,
@@ -325,6 +336,9 @@ pub(super) fn last_good_row(
     );
     if let Some(words) = failure_words(failure) {
         row["message"] = json!(words);
+    }
+    if let Some(other) = other_home {
+        row["otherHome"] = other.clone();
     }
     from_computer(&mut row, &cached.host.0, &cached.host.1);
     row
@@ -481,6 +495,77 @@ mod tests {
     fn write_private(path: &std::path::Path, bytes: &[u8]) {
         std::fs::write(path, bytes).expect("fixture file");
         set_mode(path, 0o600);
+    }
+
+    fn homes(entries: Vec<Value>) -> Option<Value> {
+        Some(json!({"version":1,"action":"inventory","candidates":[],"homes":entries}))
+    }
+
+    fn offer(identity: char, needs_sign_in: bool) -> Value {
+        json!({"identity":key(identity),"needsSignIn":needs_sign_in})
+    }
+
+    fn home(name: char, locator: char, kind: &str, offers: Vec<Value>) -> Value {
+        json!({"key":key(name),"kind":kind,"locator":key(locator),"offers":offers})
+    }
+
+    #[test]
+    fn the_other_home_is_one_the_agent_offers_to_this_account_and_that_is_not_the_one_read() {
+        let listed = homes(vec![
+            home('1', 'a', "t3", vec![offer('a', false)]),
+            home('2', 'b', "terminal", vec![offer('a', true)]),
+        ]);
+
+        let chosen = other_signed_out_home(listed.as_ref(), &pin('a'), &key('a'));
+
+        assert_eq!(chosen, Some(json!({"key":key('2'),"kind":"terminal"})));
+        assert_eq!(
+            other_signed_out_home(listed.as_ref(), &pin('a'), &key('b')),
+            None,
+            "the home the row was read from is never the other home"
+        );
+        assert_eq!(
+            other_signed_out_home(listed.as_ref(), &pin('b'), &key('a')),
+            None,
+            "another account is offered nothing here"
+        );
+    }
+
+    #[test]
+    fn a_home_no_account_claims_is_offered_to_nobody() {
+        let listed = homes(vec![home('3', 'c', "t3", vec![])]);
+
+        assert_eq!(
+            other_signed_out_home(listed.as_ref(), &pin('a'), &key('a')),
+            None
+        );
+    }
+
+    #[test]
+    fn a_kept_reading_keeps_the_other_home_the_row_offered() {
+        let cached = LastGood {
+            reading: json!({"status":"cached","sampledAt":key('c'),"windows":[]}),
+            shown: json!({"email":"work@example.test","plan":"plus"}),
+            host: ("ubuntu".into(), "Ubuntu".into()),
+        };
+        let other = json!({"key":key('2'),"kind":"terminal"});
+
+        let kept = last_good_row(
+            "work",
+            false,
+            &cached,
+            Some("renewal-failed"),
+            None,
+            Some(&other),
+        );
+        let plain = last_good_row("work", false, &cached, Some("renewal-failed"), None, None);
+
+        assert_eq!(kept["otherHome"], other);
+        assert_eq!(
+            kept["message"],
+            json!("OpenAI refuses AAC's reading although Codex renewed the login.")
+        );
+        assert!(plain.get("otherHome").is_none(), "{plain}");
     }
 
     #[test]

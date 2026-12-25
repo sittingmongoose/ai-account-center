@@ -691,6 +691,7 @@ impl Producer {
                     let other_home = codex_instances::other_signed_out_home(
                         renewed.inventory.as_ref().or(inventory.as_ref()),
                         pin,
+                        read_locator(&renewed.login),
                     );
                     if let Some(fresh) = renewed.inventory {
                         *computer.inventory.lock().await = Some(Some(fresh));
@@ -1011,6 +1012,7 @@ impl Producer {
                         let other_home = codex_instances::other_signed_out_home(
                             renewed.inventory.as_ref().or(current.as_ref()),
                             pin,
+                            read_locator(&renewed.login),
                         );
                         if let Some(fresh) = renewed.inventory {
                             *inventory.lock().await = Some(fresh);
@@ -1084,12 +1086,17 @@ impl Producer {
                         .as_ref()
                         .ok()
                         .and_then(|found| found.failure.as_deref());
+                    let other_home = found
+                        .as_ref()
+                        .ok()
+                        .and_then(|found| found.other_home.as_ref());
                     return codex_instances::last_good_row(
                         &name,
                         is_active,
                         &cached,
                         failure,
                         label.as_deref(),
+                        other_home,
                     );
                 }
                 let found = match found {
@@ -1458,6 +1465,10 @@ fn route_platform(os: &str) -> &'static str {
         "windows" => "windows",
         _ => "ubuntu",
     }
+}
+
+fn read_locator(login: &Value) -> &str {
+    login["locator"].as_str().unwrap_or_default()
 }
 
 fn login_of(

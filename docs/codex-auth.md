@@ -93,14 +93,32 @@ that list, so an agent too old to answer it leaves nothing due and nothing asked
 The agent orders that list, because it alone knows T3's settings, in four
 groups, each by lowest locator: first the login home of an instance in the
 settings (its `shadowHomePath` when set, else its `homePath`); then `~/.codex`
-itself when the settings hold an instance that names neither path, since that
-instance writes there; then a folder under `~/.codex-t3`, or a T3 `shadow`
-folder, that no instance in the settings uses, such as a leftover copy; then the
-rest, a `homePath` shared beside a shadow home among them. `~/.codex` is never in
-the first group. Reading, reset claims, renewal and sign-in take the first entry
-of the pinned identity, so they always mean the same login. Sign-in puts a
-signed-out instance named for the account before a login of the last two groups.
-For an agent too old to send the list, the reading takes the lowest locator.
+itself when an instance in the settings writes there, which it does when it names
+`~/.codex` as its own `homePath` with no shadow home and when it names neither
+path; then a folder under `~/.codex-t3`, or a T3 `shadow` folder, that no
+instance in the settings uses, such as a leftover copy; then the rest, a
+`homePath` shared beside a shadow home among them. `~/.codex` is never in the
+first group. These four groups are the Codex reading's own: Claude's reading
+keeps `~/.claude` first and the instance folders after it, whether or not an
+instance writes `~/.claude`. Reading, reset claims, renewal and sign-in take the
+first entry of the pinned identity, so they always mean the same login. Sign-in
+puts a signed-out instance named for the account before a login of the last two
+groups. For an agent too old to send the list, the reading takes the lowest
+locator.
+
+A computer can hold two homes of one account, and AAC reads only the first of
+them. The inventory also answers, per home, which accounts it may serve and
+whether one of them needs a sign-in there: its own login's account once that
+login has ended and Codex can no longer renew it (the renewal memory holds a
+refusal of that exact token, or there is no refresh token left), or the account
+an instance names in its own name when this is that instance's home and it holds
+no readable login at all. The row then says so under the account's label, "The
+terminal's Codex on <computer> is signed out" or "T3's Codex on <computer> is
+signed out", with a button to sign in at that home alone; a home the row was read
+from is never offered, and a home no account claims is not shown; a kept reading
+keeps the home its row offered. The agent refuses a home that another account
+owns, or one that stops needing a sign-in before the click, and nothing is
+written.
 
 A reading asks for a renewal in the same pass when OpenAI refuses the login or its
 access token has ended. The request says why (`refused`), so Codex renews although

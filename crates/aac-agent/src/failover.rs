@@ -437,7 +437,7 @@ fn home_of_instance(home: &Path, provider: &str, instance: &T3Instance) -> PathB
 struct Roots {
     listed: Vec<(PathBuf, Vec<String>)>,
     instance_login_homes: BTreeSet<PathBuf>,
-    an_instance_names_neither_path: bool,
+    an_instance_writes_the_default_home: bool,
     default_home_path: PathBuf,
     unused_t3_folders: BTreeSet<PathBuf>,
 }
@@ -446,7 +446,7 @@ impl Roots {
     fn rank(&self, root: &Path) -> HomeRank {
         if self.instance_login_homes.contains(root) {
             HomeRank::InstanceLogin
-        } else if self.an_instance_names_neither_path && root == self.default_home_path {
+        } else if self.an_instance_writes_the_default_home && root == self.default_home_path {
             HomeRank::DefaultHome
         } else if self.unused_t3_folders.contains(root) {
             HomeRank::UnusedT3Folder
@@ -491,12 +491,13 @@ fn roots(home: &Path, ccs: &Path, provider: &str) -> Roots {
     }
     let mut unused_t3_folders: BTreeSet<PathBuf> = t3.iter().cloned().collect();
     let mut instance_login_homes = BTreeSet::new();
-    let mut an_instance_names_neither_path = false;
+    let mut an_instance_writes_the_default_home = false;
+    let default = default_home(home, provider);
     for instance in t3_instances(home, ccs, provider) {
         let written = home_of_instance(home, provider, &instance);
-        if instance.homes.is_empty() {
-            an_instance_names_neither_path = true;
-        } else if written != default_home(home, provider) {
+        if written == default {
+            an_instance_writes_the_default_home = true;
+        } else {
             instance_login_homes.insert(written);
         }
         for folder in &instance.homes {
@@ -512,7 +513,7 @@ fn roots(home: &Path, ccs: &Path, provider: &str) -> Roots {
     Roots {
         listed: result,
         instance_login_homes,
-        an_instance_names_neither_path,
+        an_instance_writes_the_default_home,
         default_home_path: default_home(home, provider),
         unused_t3_folders,
     }
@@ -807,12 +808,12 @@ enum SignedOut {
 }
 
 fn names_account(label: &str, address: &str) -> Option<bool> {
-    let mut addresses = label
-        .split(|c: char| c.is_whitespace() || "()<>[],;".contains(c))
-        .filter(|word| word.contains('@'))
-        .peekable();
-    addresses.peek()?;
-    Some(addresses.any(|word| word.eq_ignore_ascii_case(address)))
+    let addresses = addresses_in(label);
+    (!addresses.is_empty()).then(|| {
+        addresses
+            .iter()
+            .any(|word| word.eq_ignore_ascii_case(address))
+    })
 }
 
 fn signed_out_t3_home(home: &Path, ccs: &Path, address: &str) -> Option<SignedOut> {
@@ -952,15 +953,7 @@ fn core_candidates_captured(
                 login.email,
                 login.plan,
                 json!({"_token":login.access_token,"_account":login.account,"_loginChangedAt":snapshot.last_refresh}),
-                (
-                    jwt(&tokens["access_token"])
-                        .get("exp")
-                        .and_then(Value::as_i64)
-                        .and_then(|seconds| seconds.checked_mul(1000)),
-                    tokens["refresh_token"]
-                        .as_str()
-                        .is_some_and(|token| !token.is_empty()),
-                ),
+                login_facts(tokens),
                 Some(snapshot),
             )
         } else {
@@ -997,7 +990,7 @@ fn core_candidates_captured(
                 None,
             )
         };
-        let mut item = json!({"locator":digest(&json!([provider, storage.to_string_lossy().replace('\\', "/")])), "selectors":selectors,
+        let mut item = json!({"locator":locator_of(provider, &storage), "selectors":selectors,
             "identity":{"kind": if provider == "codex" { "codex-principal-v1" } else { "claude-account-org-v1" }, "key":identity_key(provider, &binding)},
             "revision":digest(&revision), "email":address, "plan":plan});
         let (ends_at, renewable) = facts;
@@ -1174,23 +1167,92 @@ fn home_key(folder: &Path) -> String {
     ]))
 }
 
-fn home_login(folder: &Path) -> Option<String> {
-    let raw = present(&folder.join("auth.json"), CORE_CAP, false)
-        .filter(|bytes| !codex_login_damaged(bytes))
-        .and_then(|bytes| object(&bytes, CORE_CAP))?;
-    let login = codex_principal(&raw)?;
-    Some(identity_key("codex", &login.binding))
+/// The locator the candidates carry for a login file, so a home and the row it is read into are told
+/// apart by the same name.
+fn locator_of(provider: &str, storage: &Path) -> String {
+    digest(&json!([
+        provider,
+        storage.to_string_lossy().replace('\\', "/")
+    ]))
 }
 
-/// Every home a Codex instance in T3's settings names, with the account of the instance that names
-/// it and the account the home itself holds. A home a signed-out instance names has no account of
-/// its own; it is only listed under the instance's account.
+fn home_locator(folder: &Path) -> String {
+    locator_of("codex", &folder.join("auth.json"))
+}
+
+/// One account a home may serve, and whether that account needs a sign-in there.
+pub(crate) struct HomeOffer {
+    identity: String,
+    needs_signin: bool,
+}
+
+/// A home a Codex instance in T3's settings names, and the accounts it offers itself to: its own
+/// login's account when that login has ended and Codex cannot renew it, and the account an instance
+/// names when this home is that instance's written home and holds no readable login at all.
 pub(crate) struct InstanceHome {
     pub(crate) key: String,
     pub(crate) folder: PathBuf,
     pub(crate) terminal: bool,
-    pub(crate) identity: Option<String>,
-    pub(crate) account: Option<String>,
+    pub(crate) locator: String,
+    offers: Vec<HomeOffer>,
+}
+
+/// What a home holds right now, read once per home.
+enum HomeHold {
+    Absent,
+    Damaged,
+    Held {
+        identity: String,
+        ended: bool,
+        renewable: bool,
+        refused: bool,
+    },
+}
+
+fn login_facts(tokens: &Value) -> (Option<i64>, bool) {
+    (
+        jwt(&tokens["access_token"])
+            .get("exp")
+            .and_then(Value::as_i64)
+            .and_then(|seconds| seconds.checked_mul(1000)),
+        tokens["refresh_token"]
+            .as_str()
+            .is_some_and(|token| !token.is_empty()),
+    )
+}
+
+fn home_hold(folder: &Path, ccs: &Path, now: Option<i64>) -> HomeHold {
+    let file = folder.join("auth.json");
+    if !metadata(&file).is_some_and(|m| m.is_file()) {
+        return HomeHold::Absent;
+    }
+    let Some(bytes) = proof::scope_opt(|| present(&file, CORE_CAP, false)).flatten() else {
+        return HomeHold::Damaged;
+    };
+    if codex_login_damaged(&bytes) {
+        return HomeHold::Damaged;
+    }
+    let Some(raw) = object(&bytes, CORE_CAP) else {
+        return HomeHold::Damaged;
+    };
+    let Some(login) = codex_principal(&raw) else {
+        return HomeHold::Damaged;
+    };
+    let (ends_at, renewable) = login_facts(&raw["tokens"]);
+    HomeHold::Held {
+        identity: identity_key("codex", &login.binding),
+        ended: now.is_some_and(|now| ends_at.is_some_and(|ends| ends <= now)),
+        renewable,
+        refused: crate::codex_renew::refused_for_good(ccs, folder),
+    }
+}
+
+fn addresses_in(label: &str) -> Vec<String> {
+    label
+        .split(|c: char| c.is_whitespace() || "()<>[],;".contains(c))
+        .filter(|word| word.contains('@'))
+        .map(str::to_owned)
+        .collect()
 }
 
 pub(crate) fn instance_homes(home: &Path, ccs: &Path) -> Option<Vec<InstanceHome>> {
@@ -1204,31 +1266,91 @@ pub(crate) fn instance_homes(home: &Path, ccs: &Path) -> Option<Vec<InstanceHome
     }
     proof::scope_opt(|| {
         let terminal_home = home.join(".codex");
-        let mut out = Vec::new();
+        let now = aac_core::UtcMs::now().ok().map(|clock| clock.get() as i64);
+        let mut homes: Vec<InstanceHome> = Vec::new();
+        let mut holds: Vec<HomeHold> = Vec::new();
+        let mut written: Vec<(PathBuf, String)> = Vec::new();
         for instance in t3_instances(home, ccs, "codex") {
-            if out.len() >= 256 {
-                break;
-            }
-            let account = instance
-                .homes
-                .iter()
-                .filter(|folder| folder.starts_with(home))
-                .find_map(|folder| home_login(folder));
+            written.push((
+                home_of_instance(home, "codex", &instance),
+                instance.name.clone(),
+            ));
             for folder in instance
                 .homes
                 .iter()
                 .filter(|folder| folder.starts_with(home))
             {
-                out.push(InstanceHome {
+                if homes.iter().any(|known| known.folder == *folder) {
+                    continue;
+                }
+                if homes.len() >= 256 {
+                    break;
+                }
+                let hold = home_hold(folder, ccs, now);
+                let mut offers = Vec::new();
+                if let HomeHold::Held {
+                    identity,
+                    ended,
+                    renewable,
+                    refused,
+                    ..
+                } = &hold
+                {
+                    offers.push(HomeOffer {
+                        identity: identity.clone(),
+                        needs_signin: *ended && (*refused || !*renewable),
+                    });
+                }
+                homes.push(InstanceHome {
                     key: home_key(folder),
                     folder: folder.clone(),
                     terminal: *folder == terminal_home,
-                    identity: home_login(folder),
-                    account: account.clone(),
+                    locator: home_locator(folder),
+                    offers,
+                });
+                holds.push(hold);
+            }
+        }
+        let mut known: Vec<(String, String)> =
+            core_candidates_captured("codex", home, ccs, Damaged::Refuses)
+                .into_iter()
+                .filter(|captured| captured.login.is_some())
+                .filter_map(|captured| {
+                    let address = captured.row["email"].as_str()?.to_lowercase();
+                    let identity = captured.row["identity"]["key"].as_str()?.to_owned();
+                    Some((address, identity))
+                })
+                .collect();
+        known.sort();
+        known.dedup();
+        for (folder, name) in written {
+            let Some(index) = homes.iter().position(|home| home.folder == folder) else {
+                continue;
+            };
+            if !matches!(&holds[index], HomeHold::Absent | HomeHold::Damaged) {
+                continue;
+            }
+            for address in addresses_in(&name) {
+                let Some((_, identity)) = known
+                    .iter()
+                    .find(|(known, _)| known.eq_ignore_ascii_case(&address))
+                else {
+                    continue;
+                };
+                if homes[index]
+                    .offers
+                    .iter()
+                    .any(|offer| offer.identity == *identity)
+                {
+                    continue;
+                }
+                homes[index].offers.push(HomeOffer {
+                    identity: identity.clone(),
+                    needs_signin: true,
                 });
             }
         }
-        out
+        homes
     })
 }
 
@@ -1241,19 +1363,29 @@ pub(crate) fn codex_instance_homes(home: &Path, ccs: &Path) -> Option<Vec<Value>
                 json!({
                     "key": home.key,
                     "kind": if home.terminal { "terminal" } else { "t3" },
-                    "identity": home.identity,
-                    "account": home.account,
+                    "locator": home.locator,
+                    "offers": home.offers.iter().map(|offer| json!({
+                        "identity": offer.identity.clone(),
+                        "needsSignIn": offer.needs_signin,
+                    })).collect::<Vec<Value>>(),
                 })
             })
             .collect(),
     )
 }
 
-/// The folder a browser named by its key, from this computer's own list of instance homes.
-pub(crate) fn chosen_home(home: &Path, ccs: &Path, key: &str) -> Option<PathBuf> {
+/// The folder a browser named by its key, when this computer's list offers it to that account and
+/// that account needs a sign-in there.
+pub(crate) fn chosen_home(home: &Path, ccs: &Path, key: &str, identity: &str) -> Option<PathBuf> {
     instance_homes(home, ccs)?
         .into_iter()
-        .find(|home| home.key == key)
+        .find(|home| {
+            home.key == key
+                && home
+                    .offers
+                    .iter()
+                    .any(|offer| offer.identity == identity && offer.needs_signin)
+        })
         .map(|home| home.folder)
 }
 

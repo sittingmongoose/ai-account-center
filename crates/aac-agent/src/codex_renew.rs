@@ -451,6 +451,21 @@ fn tag_of(auth: &Path) -> String {
     tag[..32].to_owned()
 }
 
+/// Whether the renewal memory already holds a refusal of the login in `folder`: Codex answered with
+/// this exact token and end, so nothing but a new sign-in brings it back. The one reading of that
+/// memory outside the round itself.
+pub(crate) fn refused_for_good(ccs: &Path, folder: &Path) -> bool {
+    let auth = folder.join("auth.json");
+    let state = RenewState::read(&ccs.join(format!("codex-renew-{}.json", tag_of(&auth))));
+    if state.refused_end.is_none() {
+        return false;
+    }
+    let Some(before) = AuthFile::snapshot(&auth, folder) else {
+        return false;
+    };
+    state.refused(&before)
+}
+
 struct Terms<'a> {
     home: &'a Path,
     runtime_dir: Option<&'a Path>,
