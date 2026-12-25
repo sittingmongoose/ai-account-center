@@ -434,7 +434,12 @@ mod tests {
 
         fn install_agy(&self, access: &str) {
             let issued = self.home.join("issued.json");
-            private(&issued, login("Person@Example.com", access).as_bytes());
+            let email = if access == "other-access" {
+                "other@example.com"
+            } else {
+                "Person@Example.com"
+            };
+            private(&issued, login(email, access).as_bytes());
             let agy = self.home.join(".local/bin/agy");
             folder(agy.parent().unwrap(), 0o755);
             let script = format!(
