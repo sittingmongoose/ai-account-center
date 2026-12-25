@@ -946,6 +946,111 @@ fn one_instance_with_one_home_offers_no_second_home() {
 }
 
 #[test]
+fn a_damaged_login_on_the_accounts_shadow_leaves_the_note_standing() {
+    let computer = Computer::new();
+    let shadow = computer.shadow_name(false);
+    computer.t3_settings(&[(&shadow, "gmail work@example.test")]);
+    computer.sign_in_instance(&shadow, "{\"tokens\":");
+    file(&computer.default_login(), &login("work", "shared-base"));
+
+    let offered = computer.offered("work");
+
+    assert_eq!(offered.len(), 1, "{offered:?}");
+    assert_eq!(offered[0]["kind"], "t3", "{offered:?}");
+    let issued = computer.sign_in_at("work", offered[0]["key"].as_str().unwrap());
+    assert_eq!(computer.read_instance(&shadow), Some(issued));
+    assert_eq!(computer.read_default(), login("work", "shared-base"));
+}
+
+#[test]
+fn damage_on_an_unrelated_instance_hides_no_note() {
+    let computer = Computer::new();
+    let shadow = computer.shadow_name(false);
+    computer.settings(json!({
+        "codex_0": {"driver":"codex","displayName":"gmail work@example.test",
+            "config":{"homePath":"~/.codex","shadowHomePath":format!("~/.codex-t3/{shadow}")}},
+        "codex_1": {"driver":"codex","displayName":"Spare",
+            "config":{"homePath":"~/.codex-t3/broken"}},
+    }));
+    folder(&computer.instance(&shadow));
+    folder(&computer.instance("broken"));
+    computer.sign_in_instance(&shadow, &login("work", "shadow"));
+    computer.sign_in_instance("broken", "{\"tokens\":");
+    file(
+        &computer.default_login(),
+        &login_ended("work", "", Some(1_600_000_000)),
+    );
+
+    let offered = computer.offered("work");
+
+    assert_eq!(offered.len(), 1, "{offered:?}");
+    assert_eq!(offered[0]["kind"], "terminal", "{offered:?}");
+}
+
+#[test]
+fn the_terminals_own_home_is_offered_though_no_instance_names_it() {
+    let computer = Computer::new();
+    computer.settings(json!({
+        "codex_0": {"driver":"codex","displayName":"Spare",
+            "config":{"homePath":"~/.codex-t3/spare"}},
+    }));
+    folder(&computer.instance("spare"));
+    computer.sign_in_instance("spare", &login("work", "spare"));
+    file(
+        &computer.default_login(),
+        &login_ended("work", "", Some(1_600_000_000)),
+    );
+
+    let offered = computer.offered("work");
+
+    assert_eq!(offered.len(), 1, "{offered:?}");
+    assert_eq!(offered[0]["kind"], "terminal", "{offered:?}");
+    let issued = computer.sign_in_at("work", offered[0]["key"].as_str().unwrap());
+    assert_eq!(computer.read_default(), issued);
+    assert_eq!(
+        computer.read_instance("spare"),
+        Some(login("work", "spare")),
+        "the instance's own home stays byte for byte"
+    );
+}
+
+#[test]
+fn an_instance_that_names_no_path_names_the_terminal() {
+    let computer = Computer::new();
+    computer.settings(json!({
+        "codex_0": {"driver":"codex","displayName":"work@example.test"},
+        "codex_1": {"driver":"codex","displayName":"Spare",
+            "config":{"homePath":"~/.codex-t3/spare"}},
+    }));
+    folder(&computer.instance("spare"));
+    computer.sign_in_instance("spare", &login("work", "spare"));
+
+    let offered = computer.offered("work");
+
+    assert_eq!(offered.len(), 1, "{offered:?}");
+    assert_eq!(offered[0]["kind"], "terminal", "{offered:?}");
+}
+
+#[test]
+fn a_signed_out_terminal_no_instance_names_is_shown_to_nobody_else() {
+    let computer = Computer::new();
+    computer.name_instances(&[("spare", "Spare")]);
+    computer.sign_in_instance("spare", &login("work", "spare"));
+    file(
+        &computer.default_login(),
+        &login_ended("other", "", Some(1_600_000_000)),
+    );
+
+    assert!(
+        computer.offered("work").is_empty(),
+        "another account's terminal is not work's note"
+    );
+    let theirs = computer.offered("other");
+    assert_eq!(theirs.len(), 1, "{theirs:?}");
+    assert_eq!(theirs[0]["kind"], "terminal", "{theirs:?}");
+}
+
+#[test]
 fn an_instance_that_keeps_its_login_in_the_shared_base_comes_before_a_leftover_folder() {
     let computer = Computer::new();
     computer.settings(
