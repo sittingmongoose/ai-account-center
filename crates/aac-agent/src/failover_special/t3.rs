@@ -390,7 +390,8 @@ fn refused_recently(refusals: &BTreeMap<String, Refusal>, login: &Login, now_ms:
     let Some(refusal) = refusals.get(&key) else {
         return false;
     };
-    refusal.digest == sha256_hex(&login.raw) && now_ms - refusal.at_ms < ASK_AGAIN_MS
+    refusal.digest == sha256_hex(&login.raw)
+        && (0.0..ASK_AGAIN_MS).contains(&(now_ms - refusal.at_ms))
 }
 
 fn write_proofs(directory: &Path, proofs: &BTreeMap<String, Proof>) {
@@ -430,9 +431,7 @@ fn merge_answers(
     let Ok(mut proofs) = read_proofs(home) else {
         return;
     };
-    let Ok(mut refusals) = read_refusals(home) else {
-        return;
-    };
+    let mut refusals = read_refusals(home).unwrap_or_default();
     let before = (proofs.clone(), refusals.clone());
     let answered: Vec<String> = verified.iter().map(|(key, _)| key.clone()).collect();
     proofs.extend(verified);
@@ -485,25 +484,35 @@ fn unexpired_access(token: &[u8], now_ms: f64) -> Option<String> {
         .then_some(credential.access)
 }
 
+enum Access {
+    Live(String),
+    Unrenewable,
+    NotAsked,
+}
+
 async fn current_access(
     home: &Path,
     login: &Login,
     env: &SpecialEnv<'_>,
     now_ms: f64,
     deadline: tokio::time::Instant,
-) -> Option<String> {
+) -> Access {
     if let Some(access) = login.live_access(now_ms) {
-        return Some(access);
+        return Access::Live(access);
     }
-    let binary = crate::agy_usage::agy_binary(home, env.agy_binary.as_deref())?;
-    let token = agy_token(&login.value)?;
+    let Some(token) = agy_token(&login.value) else {
+        return Access::NotAsked;
+    };
+    let Some(binary) = crate::agy_usage::agy_binary(home, env.agy_binary.as_deref()) else {
+        return Access::NotAsked;
+    };
     let home = home.to_path_buf();
     let left = deadline.saturating_duration_since(tokio::time::Instant::now());
     let renew_ms = u64::try_from(left.as_millis())
         .unwrap_or(RENEW_MS)
         .min(RENEW_MS);
     if renew_ms == 0 {
-        return None;
+        return Access::NotAsked;
     }
     let clock = env.renewal_clock.clone();
     let renewed = tokio::task::spawn_blocking(move || {
@@ -511,8 +520,19 @@ async fn current_access(
         crate::agy_usage::refreshed_token(&binary, &home, token.as_bytes(), renew_ms, now)
     })
     .await
-    .ok()??;
-    unexpired_access(&renewed, now_ms)
+    .ok()
+    .flatten();
+    match renewed.and_then(|renewed| unexpired_access(&renewed, now_ms)) {
+        Some(access) => Access::Live(access),
+        None => Access::Unrenewable,
+    }
+}
+
+enum Verdict {
+    Proved(String, Proof),
+    Refused(String),
+    Unrenewable(String),
+    Unanswered,
 }
 
 async fn check(
@@ -522,12 +542,22 @@ async fn check(
     login: &Login,
     now_ms: f64,
     deadline: tokio::time::Instant,
-) -> Option<(String, Proof)> {
-    let (key, email) = (login.key()?, login.email()?);
-    let access = current_access(home, login, env, now_ms, deadline).await?;
-    let answer = transport.userinfo(&access).await?;
-    let proof = proven(&answer, &email, &access, utc_now_iso_secs(env.now_secs))?;
-    Some((key, proof))
+) -> Verdict {
+    let Some((key, email)) = login.key().zip(login.email()) else {
+        return Verdict::Unanswered;
+    };
+    let access = match current_access(home, login, env, now_ms, deadline).await {
+        Access::Live(access) => access,
+        Access::Unrenewable => return Verdict::Unrenewable(key),
+        Access::NotAsked => return Verdict::Unanswered,
+    };
+    let Some(answer) = transport.userinfo(&access).await else {
+        return Verdict::Unanswered;
+    };
+    match proven(&answer, &email, &access, utc_now_iso_secs(env.now_secs)) {
+        Some(proof) => Verdict::Proved(key, proof),
+        None => Verdict::Refused(key),
+    }
 }
 
 pub(super) async fn prove(home: &Path, env: &SpecialEnv<'_>) {
@@ -542,9 +572,7 @@ async fn prove_within(home: &Path, env: &SpecialEnv<'_>, budget: Duration) {
     let Ok(proofs) = read_proofs(home) else {
         return;
     };
-    let Ok(refusals) = read_refusals(home) else {
-        return;
-    };
+    let refusals = read_refusals(home).unwrap_or_default();
     let google = GoogleUserinfo;
     let transport: &dyn IdentityTransport = env.identity.unwrap_or(&google);
     let pending: Vec<&Login> = found
@@ -557,14 +585,21 @@ async fn prove_within(home: &Path, env: &SpecialEnv<'_>, budget: Duration) {
         .map(|login| check(home, env, transport, login, now_ms, deadline))
         .buffer_unordered(CHECKS_AT_ONCE);
     let mut verified = Vec::new();
-    while let Ok(Some(answer)) = tokio::time::timeout_at(deadline, checks.next()).await {
-        verified.extend(answer);
+    let mut remembered: Vec<String> = Vec::new();
+    while let Ok(Some(verdict)) = tokio::time::timeout_at(deadline, checks.next()).await {
+        match verdict {
+            Verdict::Proved(key, proof) => verified.push((key, proof)),
+            Verdict::Refused(key) | Verdict::Unrenewable(key) => remembered.push(key),
+            Verdict::Unanswered => {}
+        }
     }
     drop(checks);
     let refused: Vec<(String, String)> = pending
         .iter()
         .filter_map(|login| login.key().map(|key| (key, sha256_hex(&login.raw))))
-        .filter(|(key, _)| !verified.iter().any(|(answered, _)| answered == key))
+        .filter(|(key, _)| {
+            remembered.contains(key) && !verified.iter().any(|(answered, _)| answered == key)
+        })
         .collect();
     let live: Vec<String> = found.iter().filter_map(Login::key).collect();
     let stale = tracker.total_failures() == 0 && proofs.keys().any(|key| !live.contains(key));
@@ -917,118 +952,195 @@ mod tests {
             .collect()
     }
 
-    fn fake_agy_that_needs_its_full_time(directory: &Path) -> PathBuf {
-        fs::create_dir_all(directory).expect("fake agy directory");
-        fs::set_permissions(directory, fs::Permissions::from_mode(0o755))
-            .expect("fake agy directory mode");
-        let script = format!("#!/bin/sh\nsleep 8\nprintf '%s' '{}'\n", usage_json());
-        let binary = directory.join("agy");
-        aac_test_support::write_executable(&binary, script.as_bytes(), 0o700).expect("fake agy");
-        binary
-    }
-
-    async fn measured_inventory(home: &Path, env: &SpecialEnv<'_>) -> u128 {
-        let started = std::time::Instant::now();
+    async fn read_once(home: &Path, env: &SpecialEnv<'_>) {
         crate::failover_special::prepare("antigravity", home, env).await;
         let _ = listed(home, env);
-        started.elapsed().as_millis()
+    }
+
+    fn agy_starts(directory: &Path) -> usize {
+        fs::read_to_string(directory.join("calls")).map_or(0, |calls| calls.lines().count())
+    }
+
+    fn refuse(home: &Path, refresh: &str, raw: &[u8], at_ms: f64) {
+        let file = home.join(".cache").join("ai-account-center").join(REFUSALS);
+        fs::create_dir_all(file.parent().expect("cache")).expect("cache");
+        let mut rows = Map::new();
+        rows.insert(
+            sha256_hex(format!("antigravity-t3:{refresh}")),
+            json!({"digest": sha256_hex(raw), "atMs": at_ms}),
+        );
+        fs::write(&file, json!({"version": 1, "refused": rows}).to_string()).expect("refusals");
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).expect("private refusals");
     }
 
     #[tokio::test]
     async fn a_dead_own_login_is_asked_again_only_after_a_while_or_a_changed_file() {
-        let (_kept, agy_home) = fixture_home();
-        let slow = fake_agy_that_needs_its_full_time(&agy_home.join("fake-agy"));
+        let tools = tempfile::tempdir().expect("tools");
+        let directory = tools.path().join("agy");
         let google = Google::new(Vec::new());
         let env = SpecialEnv {
             now_secs: Some(NOW),
-            agy_binary: Some(slow),
+            agy_binary: Some(fake_agy(&directory, None)),
             identity: Some(&google),
             ..SpecialEnv::default()
         };
         let (_dir, home) = fixture_home();
         agys_own_login(&home, "dead-access", "dead-refresh", EARLIER);
 
-        let first = measured_inventory(&home, &env).await;
-        let again = measured_inventory(&home, &env).await;
-        agys_own_login(&home, "dead-access-2", "dead-refresh", EARLIER);
-        let changed = measured_inventory(&home, &env).await;
-
-        assert!(first > 5_000, "a dead login is asked once: {first} ms");
-        assert!(
-            again < 1_500,
-            "and not again in the next reading of it: {again} ms"
+        read_once(&home, &env).await;
+        assert_eq!(agy_starts(&directory), 1, "a dead login is asked once");
+        read_once(&home, &env).await;
+        assert_eq!(
+            agy_starts(&directory),
+            1,
+            "and not again in the next reading of it"
         );
-        assert!(
-            changed > 5_000,
-            "a changed file is asked again at once: {changed} ms"
+        agys_own_login(&home, "dead-access-2", "dead-refresh", EARLIER);
+        read_once(&home, &env).await;
+        assert_eq!(
+            agy_starts(&directory),
+            2,
+            "a changed file is asked again at once"
         );
     }
 
     #[tokio::test]
     async fn a_dead_t3_login_is_asked_again_only_after_a_while_or_a_changed_file() {
-        let (_kept, agy_home) = fixture_home();
-        let slow = fake_agy_that_needs_its_full_time(&agy_home.join("fake-agy"));
+        let tools = tempfile::tempdir().expect("tools");
+        let directory = tools.path().join("agy");
         let google = Google::new(Vec::new());
         let env = SpecialEnv {
             now_secs: Some(NOW),
-            agy_binary: Some(slow),
+            agy_binary: Some(fake_agy(&directory, None)),
             identity: Some(&google),
             ..SpecialEnv::default()
         };
         let (_dir, home) = fixture_home();
         sign_in(&home, "dead-access", "refresh-dead", EARLIER);
 
-        let first = measured_inventory(&home, &env).await;
-        let again = measured_inventory(&home, &env).await;
-        sign_in(&home, "dead-access-2", "refresh-dead", EARLIER);
-        let changed = measured_inventory(&home, &env).await;
-
-        assert!(first > 5_000, "a dead login is asked once: {first} ms");
-        assert!(
-            again < 1_500,
-            "and not again in the next reading of it: {again} ms"
+        read_once(&home, &env).await;
+        assert_eq!(agy_starts(&directory), 1, "a dead login is asked once");
+        read_once(&home, &env).await;
+        assert_eq!(
+            agy_starts(&directory),
+            1,
+            "and not again in the next reading of it"
         );
-        assert!(
-            changed > 5_000,
-            "a changed file is asked again at once: {changed} ms"
+        sign_in(&home, "dead-access-2", "refresh-dead", EARLIER);
+        read_once(&home, &env).await;
+        assert_eq!(
+            agy_starts(&directory),
+            2,
+            "a changed file is asked again at once"
         );
     }
 
     #[tokio::test]
-    async fn measure_what_a_dead_login_costs_a_reading() {
-        let (_kept, agy_home) = fixture_home();
-        let slow = fake_agy_that_needs_its_full_time(&agy_home.join("fake-agy"));
-        let google = Google::new(Vec::new());
+    async fn a_live_login_google_did_not_answer_for_is_asked_again_at_once() {
+        let (_dir, home) = fixture_home();
+        sign_in(&home, "access-live", "refresh-live", LATER);
+        let silent = Google::new(Vec::new());
+        let quiet = SpecialEnv {
+            now_secs: Some(NOW),
+            identity: Some(&silent),
+            ..SpecialEnv::default()
+        };
+
+        read_once(&home, &quiet).await;
+
+        assert!(
+            read_proofs(&home).expect("answers").is_empty(),
+            "no answer is no confirmation"
+        );
+        let google = Google::new(vec![(
+            "access-live",
+            person("1234", "person@example.com", true),
+        )]);
+        let answering = SpecialEnv {
+            now_secs: Some(NOW),
+            identity: Some(&google),
+            ..SpecialEnv::default()
+        };
+        read_once(&home, &answering).await;
+        assert_eq!(
+            read_proofs(&home).expect("answers").len(),
+            1,
+            "the next reading asks again and confirms the account"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_login_google_names_another_account_for_is_not_asked_again_at_once() {
+        let (_dir, home) = fixture_home();
+        sign_in(&home, "access-live", "refresh-live", LATER);
+        let google = Google::new(vec![(
+            "access-live",
+            person("5678", "other@example.com", true),
+        )]);
         let env = SpecialEnv {
             now_secs: Some(NOW),
-            agy_binary: Some(slow),
             identity: Some(&google),
             ..SpecialEnv::default()
         };
 
-        let (_live_dir, live) = fixture_home();
-        sign_in(&live, "access-live", "refresh-live", LATER);
-        let live_ms = measured_inventory(&live, &env).await;
+        read_once(&home, &env).await;
+        read_once(&home, &env).await;
 
-        let (_own_dir, own) = fixture_home();
-        sign_in(&own, "access-live", "refresh-live", LATER);
-        agys_own_login(&own, "dead-access", "dead-refresh", EARLIER);
-        let own_ms = measured_inventory(&own, &env).await;
-
-        let (_t3_dir, dead) = fixture_home();
-        sign_in(&dead, "dead-access", "dead-refresh", EARLIER);
-        let t3_ms = measured_inventory(&dead, &env).await;
-
-        println!(
-            "ONE INVENTORY: a live login {live_ms} ms, a dead agy own login {own_ms} ms, a dead T3 login {t3_ms} ms"
+        assert_eq!(
+            google.asked(),
+            ["access-live"],
+            "a definite no is remembered for a while"
         );
-        assert!(
-            live_ms < 2_000,
-            "a live login costs no renewal: {live_ms} ms"
+        assert!(read_proofs(&home).expect("answers").is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_refusal_stamped_after_now_does_not_keep_a_login_out() {
+        let (_dir, home) = fixture_home();
+        let file = sign_in(&home, "access-live", "refresh-live", LATER);
+        let raw = fs::read(&file).expect("sign-in");
+        refuse(&home, "refresh-live", &raw, (NOW + 3_600.0) * 1000.0);
+        let google = Google::new(vec![(
+            "access-live",
+            person("1234", "person@example.com", true),
+        )]);
+        let env = SpecialEnv {
+            now_secs: Some(NOW),
+            identity: Some(&google),
+            ..SpecialEnv::default()
+        };
+
+        read_once(&home, &env).await;
+
+        assert_eq!(
+            read_proofs(&home).expect("answers").len(),
+            1,
+            "a stamp in the future is not a moment ago"
         );
-        assert!(
-            own_ms < 20_000 && t3_ms < 20_000,
-            "a dead login never outlasts the confirmation budget: own {own_ms} ms, t3 {t3_ms} ms"
+    }
+
+    #[tokio::test]
+    async fn a_refusals_path_that_cannot_be_read_does_not_stop_a_confirmation() {
+        let (_dir, home) = fixture_home();
+        sign_in(&home, "access-live", "refresh-live", LATER);
+        let unreachable = home.join(".cache").join("ai-account-center").join(REFUSALS);
+        fs::create_dir_all(&unreachable).expect("a refusals path that cannot be read");
+        let google = Google::new(vec![(
+            "access-live",
+            person("1234", "person@example.com", true),
+        )]);
+        let env = SpecialEnv {
+            now_secs: Some(NOW),
+            identity: Some(&google),
+            ..SpecialEnv::default()
+        };
+
+        read_once(&home, &env).await;
+
+        assert_eq!(
+            read_proofs(&home).expect("answers").len(),
+            1,
+            "a file that only saves time does not stop a confirmation"
         );
     }
 

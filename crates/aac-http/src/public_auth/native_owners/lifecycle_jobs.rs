@@ -108,7 +108,7 @@ impl Jobs {
         let installing = finish.is_none() && previous.is_some_and(|record| record.installing);
         let committed = previous.is_some_and(|record| record.committed);
         let stop_requested = previous.is_some_and(|record| record.stop_requested);
-        let started = previous.is_some_and(|record| record.started);
+        let started = previous.is_some_and(|record| record.started) || job.state != "starting";
         if previous.is_some_and(|record| record.finished_at.is_some()) && finish.is_none() {
             return;
         }
@@ -1228,6 +1228,27 @@ exit 1
             assert!(
                 !package.join("codex-calls").exists(),
                 "a sign-in ended before its turn never starts a program"
+            );
+        }
+
+        #[tokio::test(flavor = "multi_thread")]
+        async fn a_sign_in_first_heard_of_as_waiting_is_asked_to_stop_not_called_cancelled() {
+            let door = FrontDoor::open();
+            std::fs::write(door.package.path().join("silent"), "").unwrap();
+            let id = "job_0000000000000000".to_string();
+            let mut job = door
+                .codex_instance_flow()
+                .initial(id.clone())
+                .expect("a starting job");
+            job.state = "waiting".into();
+            door.jobs.observe(job);
+
+            let answer = door.cancel(&id).await;
+
+            assert_eq!(
+                state(&answer),
+                STILL_RUNNING,
+                "a sign-in past starting has a program to stop, so it is not ended here"
             );
         }
 
