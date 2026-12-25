@@ -639,6 +639,17 @@ mod tests {
     }
 
     #[test]
+    fn an_older_agents_list_offers_no_second_home() {
+        let listed = Some(json!({"version":1,"action":"inventory","candidates":[]}));
+
+        assert_eq!(
+            the_other_home_this_row_may_offer(listed.as_ref(), &pin('a'), &key('a')),
+            None,
+            "an agent that sends no homes is no note"
+        );
+    }
+
+    #[test]
     fn the_other_home_is_the_one_the_agent_offered() {
         let listed = homes(vec![home('2', 'b', "terminal", vec![offer('a', true)])]);
 

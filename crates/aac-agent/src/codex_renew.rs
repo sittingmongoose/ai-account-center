@@ -647,7 +647,7 @@ fn renew(login: &ToolCodexLogin, ccs: &Path, terms: &Terms<'_>, others: &[String
             state.write(terms.state_dir, &state_name);
         }
         Some("renewed") => {
-            *state = RenewState::default();
+            state = RenewState::default();
             state.write(terms.state_dir, &state_name);
         }
         Some("signed-out") => {
