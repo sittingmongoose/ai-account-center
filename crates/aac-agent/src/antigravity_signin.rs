@@ -360,8 +360,11 @@ mod tests {
     use std::{
         fs,
         future::Future,
-        io::Write,
-        os::unix::fs::{DirBuilderExt, PermissionsExt},
+        io::{BufRead, BufReader, Write},
+        os::unix::{
+            fs::{DirBuilderExt, PermissionsExt},
+            process::CommandExt,
+        },
         pin::Pin,
         process::{Command, Stdio},
     };
@@ -593,6 +596,36 @@ mod tests {
             json!({"status": "refused", "code": "unexpected_output"})
         );
         assert_eq!(text(&mine), login("Person@Example.com", "old-access"));
+    }
+
+    #[tokio::test]
+    async fn a_stopped_sign_in_removes_its_own_staged_home() {
+        let world = World::new();
+        world.install_agy("new-access");
+        let prepared = world.ask("prepare", None).await;
+        let argv: Vec<String> = serde_json::from_value(prepared["argv"].clone()).unwrap();
+        let mut child = Command::new(&argv[0])
+            .args(&argv[1..])
+            .env("PATH", "/usr/bin:/bin")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        let mut page = String::new();
+        BufReader::new(child.stdout.take().unwrap())
+            .read_line(&mut page)
+            .unwrap();
+        assert_eq!(world.staged_homes(), 1);
+
+        nix::sys::signal::killpg(
+            nix::unistd::Pid::from_raw(i32::try_from(child.id()).unwrap()),
+            nix::sys::signal::Signal::SIGTERM,
+        )
+        .unwrap();
+        child.wait().unwrap();
+
+        assert_eq!(world.staged_homes(), 0);
     }
 
     #[tokio::test]
