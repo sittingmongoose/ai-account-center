@@ -1265,9 +1265,14 @@ mod tests {
                     ]}));
                 }
                 if request["candidate"]["identity"]["key"] == self.refused.repeat(64) {
+                    let word = if self.refused == "d" {
+                        "settings_key"
+                    } else {
+                        "opencode_key"
+                    };
                     return Ok(
                         json!({"version":1,"action":"collect","candidate":request["candidate"],
-                        "sample":null,"failureCode":"needs_sign_in","refusedCredential":"opencode_key"}),
+                        "sample":null,"failureCode":"needs_sign_in","refusedCredential":word}),
                     );
                 }
                 let at = "2026-11-21T17:00:00.000Z";
