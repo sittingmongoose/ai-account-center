@@ -1353,6 +1353,34 @@ mod tests {
     }
 
     #[test]
+    fn a_refused_keys_row_shows_the_badge_the_row_carries_and_a_sign_in_keeps_its_own() {
+        let word = |account: Value| {
+            let Value::Object(account) = account else {
+                unreachable!()
+            };
+            status_word(&account).expect("a word")
+        };
+        assert_eq!(
+            word(serde_json::json!({
+                "status": "needs_sign_in",
+                "badge": "New key needed",
+                "message": "The provider no longer accepts this key; replace it in Settings.",
+            })),
+            "New key needed"
+        );
+        assert_eq!(
+            word(serde_json::json!({"status": "needs_sign_in", "badge": "Sign-in needed"})),
+            "Sign-in needed"
+        );
+        assert_eq!(
+            word(serde_json::json!({"status": "needs_sign_in"})),
+            "Sign-in needed",
+            "an older dashboard row keeps today word"
+        );
+        assert_eq!(word(serde_json::json!({"status": "ok"})), "Live");
+    }
+
+    #[test]
     fn a_pending_reset_meter_keeps_the_accounts_status_word() {
         let (cx, account) = meter_ctx();
         let w = win_map(serde_json::json!({

@@ -705,6 +705,46 @@ mod watched_tests {
 }
 
 #[cfg(test)]
+mod refused_key_word_tests {
+    use super::*;
+
+    fn snapshot(account: Value) -> Value {
+        json!({
+            "version": 1, "generatedAt": "2026-10-15T06:00:00.000Z", "refreshSeconds": 60,
+            "staleAfterSeconds": 300, "accounts": [account], "signIn": [],
+            "signInRenewal": {
+                "runner": "ubuntu", "generatedAt": "2026-10-15T06:00:00.000Z", "stale": false,
+                "enabled": true, "needsYou": []
+            }
+        })
+    }
+
+    #[test]
+    fn a_refused_keys_line_says_a_new_key_is_needed_and_a_sign_in_keeps_needs_sign_in() {
+        let key = json!({
+            "id": "opencode-go:acct:aaaaaaaa", "provider": "opencode-go",
+            "providerLabel": "OpenCode Go", "label": "Key aaaaaaaa", "email": null,
+            "profile": null, "source": "Account on ubuntu", "plan": null, "platform": "ubuntu",
+            "host": "ubuntu", "active": false, "status": "needs_sign_in",
+            "badge": "New key needed", "ageSeconds": 30, "hidden": false, "windows": []
+        });
+        let text = render_snapshot_markdown(&snapshot(key), 1_792_065_600_000);
+        assert!(text.contains("needs a new key"), "{text}");
+        assert!(!text.contains("needs sign-in"), "{text}");
+        let sign_in = json!({
+            "id": "muse:usage", "provider": "muse", "providerLabel": "Muse Code",
+            "label": "Muse Code", "email": null, "profile": null, "source": null, "plan": null,
+            "platform": "ubuntu", "host": "ubuntu", "active": false,
+            "status": "needs_sign_in", "badge": "Sign-in needed", "ageSeconds": 30,
+            "hidden": false, "windows": []
+        });
+        let text = render_snapshot_markdown(&snapshot(sign_in), 1_792_065_600_000);
+        assert!(text.contains("needs sign-in"), "{text}");
+        assert!(!text.contains("needs a new key"), "{text}");
+    }
+}
+
+#[cfg(test)]
 mod renewal_switch_tests {
     use super::*;
 

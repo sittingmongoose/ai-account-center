@@ -1416,6 +1416,7 @@ private struct TrayTable: Decodable {
     let row: [Shown]?
     let meters: [Shown]
     let amounts: [Shown]
+    let badge: String?
   }
 
   let now: String
@@ -1425,10 +1426,18 @@ private struct TrayTable: Decodable {
   let usage: [UsageCase]
 
   static func read() throws -> TrayTable {
+    return try JSONDecoder().decode(TrayTable.self, from: try data())
+  }
+
+  static func data() throws -> Data {
     let root = URL(fileURLWithPath: #filePath)
       .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-    return try JSONDecoder().decode(TrayTable.self,
-      from: Data(contentsOf: root.appendingPathComponent("tests/fixtures/tray-shared-rows.json")))
+    return try Data(contentsOf: root.appendingPathComponent("tests/fixtures/tray-shared-rows.json"))
+  }
+
+  static func object(_ name: String) throws -> [String: Any] {
+    let raw = try JSONSerialization.jsonObject(with: try data()) as? [String: Any]
+    return ((raw?["rows"] as? [String: Any])?[name] as? [String: Any]) ?? [:]
   }
 }
 
@@ -1473,6 +1482,13 @@ private func checkSharedTrayTable() throws {
 
   for entry in table.usage {
     let account = table.rows[entry.name]!
+    if let badge = entry.badge {
+      let datum = try JSONSerialization.data(withJSONObject: [
+        "schemaVersion": 1, "updatedAt": table.now, "accounts": [try TrayTable.object(entry.name)],
+      ])
+      let row = try JSONDecoder().decode(AccountDashboard.self, from: datum).providerGroups.flatMap(\.trayRows).first
+      same("\(entry.name) badge", row?.accountMeta(now: TrayFormat.now)?.state ?? "", badge)
+    }
     if let note = entry.note, let row = entry.row {
       let glance = account.glanceWindows
       same("\(entry.name) row", glance.map { [$0.key, $0.glanceText(provider: account.provider) ?? readingText($0)] },

@@ -4908,8 +4908,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn rev2_the_shared_refused_key_replies_read_as_their_word_on_the_row() {
+    async fn rev2_the_shared_refused_key_replies_read_as_their_word_and_their_badge_on_the_row() {
         const LOGIN: &str = "Sign in again on the configured source to refresh usage.";
+        const EXPIRED_OPENCODE: &str =
+            "This key has expired; make a new one and replace it in OpenCode.";
+        const KEY_BADGE: &str = "New key needed";
+        const SIGN_IN_BADGE: &str = "Sign-in needed";
         for (case, reply) in refused_key_replies().as_object().expect("cases").iter() {
             let dir = tempfile::tempdir().expect("account root");
             let state = Arc::new(Mutex::new(Refused {
@@ -4928,12 +4932,20 @@ mod tests {
                 "windows": []
             });
             let row = coordinator.collect(&target, &template).await;
-            let expected = reply["refusedCredential"]
-                .as_str()
-                .and_then(aac_core::usage_words::refusal_sentence)
-                .unwrap_or(LOGIN);
+            let expired = reply["refusedCredentialExpired"] == json!(true);
+            let expected = match (reply["refusedCredential"].as_str(), expired) {
+                (Some("opencode_key"), true) => EXPIRED_OPENCODE,
+                (word, _) => word
+                    .and_then(aac_core::usage_words::refusal_sentence)
+                    .unwrap_or(LOGIN),
+            };
+            let badge = match reply["refusedCredential"].as_str() {
+                Some("settings_key" | "opencode_key" | "omp_key" | "environment_key") => KEY_BADGE,
+                _ => SIGN_IN_BADGE,
+            };
             assert_eq!(row["status"], "needs_sign_in", "{case}: {row}");
             assert_eq!(row["message"], expected, "{case}: {row}");
+            assert_eq!(row["badge"], badge, "{case}: {row}");
         }
     }
 

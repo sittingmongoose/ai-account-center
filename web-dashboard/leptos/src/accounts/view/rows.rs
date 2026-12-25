@@ -1070,6 +1070,23 @@ mod tests {
     }
 
     #[test]
+    fn a_refused_keys_row_says_the_badge_the_row_carries_and_a_sign_in_keeps_its_own() {
+        let key = json!({
+            "id": "opencode-go:acct:aaaaaaaa", "provider": "opencode-go",
+            "status": "needs_sign_in", "badge": "New key needed",
+            "message": "The provider no longer accepts the key saved in OpenCode; replace it there."
+        });
+        let (word, _, _, _) = row_status("opencode-go", &key, None, &clock(1_763_121_600_000.0));
+        assert_eq!(word, "New key needed");
+        let sign_in = json!({ "status": "needs_sign_in", "badge": "Sign-in needed" });
+        let (word, _, _, _) = row_status("codex", &sign_in, None, &clock(1_763_121_600_000.0));
+        assert_eq!(word, "Sign-in needed");
+        let older = json!({ "status": "needs_sign_in" });
+        let (word, _, _, _) = row_status("codex", &older, None, &clock(1_763_121_600_000.0));
+        assert_eq!(word, "Sign-in needed", "an older dashboard row keeps today word");
+    }
+
+    #[test]
     fn a_normal_reading_has_no_status_word_but_says_when_it_was_sampled() {
         let account = json!({
             "id": "codex:work", "provider": "codex", "status": "ok",
