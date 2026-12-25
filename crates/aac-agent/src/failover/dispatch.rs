@@ -1092,7 +1092,7 @@ mod rev1_dispatch {
 
     fn refused() -> CollectionError {
         CollectionError {
-            credential_rejected: false,
+            credential_rejected: true,
             status: "needs_sign_in",
             message: "The saved credential was rejected by the usage service.",
             failure_code: None,
@@ -1127,5 +1127,26 @@ mod rev1_dispatch {
         .await;
         assert_eq!(limited["failureCode"], "rate_limited", "{limited}");
         assert_eq!(limited["retryAfterSeconds"], 120.0, "{limited}");
+    }
+
+    #[tokio::test]
+    async fn rev1_a3_a_403_without_an_ended_plan_carries_no_word() {
+        let (collected, reply) = through_dispatch(CollectionError {
+            credential_rejected: false,
+            status: "needs_sign_in",
+            message: "The saved account cannot access this plan's usage.",
+            failure_code: None,
+            retry_after: None,
+        })
+        .await;
+        assert_eq!(reply["failureCode"], "needs_sign_in", "{reply}");
+        assert!(
+            reply.get("refusedCredential").is_none(),
+            "a 403 is not a refused key: {reply}"
+        );
+        assert!(
+            collected.get("refusedCredential").is_none(),
+            "the collector keeps one owner: {collected}"
+        );
     }
 }

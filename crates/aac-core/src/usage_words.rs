@@ -48,7 +48,7 @@ mod tests {
         assert_eq!(refusal_sentence(""), None);
         assert_eq!(
             refusal_sentence("settings_key"),
-            Some("The provider no longer accepts this key; add a new key in Settings.")
+            Some("The provider no longer accepts this key; replace it in Settings.")
         );
     }
 }

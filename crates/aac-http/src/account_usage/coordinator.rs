@@ -4910,7 +4910,7 @@ mod tests {
         for (refused, expected) in [
             (
                 Some("settings_key"),
-                "The provider no longer accepts this key; add a new key in Settings.",
+                "The provider no longer accepts this key; replace it in Settings.",
             ),
             (
                 Some("sign_in"),
@@ -5124,7 +5124,7 @@ mod tests {
 
     #[tokio::test]
     async fn rev1_c_the_words_follow_each_next_answer_and_survive_a_restart() {
-        const KEY: &str = "The provider no longer accepts this key; add a new key in Settings.";
+        const KEY: &str = "The provider no longer accepts this key; replace it in Settings.";
         const LOGIN: &str = "Sign in again on the configured source to refresh usage.";
         const ENDED: &str = "The configured account subscription is inactive.";
         let dir = tempfile::tempdir().expect("account root");
@@ -5189,6 +5189,30 @@ mod tests {
         assert_eq!(
             row["message"], LOGIN,
             "an older agent after a newer one: {row}"
+        );
+    }
+
+    #[tokio::test]
+    async fn rev1_a4_a_403_without_an_ended_plan_keeps_todays_sentence() {
+        let dir = tempfile::tempdir().expect("account root");
+        let state = Arc::new(Mutex::new(Refused {
+            now: 1_791_979_200_000.0,
+            reply: Some(rev1_collect_reply("needs_sign_in", None)),
+        }));
+        let coordinator =
+            FailoverCoordinator::new(Arc::new(Refusing(Arc::clone(&state))), collection_owners());
+        let target = peek_target(dir.path().to_owned());
+        let template = json!({
+            "id": "opencode-go:acct:2e034ec2", "provider": "opencode-go",
+            "providerLabel": "OpenCode Go", "label": "Key 2e034ec2",
+            "platform": "ubuntu", "status": "unavailable", "email": Value::Null,
+            "windows": []
+        });
+        let row = coordinator.collect(&target, &template).await;
+        assert_eq!(row["status"], "needs_sign_in", "{row}");
+        assert_eq!(
+            row["message"], "Sign in again on the configured source to refresh usage.",
+            "a 403 borrows no key words: {row}"
         );
     }
 }

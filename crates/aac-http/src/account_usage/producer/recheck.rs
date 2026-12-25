@@ -1350,7 +1350,7 @@ mod tests {
         (answers.remove(0), answers.remove(0))
     }
 
-    const ADD_A_KEY: &str = "The provider no longer accepts this key; add a new key in Settings.";
+    const ADD_A_KEY: &str = "The provider no longer accepts this key; replace it in Settings.";
     const REPLACE_IN_OPENCODE: &str =
         "The provider no longer accepts the key saved in OpenCode; replace it there.";
 

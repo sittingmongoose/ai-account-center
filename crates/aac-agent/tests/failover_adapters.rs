@@ -3083,7 +3083,7 @@ async fn a_refused_key_says_it_is_a_key_from_every_store_and_a_refused_login_say
         },
     );
     let refused_words = || CollectionError {
-        credential_rejected: false,
+        credential_rejected: true,
         status: "needs_sign_in",
         message: "The saved credential was rejected by the usage service.",
         failure_code: Some("needs_sign_in"),
@@ -3153,7 +3153,7 @@ async fn a_candidate_that_does_not_say_which_credential_it_holds_leaves_the_word
         "_credential": {"secret": "sk-opencode-go-fixture-gggggggg", "source": "Older agent"}
     });
     let refused = MockPlanTransport::json_replies(vec![Err(CollectionError {
-        credential_rejected: false,
+        credential_rejected: true,
         status: "needs_sign_in",
         message: "The saved credential was rejected by the usage service.",
         failure_code: Some("needs_sign_in"),

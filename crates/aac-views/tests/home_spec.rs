@@ -488,7 +488,7 @@ fn a_refused_opencode_go_key_says_so_on_its_card() -> Result<(), String> {
     go["label"] = "Key 2e034ec2".into();
     go["email"] = serde_json::Value::Null;
     go["status"] = "needs_sign_in".into();
-    go["message"] = "The provider no longer accepts this key; add a new key in Settings.".into();
+    go["message"] = "The provider no longer accepts this key; replace it in Settings.".into();
     go["windows"] = serde_json::json!([]);
     accounts.push(go);
     case.presentation["order"]["opencode-go:acct:2e034ec2"] = 1000_u64.into();
@@ -502,7 +502,7 @@ fn a_refused_opencode_go_key_says_so_on_its_card() -> Result<(), String> {
         .ok_or("the key's card is missing")?;
     assert_eq!(
         card["note"],
-        "The provider no longer accepts this key; add a new key in Settings."
+        "The provider no longer accepts this key; replace it in Settings."
     );
     Ok(())
 }
