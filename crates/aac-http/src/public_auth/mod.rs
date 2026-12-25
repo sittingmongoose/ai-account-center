@@ -1765,9 +1765,17 @@ mod tests {
     }
 
     async fn server_with_analytics(cut: bool, hop: Option<analytics_routes::Hop>) -> TestServer {
+        server_with_password_cost(cut, hop, 4).await
+    }
+
+    async fn server_with_password_cost(
+        cut: bool,
+        hop: Option<analytics_routes::Hop>,
+        cost: u32,
+    ) -> TestServer {
         let home = tempfile::tempdir().unwrap();
         let root = home.path().canonicalize().unwrap();
-        let hash = bcrypt::hash("fixture-password", 4).unwrap();
+        let hash = bcrypt::hash("fixture-password", cost).unwrap();
         Files::save_config(&aac_files::OwnedStore::claim_dashboard_config(&root).unwrap(),
             &json!({"dashboard_auth":{"enabled":true,"username":"fixture-admin","password_hash":hash}})).unwrap();
         let auth = DashboardAuth::open_with(root.clone(), Overrides::default(), 4, false).unwrap();

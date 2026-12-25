@@ -76,9 +76,10 @@ async fn a_holder_that_never_lets_go_is_refused_with_the_sign_in_check_s_answer(
         "{reply}"
     );
     assert_eq!(code(&reply), "auth_busy", "{reply}");
-    assert!(
-        waited >= turns::WAIT,
-        "refused after {waited:?}, before the bound {:?}",
+    assert_eq!(
+        waited,
+        turns::WAIT,
+        "refused after {waited:?} instead of the bound {:?}",
         turns::WAIT
     );
 }
@@ -196,16 +197,23 @@ async fn a_wrong_password_under_load_still_counts_as_one_attempt() {
     assert_eq!(code(&refused), "rate_limited", "{refused}");
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_page_that_was_made_is_not_made_late_or_failed_by_the_rule() {
     let (_home, auth, addr, _handle) = server_with_analytics(true, None).await;
     let cookie = login(addr).await;
     let header = format!("Cookie: {cookie}\r\n");
     let held = hold(&auth).await;
+    let started = tokio::time::Instant::now();
     let reply = request(addr, "/", "GET", &header, "").await;
+    let waited = started.elapsed();
     drop(held);
     assert_ne!(code(&reply), "auth_busy", "{reply}");
     assert!(!status(&reply).contains(" 503 "), "{reply}");
+    assert!(
+        waited < turns::WAIT,
+        "the finished page was held back {waited:?} at the renewal, where the bound is {:?}",
+        turns::WAIT
+    );
     assert!(
         !reply.to_ascii_lowercase().contains("set-cookie:"),
         "the renewal took a turn while every turn was held: {reply}"
@@ -215,4 +223,49 @@ async fn a_page_that_was_made_is_not_made_late_or_failed_by_the_rule() {
         renewed.to_ascii_lowercase().contains("set-cookie: "),
         "a free turn does not renew the cookie: {renewed}"
     );
+}
+
+#[tokio::test]
+async fn the_usage_hub_waits_for_its_turn_too() {
+    let (_home, auth, addr, _handle) = server_with_analytics(true, None).await;
+    let cookie = login(addr).await;
+    let header = format!("Cookie: {cookie}\r\n");
+    let held = hold(&auth).await;
+    let asked = tokio::spawn(async move {
+        request(addr, "/v0/management/auth-files", "GET", &header, "").await
+    });
+    taken_when(&auth, turns::TURNS + 1).await;
+    drop(held);
+    let reply = asked.await.expect("the call ran");
+    assert_eq!(status(&reply), "HTTP/1.1 404 Not Found", "{reply}");
+    assert_eq!(code(&reply), "usage_hub_off", "{reply}");
+}
+
+#[tokio::test]
+async fn a_password_check_under_way_does_not_shut_a_page_load_out() {
+    let (_home, auth, addr, _handle) = server_with_password_cost(true, None, 12).await;
+    let cookie = login(addr).await;
+    let header = format!("Cookie: {cookie}\r\n");
+    let sign_in = tokio::spawn(async move {
+        request(
+            addr,
+            "/api/auth/login",
+            "POST",
+            "Content-Type: application/json\r\n",
+            r#"{"username":"fixture-admin","password":"fixture-password"}"#,
+        )
+        .await
+    });
+    taken_when(&auth, 1).await;
+    let mut loads = Vec::new();
+    for _ in 0..turns::ADMITTED - 1 {
+        loads.push(tokio::spawn(page_load(addr, header.clone())));
+    }
+    taken_when(&auth, turns::ADMITTED).await;
+    for load in loads {
+        let reply = load.await.expect("the call ran");
+        assert_eq!(status(&reply), "HTTP/1.1 200 OK", "{reply}");
+    }
+    let reply = sign_in.await.expect("the sign-in ran");
+    assert_eq!(status(&reply), "HTTP/1.1 200 OK", "{reply}");
 }

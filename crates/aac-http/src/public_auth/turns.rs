@@ -4,7 +4,7 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 pub(super) const TURNS: usize = 16;
 pub(super) const ADMITTED: usize = 48;
-pub(super) const WAIT: Duration = Duration::from_millis(250);
+pub(super) const WAIT: Duration = Duration::from_secs(2);
 
 #[derive(Clone)]
 pub(super) struct Turns {
