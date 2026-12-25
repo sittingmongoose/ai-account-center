@@ -95,12 +95,12 @@ pub(super) async fn locate(
     let account = format!("codex:{name}");
     let cache = usage.cache.clone();
     let wanted = name.to_owned();
-    let (pin, row_host) = tokio::task::spawn_blocking(move || {
-        let pin = login_rollback::read_switch(&root)
+    let (pin, pins, row_host) = tokio::task::spawn_blocking(move || {
+        let mut pins = login_rollback::read_switch(&root)
             .ok()?
-            .and_then(|switch| switch.codex)
-            .and_then(|mut pins| pins.remove(&wanted));
-        Some((pin, lifecycle_held::row_host(&cache, &account)))
+            .and_then(|switch| switch.codex)?;
+        let pin = pins.remove(&wanted);
+        Some((pin, pins, lifecycle_held::row_host(&cache, &account)))
     })
     .await
     .ok()
@@ -115,9 +115,9 @@ pub(super) async fn locate(
     })?;
     let host = row_host.unwrap_or_else(|| usage.producer.codex_home_computer().to_owned());
     let named = Selector::usage("ubuntu", Some(&host));
-    let (computer, platform) = if usage.producer.is_this_computer(&named) {
+    let (computer, platform, elsewhere) = if usage.producer.is_this_computer(&named) {
         let platform = platform(crate::dashboard_host::this_os())?;
-        (Selector::usage(platform, None), platform)
+        (Selector::usage(platform, None), platform, None)
     } else {
         let root = native.agents.root().to_owned();
         let route = tokio::task::spawn_blocking(move || {
@@ -127,8 +127,47 @@ pub(super) async fn locate(
         .map_err(|_| unavailable())?
         .map_err(|why| computer_unavailable(why.message()))?;
         let platform = platform(&route.os)?;
-        (Selector::usage(platform, Some(&route.id)), platform)
+        (
+            Selector::usage(platform, Some(&route.id)),
+            platform,
+            Some(route.id),
+        )
     };
+    if let Some(key) = &home_key {
+        let shared_address = pins.values().any(|other| {
+            other.identity != pin.identity && other.email.eq_ignore_ascii_case(&pin.email)
+        });
+        let offer = usage
+            .producer
+            .codex_homes(platform, elsewhere.as_deref())
+            .await
+            .and_then(|inventory| {
+                inventory["homes"]
+                    .as_array()?
+                    .iter()
+                    .find(|home| home["key"].as_str() == Some(key.as_str()))
+                    .and_then(|home| {
+                        home["offers"].as_array()?.iter().find(|offer| {
+                            offer["identity"].as_str() == Some(pin.identity.as_str())
+                        })
+                    })
+                    .cloned()
+            })
+            .ok_or_else(|| {
+                error(
+                    409,
+                    "codex_home_not_offered",
+                    "This home no longer offers a sign-in to this Codex account. Reload and try again.",
+                )
+            })?;
+        if offer["proof"] == "name" && shared_address {
+            return Err(error(
+                409,
+                "codex_address_ambiguous",
+                "Two Codex accounts use this address, so AAC cannot tell which one this home belongs to. Sign in again without choosing a home, or remove one of the two accounts.",
+            ));
+        }
+    }
     let mut account = json!({"identity": pin.identity, "email": pin.email});
     if let Some(home_key) = home_key {
         account["homeKey"] = json!(home_key);

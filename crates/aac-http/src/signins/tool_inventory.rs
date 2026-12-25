@@ -105,6 +105,9 @@ pub(crate) fn project(answer: &Value, provider: ToolProvider, now: i64) -> Optio
         || !answer
             .get("incompleteSelectors")
             .is_none_or(|v| v.as_array().is_some_and(Vec::is_empty))
+        || !answer
+            .get("unreadable")
+            .is_none_or(|v| v.as_array().is_some_and(Vec::is_empty))
     {
         return None;
     }

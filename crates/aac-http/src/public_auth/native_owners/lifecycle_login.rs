@@ -264,8 +264,7 @@ pub(super) fn route<'a>(method: &Method, path: &'a str) -> Option<&'a str> {
     (!id.is_empty() && !id.contains('/')).then_some(id)
 }
 
-/// The one field a sign-in request may carry: the key of the home of the account to sign in.
-fn chosen_home(body: &Map<String, Value>) -> Result<Option<String>, Reply> {
+fn the_home_the_page_named(body: &Map<String, Value>) -> Result<Option<String>, Reply> {
     if body.is_empty() {
         return Ok(None);
     }
@@ -297,7 +296,7 @@ pub(super) async fn handle(native: &NativeOwners, raw_id: &str, request: Request
         Ok(body) => body,
         Err(reply) => return reply,
     };
-    let home_key = match chosen_home(&body) {
+    let home_key = match the_home_the_page_named(&body) {
         Ok(home_key) => home_key,
         Err(reply) => return reply,
     };

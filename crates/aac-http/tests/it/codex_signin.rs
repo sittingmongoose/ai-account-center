@@ -7,7 +7,10 @@ use crate::signin_world::{
 use base64::Engine;
 use reqwest::StatusCode;
 use serde_json::{Value, json};
-use std::{fs, time::Duration};
+use std::{
+    fs,
+    time::{Duration, Instant},
+};
 
 impl World {
     async fn waiting_for_the_code(&mut self, account: &str) -> String {
@@ -284,23 +287,33 @@ async fn codex_reading_pass_renews_an_ended_login_on_the_dashboards_computer() {
     );
 }
 
+async fn round_after(login_on: LoginOn, ends_in: i64) -> (u64, bool) {
+    let started = Instant::now();
+    let world = World::open_with(login_on, RENEWING_CODEX, login_ending_in(ends_in)).await;
+    assert!(
+        world.wait_for_round(1, Duration::from_secs(200)).await,
+        "the renewal round did not end"
+    );
+    let after = started.elapsed().as_secs();
+    let renewed = fs::read_to_string(world.instance.join("auth.json"))
+        .is_ok_and(|text| text.contains("renewed"));
+    (after, renewed)
+}
+
 #[tokio::test]
 async fn codex_round_renews_a_due_login_on_another_computer() {
-    let after = renewed_after(LoginOn::AnotherComputer, 2 * 86_400, 220).await;
-    assert!(after.is_some_and(|after| after >= 90), "{after:?}");
+    let (after, renewed) = round_after(LoginOn::AnotherComputer, 2 * 86_400).await;
+    assert!(after >= 90 && renewed, "{after} {renewed}");
 }
 
 #[tokio::test]
 async fn codex_round_renews_a_due_login_on_the_dashboards_computer() {
-    let after = renewed_after(LoginOn::TheDashboardsComputer, 2 * 86_400, 220).await;
-    assert!(after.is_some_and(|after| after >= 90), "{after:?}");
+    let (after, renewed) = round_after(LoginOn::TheDashboardsComputer, 2 * 86_400).await;
+    assert!(after >= 90 && renewed, "{after} {renewed}");
 }
 
 #[tokio::test]
 async fn codex_round_leaves_a_login_eight_days_from_its_end() {
-    assert!(
-        renewed_after(LoginOn::AnotherComputer, 8 * 86_400, 170)
-            .await
-            .is_none()
-    );
+    let (after, renewed) = round_after(LoginOn::AnotherComputer, 8 * 86_400).await;
+    assert!(after >= 90 && !renewed, "{after} {renewed}");
 }

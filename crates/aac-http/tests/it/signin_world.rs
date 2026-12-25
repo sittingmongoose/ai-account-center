@@ -25,6 +25,7 @@ use tokio_tungstenite::{
 };
 
 const LIMIT: Duration = Duration::from_secs(90);
+const ROUND_DONE: &str = "codex renewal round done";
 const USERNAME: &str = "fixture";
 const PASSWORD: &str = "fixture-password";
 const ACCOUNT: &str = "account-work";
@@ -177,6 +178,7 @@ struct Launch {
 }
 
 struct Dashboard {
+    rounds: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
     process: Child,
     events: WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>,
     client: Client,
@@ -231,6 +233,8 @@ impl Launch {
             command.env("AAC_DASHBOARD_COMPUTER", "none");
         }
         let mut dashboard = command.spawn().unwrap();
+        let rounds = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let sink = rounds.clone();
         let mut lines = BufReader::new(dashboard.stdout.take().unwrap()).lines();
         within("the listener and the first maintenance pass", async {
             let mut awaited = vec!["public listening on", "account maintenance pass done"];
@@ -243,7 +247,13 @@ impl Launch {
             panic!("the dashboard ended before it was ready");
         })
         .await;
-        tokio::spawn(async move { while let Ok(Some(_)) = lines.next_line().await {} });
+        tokio::spawn(async move {
+            while let Ok(Some(line)) = lines.next_line().await {
+                if line.contains(ROUND_DONE) {
+                    sink.lock().unwrap().push(line);
+                }
+            }
+        });
 
         let base = format!("http://127.0.0.1:{port}");
         let client = Client::builder().no_proxy().timeout(LIMIT).build().unwrap();
@@ -275,6 +285,7 @@ impl Launch {
         let (events, _) = connect_async(socket).await.unwrap();
 
         Dashboard {
+            rounds,
             process: dashboard,
             events,
             client,
@@ -575,6 +586,21 @@ impl World {
             dashboard,
             launch,
         }
+    }
+
+    pub(crate) async fn rounds_done(&self) -> usize {
+        self.dashboard.rounds.lock().unwrap().len()
+    }
+
+    pub(crate) async fn wait_for_round(&self, count: usize, waited: Duration) -> bool {
+        let deadline = std::time::Instant::now() + waited;
+        while std::time::Instant::now() < deadline {
+            if self.rounds_done().await >= count {
+                return true;
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+        false
     }
 
     pub(crate) async fn stop_the_dashboard(&mut self) {

@@ -755,7 +755,14 @@ pub(crate) async fn execute(request: &Value, adapter: &mut impl Adapter, now: i6
                             return None;
                         }
                         let needs_sign_in = offer["needsSignIn"].as_bool()?;
-                        Some(json!({"identity": offer["identity"], "needsSignIn": needs_sign_in}))
+                        let proof = offer["proof"]
+                            .as_str()
+                            .filter(|proof| matches!(*proof, "login" | "memory" | "name"))?;
+                        Some(json!({
+                            "identity": offer["identity"],
+                            "needsSignIn": needs_sign_in,
+                            "proof": proof,
+                        }))
                     })
                     .collect();
                 valid.push(json!({
@@ -767,6 +774,21 @@ pub(crate) async fn execute(request: &Value, adapter: &mut impl Adapter, now: i6
             }
             if !valid.is_empty() {
                 out["homes"] = json!(valid);
+            }
+        }
+        if provider == "codex"
+            && let Some(unreadable) = before["unreadable"]
+                .as_array()
+                .filter(|list| list.len() <= 256)
+        {
+            let mut valid: Vec<Value> = Vec::new();
+            for key in unreadable.iter().filter(|key| digest(*key)) {
+                if !valid.contains(key) {
+                    valid.push(key.clone());
+                }
+            }
+            if !valid.is_empty() {
+                out["unreadable"] = json!(valid);
             }
         }
         if provider == "claude"
@@ -953,7 +975,7 @@ mod race_tests {
             "key": "d".repeat(64),
             "kind": "terminal",
             "locator": "e".repeat(64),
-            "offers": [{"identity": "b".repeat(64), "needsSignIn": true}],
+            "offers": [{"identity": "b".repeat(64), "needsSignIn": true, "proof": "login"}],
         });
         let mut f = fake(Ok(Value::Null));
         f.inventories = [Ok(json!({
@@ -976,6 +998,52 @@ mod race_tests {
         let out = execute(&request, &mut f, 0).await;
 
         assert_eq!(out["homes"], json!([home]));
+    }
+    #[tokio::test]
+    async fn an_offer_without_its_proof_is_not_carried() {
+        let mut f = fake(Ok(Value::Null));
+        f.inventories = [Ok(json!({
+            "candidates": [private()],
+            "homes": [{
+                "key": "d".repeat(64),
+                "kind": "terminal",
+                "locator": "e".repeat(64),
+                "offers": [{"identity": "b".repeat(64), "needsSignIn": true}],
+            }],
+        }))]
+        .into();
+        let request = json!({
+            "version":1,
+            "action":"inventory",
+            "provider":"codex",
+            "homeDir":"/synthetic-home",
+            "ccsDir":"/synthetic-ccs",
+        });
+
+        let out = execute(&request, &mut f, 0).await;
+
+        assert_eq!(out["homes"][0]["offers"], json!([]));
+    }
+
+    #[tokio::test]
+    async fn the_inventory_answer_carries_the_unreadable_home_keys() {
+        let mut f = fake(Ok(Value::Null));
+        f.inventories = [Ok(json!({
+            "candidates": [private()],
+            "unreadable": ["d".repeat(64), "not-a-digest", "d".repeat(64)],
+        }))]
+        .into();
+        let request = json!({
+            "version":1,
+            "action":"inventory",
+            "provider":"codex",
+            "homeDir":"/synthetic-home",
+            "ccsDir":"/synthetic-ccs",
+        });
+
+        let out = execute(&request, &mut f, 0).await;
+
+        assert_eq!(out["unreadable"], json!(["d".repeat(64)]));
     }
     #[tokio::test]
     async fn unread_store_is_not_removed() {

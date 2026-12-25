@@ -186,6 +186,8 @@ impl<'a> CodexFound<'a> {
             }),
             (Ok(primary), _) => Ok(primary),
             (Err(Unavailable::NoLogin), searched) => searched,
+            (Err(Unavailable::LoginUnreadable), Ok(_)) => Err(Unavailable::LoginUnreadable),
+            (Err(Unavailable::LoginUnreadable), Err(_)) => Err(Unavailable::LoginUnreadable),
             (Err(why), Ok(_)) => Err(why),
             (Err(Unavailable::NotListed), Err(why)) => Err(why.after_unlisted_primary()),
             (Err(_), Err(why)) => Err(why),
@@ -650,6 +652,14 @@ impl Producer {
             .await
     }
 
+    pub(crate) async fn codex_homes(
+        &self,
+        platform: &str,
+        computer: Option<&str>,
+    ) -> Option<Value> {
+        self.instance_inventory("codex", platform, computer).await
+    }
+
     async fn instance_inventory(
         &self,
         provider: &str,
@@ -668,6 +678,7 @@ impl Producer {
     async fn codex_fallback_read<'a>(
         &self,
         computers: &'a [FallbackComputer],
+        pins: &std::collections::BTreeMap<String, CodexPin>,
         pin: &CodexPin,
         now: i64,
     ) -> Result<CodexFound<'a>, codex_instances::Unavailable> {
@@ -688,8 +699,9 @@ impl Producer {
                             now,
                         )
                         .await;
-                    let other_home = codex_instances::other_signed_out_home(
+                    let other_home = codex_instances::the_other_home_this_row_may_offer(
                         renewed.inventory.as_ref().or(inventory.as_ref()),
+                        pins,
                         pin,
                         read_locator(&renewed.login),
                     );
@@ -1009,8 +1021,9 @@ impl Producer {
                         let renewed = self
                             .codex_login_reply(scope, current.as_ref(), &login, pin, now)
                             .await;
-                        let other_home = codex_instances::other_signed_out_home(
+                        let other_home = codex_instances::the_other_home_this_row_may_offer(
                             renewed.inventory.as_ref().or(current.as_ref()),
+                            pins,
                             pin,
                             read_locator(&renewed.login),
                         );
@@ -1031,7 +1044,11 @@ impl Producer {
                         }
                         Ok(found)
                     }
-                    Err(why @ (Unavailable::NoLogin | Unavailable::NotListed)) => Err(why),
+                    Err(
+                        why @ (Unavailable::NoLogin
+                        | Unavailable::NotListed
+                        | Unavailable::LoginUnreadable),
+                    ) => Err(why),
                     Err(why) => {
                         return codex_instances::unavailable_row(
                             &name,
@@ -1063,7 +1080,9 @@ impl Producer {
                             })
                             .await
                         {
-                            Some(computers) => self.codex_fallback_read(computers, pin, now).await,
+                            Some(computers) => {
+                                self.codex_fallback_read(computers, pins, pin, now).await
+                            }
                             None => Err(Unavailable::FallbackListUnreadable),
                         };
                         CodexFound::merged(primary, searched)
@@ -1089,6 +1108,12 @@ impl Producer {
                     let other_home = found
                         .as_ref()
                         .ok()
+                        .filter(|found| {
+                            found
+                                .computer
+                                .map_or(primary_host.0, |computer| computer.id.as_str())
+                                == cached.host()
+                        })
                         .and_then(|found| found.other_home.as_ref());
                     return codex_instances::last_good_row(
                         &name,
@@ -1377,6 +1402,9 @@ impl Producer {
         let computers = codex_instances::Computers::new(self.agents.linux_usage_computers().await);
         let skip = [here.unwrap_or_default(), primary_host.as_str()];
         let mut partial_hosts = Vec::new();
+        if codex_instances::homes_unreadable(&primary_inv) {
+            partial_hosts.push(primary_label.clone());
+        }
         if let Some(fallbacks) = Self::fallback_computers(&computers, &skip) {
             for computer in fallbacks {
                 let root = self.root.clone();
@@ -1402,7 +1430,8 @@ impl Producer {
                     &computer.id,
                     &computer.label,
                     &mut seen,
-                ) {
+                ) || codex_instances::homes_unreadable(&inv)
+                {
                     partial_hosts.push(computer.label.clone());
                 }
             }
@@ -3088,6 +3117,51 @@ for line in sys.stdin:
 
     fn outage_call(host: &str, verb: &str) -> (String, String) {
         (host.to_owned(), format!("failover-{verb}"))
+    }
+
+    async fn kept_from_then_note_from_ubuntu(kept_from: &'static str) -> Value {
+        let dir = tempfile::tempdir().expect("fixture root");
+        let mut producer = codex_fallback_producer_owned(dir.path(), collection_owners());
+        let pins = [("work", 'a')];
+        let (first, _) = outage_pass(&mut producer, &pins, move |host, verb, args| match verb {
+            "failover-inventory" if host == kept_from => {
+                outage_inventory(vec![outage_login('a', '5')])
+            }
+            "failover-inventory" => outage_inventory(vec![]),
+            "failover-collect" => outage_collect(args, None, 18.0, "2026-11-29T14:00:00.000Z"),
+            _ => Err("not in this case"),
+        })
+        .await;
+        assert_eq!(first[0]["host"], kept_from, "{}", first[0]);
+        let (second, _) = outage_pass(&mut producer, &pins, |host, verb, args| match verb {
+            "failover-inventory" if host == "ubuntu" => Ok(json!({
+                "version": 1,
+                "action": "inventory",
+                "candidates": [outage_login('a', '5')],
+                "homes": [{"key": "2".repeat(64), "kind": "terminal", "locator": "7".repeat(64),
+                    "offers": [{"identity": "a".repeat(64), "needsSignIn": true, "proof": "login"}]}],
+            })),
+            "failover-collect" => outage_collect(args, Some("unavailable"), 0.0, ""),
+            _ => Err("fixture computer unavailable"),
+        })
+        .await;
+        second[0].clone()
+    }
+
+    #[tokio::test]
+    async fn neighbour_a_kept_row_of_the_same_computer_names_it() {
+        let row = kept_from_then_note_from_ubuntu("ubuntu").await;
+        assert_eq!(row["host"], "ubuntu", "{row}");
+        assert_eq!(row["otherHome"]["kind"], "terminal", "{row}");
+    }
+
+    #[tokio::test]
+    async fn a_kept_row_never_shows_another_computers_home_under_its_own_name() {
+        let row = kept_from_then_note_from_ubuntu("nas1").await;
+        assert!(
+            row["otherHome"].is_null() || row["host"] == "ubuntu",
+            "{row}"
+        );
     }
 
     #[tokio::test]

@@ -1,7 +1,8 @@
 use crate::{
     codex_reset::installed_codex,
     failover::{
-        SignInHome, chosen_home, codex_login_damaged, codex_login_file, codex_sign_in_home,
+        SignInHome, codex_login_damaged, codex_login_file, codex_sign_in_home,
+        the_home_a_page_named_while_it_still_offers_that_account,
     },
 };
 use aac_core::{
@@ -101,8 +102,13 @@ pub(crate) fn run(args: &Value) -> Result<Value, Failure> {
 impl SignIn {
     fn target(&self) -> Result<PathBuf, ErrorCode> {
         if let Some(key) = self.home_key.as_deref() {
-            return chosen_home(&self.home, &self.ccs, key, &self.identity)
-                .ok_or(ErrorCode::InstanceMissing);
+            return the_home_a_page_named_while_it_still_offers_that_account(
+                &self.home,
+                &self.ccs,
+                key,
+                &self.identity,
+            )
+            .ok_or(ErrorCode::InstanceMissing);
         }
         match codex_sign_in_home(&self.home, &self.ccs, &self.identity, &self.email) {
             SignInHome::Found(folder) => Ok(folder),

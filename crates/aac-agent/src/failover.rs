@@ -791,7 +791,8 @@ pub(crate) fn codex_sign_in_home(
     if let (true, Some(folder)) = (in_an_instance_home, &first) {
         return SignInHome::Found(folder.clone());
     }
-    let Some(signed_out) = proof::scope_opt(|| signed_out_t3_home(home, ccs, address)) else {
+    let Some(signed_out) = proof::scope_opt(|| signed_out_t3_home(home, ccs, identity, address))
+    else {
         return SignInHome::Unreadable;
     };
     match (signed_out, first) {
@@ -807,37 +808,66 @@ enum SignedOut {
     TheOnlyUnnamed(PathBuf),
 }
 
-fn names_account(label: &str, address: &str) -> Option<bool> {
-    let addresses = addresses_in(label);
-    (!addresses.is_empty()).then(|| {
-        addresses
-            .iter()
-            .any(|word| word.eq_ignore_ascii_case(address))
-    })
-}
-
-fn signed_out_t3_home(home: &Path, ccs: &Path, address: &str) -> Option<SignedOut> {
+fn signed_out_t3_home(home: &Path, ccs: &Path, identity: &str, address: &str) -> Option<SignedOut> {
+    let homes = codex_homes(home, ccs)?;
+    let written: Vec<(PathBuf, String)> = t3_instances(home, ccs, "codex")
+        .into_iter()
+        .map(|instance| {
+            (
+                home_of_instance(home, "codex", &instance),
+                instance.name.clone(),
+            )
+        })
+        .collect();
+    let mut carried: BTreeMap<String, usize> = BTreeMap::new();
+    for (_, name) in &written {
+        for named in addresses_in(name) {
+            *carried.entry(named.to_lowercase()).or_default() += 1;
+        }
+    }
     let mut named = BTreeSet::new();
     let mut unnamed = BTreeSet::new();
-    for instance in t3_instances(home, ccs, "codex") {
-        let folder = home_of_instance(home, "codex", &instance);
-        if !metadata(&folder).is_some_and(|m| m.is_dir()) {
-            continue;
-        }
-        let file = folder.join("auth.json");
-        let damaged = metadata(&file).is_some();
-        if damaged
-            && !proof::scope_opt(|| present(&file, CORE_CAP, false))
-                .flatten()
-                .is_some_and(|bytes| codex_login_damaged(&bytes))
+    for home in &homes.list {
+        if home.terminal || home.login || !metadata(&home.folder).is_some_and(|meta| meta.is_dir())
         {
             continue;
         }
-        match names_account(&instance.name, address) {
-            Some(true) => named.insert(folder),
-            None if !damaged => unnamed.insert(folder),
-            _ => false,
-        };
+        let names: Vec<String> = written
+            .iter()
+            .filter(|(folder, _)| folder == &home.folder)
+            .map(|(_, name)| name.clone())
+            .collect();
+        if names.is_empty() {
+            continue;
+        }
+        match home.offer.as_ref() {
+            Some(offer) if offer.identity == identity => {
+                named.insert(home.folder.clone());
+            }
+            Some(_) => {}
+            None => {
+                let mut held: Vec<String> = names
+                    .iter()
+                    .flat_map(|name| addresses_in(name))
+                    .map(|named| named.to_lowercase())
+                    .collect();
+                held.sort();
+                held.dedup();
+                if held.is_empty() && !metadata(&home.folder.join("auth.json")).is_some() {
+                    unnamed.insert(home.folder.clone());
+                } else if names.len() == 1
+                    && held.len() == 1
+                    && held[0].eq_ignore_ascii_case(address)
+                    && carried.get(&held[0]) == Some(&1)
+                    && !homes
+                        .known
+                        .iter()
+                        .any(|(known, _)| known.eq_ignore_ascii_case(&held[0]))
+                {
+                    named.insert(home.folder.clone());
+                }
+            }
+        }
     }
     let (candidates, found): (_, fn(PathBuf) -> SignedOut) = if named.is_empty() {
         (unnamed, SignedOut::TheOnlyUnnamed)
@@ -908,72 +938,252 @@ impl Captured {
 }
 
 fn core_candidates(provider: &str, home: &Path, ccs: &Path) -> Vec<Value> {
-    core_candidates_captured(provider, home, ccs, Damaged::Skipped)
+    let captured = if provider == "codex" {
+        captured_codex(home, ccs, Damaged::Skipped)
+    } else {
+        captured_claude(home, ccs)
+    };
+    captured
+        .unwrap_or_default()
         .into_iter()
         .map(|captured| captured.row)
         .collect()
 }
 
-/// The selectors of the Codex homes whose login cannot be read at all, so the inventory names them
-/// instead of refusing this computer's reading.
-pub(crate) fn damaged_home_selectors(home: &Path, ccs: &Path) -> Vec<String> {
-    let mut selectors: Vec<String> = Vec::new();
-    for (root, listed) in roots(home, ccs, "codex").listed {
-        if !root.starts_with(home) && !root.starts_with(ccs) {
-            continue;
+enum WhatAHomeHolds {
+    Held(Box<HeldHome>),
+    Keyed,
+    Empty,
+    Unreadable,
+}
+
+struct HeldHome {
+    identity: String,
+    address: String,
+    account: String,
+    email: String,
+    plan: Option<String>,
+    id_token: String,
+    access_token: String,
+    last_refresh: Option<String>,
+    binding: Value,
+    tokens: Value,
+    ended: bool,
+    renewable: bool,
+    refused: bool,
+}
+
+struct ReadHome {
+    folder: PathBuf,
+    selectors: Vec<String>,
+    rank: HomeRank,
+    state: WhatAHomeHolds,
+}
+
+fn login_facts(tokens: &Value) -> (Option<i64>, bool) {
+    (
+        jwt(&tokens["access_token"])
+            .get("exp")
+            .and_then(Value::as_i64)
+            .and_then(|seconds| seconds.checked_mul(1000)),
+        tokens["refresh_token"]
+            .as_str()
+            .is_some_and(|token| !token.is_empty()),
+    )
+}
+
+fn codex_home_state(raw: &Value, folder: &Path, ccs: &Path, now: Option<i64>) -> WhatAHomeHolds {
+    let tokens = &raw["tokens"];
+    let keyed = raw["auth_mode"]
+        .as_str()
+        .is_some_and(|mode| mode.eq_ignore_ascii_case("apikey"))
+        || (raw
+            .get("OPENAI_API_KEY")
+            .and_then(Value::as_str)
+            .is_some_and(|key| !key.is_empty())
+            && tokens.is_null());
+    if keyed {
+        return WhatAHomeHolds::Keyed;
+    }
+    let has_tokens = tokens.as_object().is_some_and(|tokens| {
+        ["id_token", "access_token"].iter().any(|field| {
+            tokens
+                .get(*field)
+                .and_then(Value::as_str)
+                .is_some_and(|value| !value.is_empty())
+        })
+    });
+    if !has_tokens {
+        return WhatAHomeHolds::Empty;
+    }
+    let Some(login) = proof::scope_opt(|| codex_principal(raw)).flatten() else {
+        return WhatAHomeHolds::Unreadable;
+    };
+    let (ends_at, renewable) = login_facts(tokens);
+    WhatAHomeHolds::Held(Box::new(HeldHome {
+        identity: identity_key("codex", &login.binding),
+        address: login.email.to_lowercase(),
+        account: login.account,
+        email: login.email,
+        plan: login.plan,
+        id_token: login.id_token.to_owned(),
+        access_token: login.access_token.to_owned(),
+        last_refresh: raw["last_refresh"].as_str().map(str::to_owned),
+        binding: login.binding,
+        tokens: tokens.clone(),
+        ended: now.is_some_and(|now| ends_at.is_some_and(|ends| ends <= now)),
+        renewable,
+        refused: crate::codex_renew::the_memory_refused_this_exact_login(ccs, folder),
+    }))
+}
+
+fn read_codex_home(folder: &Path, ccs: &Path, now: Option<i64>) -> WhatAHomeHolds {
+    let file = folder.join("auth.json");
+    if !metadata(&file).is_some_and(|meta| meta.is_file()) {
+        return WhatAHomeHolds::Empty;
+    }
+    let Some(bytes) = proof::scope_opt(|| present(&file, CORE_CAP, false)).flatten() else {
+        return WhatAHomeHolds::Unreadable;
+    };
+    let Some(raw) = proof::scope_opt(|| object(&bytes, CORE_CAP)).flatten() else {
+        return WhatAHomeHolds::Unreadable;
+    };
+    codex_home_state(&raw, folder, ccs, now)
+}
+
+fn read_codex_homes(home: &Path, ccs: &Path, now: Option<i64>) -> Option<Vec<ReadHome>> {
+    if !cfg!(target_os = "linux")
+        || !home.is_absolute()
+        || !proof::ascii(&home.to_string_lossy())
+        || !proof::ascii(&ccs.to_string_lossy())
+    {
+        return None;
+    }
+    proof::scope_opt(|| {
+        let mut roots = roots(home, ccs, "codex");
+        let listed = std::mem::take(&mut roots.listed);
+        let mut homes: Vec<ReadHome> = Vec::new();
+        for (folder, selectors) in listed {
+            if !folder.starts_with(home) && !folder.starts_with(ccs) {
+                proof::reject();
+                continue;
+            }
+            if let Some(known) = homes.iter_mut().find(|known| known.folder == folder) {
+                known.selectors.extend(selectors);
+                continue;
+            }
+            if homes.len() >= 256 {
+                break;
+            }
+            let rank = roots.rank(&folder);
+            let state = read_codex_home(&folder, ccs, now);
+            homes.push(ReadHome {
+                folder,
+                selectors,
+                rank,
+                state,
+            });
         }
-        if matches!(home_hold(&root, ccs, None), HomeHold::Damaged) {
-            selectors.extend(listed);
+        for read in &mut homes {
+            read.selectors.sort();
+            read.selectors.dedup();
+        }
+        homes
+    })
+}
+
+fn captured_codex(home: &Path, ccs: &Path, damaged: Damaged) -> Option<Vec<Captured>> {
+    let now = aac_core::UtcMs::now().ok().map(|clock| clock.get() as i64);
+    let homes = read_codex_homes(home, ccs, now)?;
+    if damaged == Damaged::Refuses
+        && homes
+            .iter()
+            .any(|read| matches!(read.state, WhatAHomeHolds::Unreadable))
+    {
+        return None;
+    }
+    let mut unique: Vec<Captured> = Vec::new();
+    for read in &homes {
+        let WhatAHomeHolds::Held(held) = &read.state else {
+            continue;
+        };
+        let storage = read.folder.join("auth.json");
+        let revision = json!([held.tokens, held.binding]);
+        let private = json!({
+            "_token": held.access_token,
+            "_account": held.account,
+            "_loginChangedAt": held.last_refresh,
+        });
+        let mut item = json!({
+            "locator": the_locator_a_row_and_its_home_both_carry("codex", &storage),
+            "selectors": read.selectors,
+            "identity": {"kind":"codex-principal-v1","key":held.identity},
+            "revision": digest(&revision),
+            "email": held.email,
+            "plan": held.plan,
+        });
+        item.as_object_mut()
+            .expect("candidate")
+            .extend(private.as_object().expect("private").clone());
+        let ends_at = login_facts(&held.tokens).0;
+        if let Some(old) = unique
+            .iter_mut()
+            .find(|captured| captured.row["locator"] == item["locator"])
+        {
+            let mut selectors: Vec<_> = old.row["selectors"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .chain(item["selectors"].as_array().into_iter().flatten())
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect();
+            selectors.sort();
+            selectors.dedup();
+            old.row["selectors"] = json!(selectors);
+            old.renewable = old.renewable || held.renewable;
+            old.ends_at = match (old.ends_at, ends_at) {
+                (Some(before), Some(after)) => Some(before.max(after)),
+                (before, after) => before.or(after),
+            };
+        } else if unique.len() < 64 {
+            unique.push(Captured {
+                row: item,
+                file: storage,
+                rank: read.rank,
+                login: Some(ToolCodexLogin {
+                    folder: read.folder.clone(),
+                    account: held.account.clone(),
+                    email: held.email.clone(),
+                    last_refresh: held.last_refresh.clone(),
+                    id_token: held.id_token.clone(),
+                    access_token: held.access_token.clone(),
+                }),
+                ends_at,
+                renewable: held.renewable,
+            });
         }
     }
-    selectors.sort();
-    selectors.dedup();
-    selectors
+    Some(unique)
 }
-fn core_candidates_captured(
-    provider: &str,
-    home: &Path,
-    ccs: &Path,
-    damaged: Damaged,
-) -> Vec<Captured> {
-    let mut unique: Vec<Captured> = vec![];
-    let mut roots = roots(home, ccs, provider);
-    for (root, selectors) in std::mem::take(&mut roots.listed) {
-        if !root.starts_with(home) && !root.starts_with(ccs) {
-            proof::reject();
-            continue;
-        }
-        let (storage, binding, revision, address, plan, private, facts, captured) = if provider
-            == "codex"
-        {
-            let storage = root.join("auth.json");
-            let raw = present(&storage, CORE_CAP, false)
-                .filter(|bytes| damaged == Damaged::Refuses || !codex_login_damaged(bytes))
-                .and_then(|bytes| object(&bytes, CORE_CAP))
-                .unwrap_or(Value::Null);
-            let Some(login) = codex_principal(&raw) else {
+
+fn captured_claude(home: &Path, ccs: &Path) -> Option<Vec<Captured>> {
+    if !cfg!(target_os = "linux")
+        || !home.is_absolute()
+        || !proof::ascii(&home.to_string_lossy())
+        || !proof::ascii(&ccs.to_string_lossy())
+    {
+        return None;
+    }
+    proof::scope_opt(|| {
+        let mut unique: Vec<Captured> = Vec::new();
+        let mut roots = roots(home, ccs, "claude");
+        let listed = std::mem::take(&mut roots.listed);
+        for (root, selectors) in listed {
+            if !root.starts_with(home) && !root.starts_with(ccs) {
+                proof::reject();
                 continue;
-            };
-            let tokens = &raw["tokens"];
-            let snapshot = ToolCodexLogin {
-                folder: root.clone(),
-                account: login.account.clone(),
-                email: login.email.clone(),
-                last_refresh: raw["last_refresh"].as_str().map(str::to_owned),
-                id_token: login.id_token.to_owned(),
-                access_token: login.access_token.to_owned(),
-            };
-            (
-                storage,
-                login.binding.clone(),
-                json!([tokens, login.binding]),
-                login.email,
-                login.plan,
-                json!({"_token":login.access_token,"_account":login.account,"_loginChangedAt":snapshot.last_refresh}),
-                login_facts(tokens),
-                Some(snapshot),
-            )
-        } else {
+            }
             let metadata_path = if root == home.join(".claude") {
                 home.join(".claude.json")
             } else {
@@ -995,58 +1205,55 @@ fn core_candidates_captured(
                 continue;
             }
             let plan = desktop_text(&oauth["subscriptionType"], 64);
-            (
-                storage,
-                json!([account_id, org_id]),
-                json!([oauth, account_id, org_id, address]),
-                address,
-                plan,
-                json!({"_token":secret(&oauth["accessToken"]),"_account":account_id,"_organization":org_id,
-                    "_expires":oauth["expiresAt"].as_f64().filter(|n| n.is_finite()).and(oauth.get("expiresAt").cloned())}),
-                (None, false),
-                None,
-            )
-        };
-        let mut item = json!({"locator":locator_of(provider, &storage), "selectors":selectors,
-            "identity":{"kind": if provider == "codex" { "codex-principal-v1" } else { "claude-account-org-v1" }, "key":identity_key(provider, &binding)},
-            "revision":digest(&revision), "email":address, "plan":plan});
-        let (ends_at, renewable) = facts;
-        item.as_object_mut()
-            .expect("candidate")
-            .extend(private.as_object().expect("private").clone());
-        if let Some(old) = unique
-            .iter_mut()
-            .find(|captured| captured.row["locator"] == item["locator"])
-        {
-            let mut selectors: Vec<_> = old.row["selectors"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .chain(item["selectors"].as_array().into_iter().flatten())
-                .filter_map(Value::as_str)
-                .map(str::to_owned)
-                .collect();
-            selectors.sort();
-            selectors.dedup();
-            old.row["selectors"] = json!(selectors);
-            old.renewable = old.renewable || renewable;
-            old.ends_at = match (old.ends_at, ends_at) {
-                (Some(before), Some(after)) => Some(before.max(after)),
-                (before, after) => before.or(after),
-            };
-        } else if unique.len() < 64 {
-            unique.push(Captured {
-                row: item,
-                file: storage.clone(),
-                rank: roots.rank(&root),
-                login: captured,
-                ends_at,
-                renewable,
+            let binding = json!([account_id, org_id]);
+            let revision = json!([oauth, account_id, org_id, address]);
+            let private = json!({
+                "_token":secret(&oauth["accessToken"]),
+                "_account":account_id,
+                "_organization":org_id,
+                "_expires":oauth["expiresAt"].as_f64().filter(|n| n.is_finite()).and(oauth.get("expiresAt").cloned()),
             });
+            let mut item = json!({
+                "locator": the_locator_a_row_and_its_home_both_carry("claude", &storage),
+                "selectors": selectors,
+                "identity": {"kind":"claude-account-org-v1","key":identity_key("claude", &binding)},
+                "revision": digest(&revision),
+                "email": address,
+                "plan": plan,
+            });
+            item.as_object_mut()
+                .expect("candidate")
+                .extend(private.as_object().expect("private").clone());
+            if let Some(old) = unique
+                .iter_mut()
+                .find(|captured| captured.row["locator"] == item["locator"])
+            {
+                let mut selectors: Vec<_> = old.row["selectors"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .chain(item["selectors"].as_array().into_iter().flatten())
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect();
+                selectors.sort();
+                selectors.dedup();
+                old.row["selectors"] = json!(selectors);
+            } else if unique.len() < 64 {
+                unique.push(Captured {
+                    row: item,
+                    file: storage,
+                    rank: roots.rank(&root),
+                    login: None,
+                    ends_at: None,
+                    renewable: false,
+                });
+            }
         }
-    }
-    unique
+        unique
+    })
 }
+
 /// One read-once verified snapshot of a tool-owned Codex login, captured without its refresh token
 /// or rotation metadata so a reset read or send can never renew or write to T3's live home.
 #[derive(Clone, PartialEq, Eq)]
@@ -1125,7 +1332,7 @@ fn captured_logins(
     {
         return None;
     }
-    let listed = proof::scope_opt(|| core_candidates_captured("codex", home, ccs, damaged))?;
+    let listed = captured_codex(home, ccs, damaged)?;
     Some(folded(
         listed
             .into_iter()
@@ -1161,8 +1368,7 @@ pub(crate) fn codex_login_facts(home: &Path, ccs: &Path) -> Option<Vec<Value>> {
     {
         return None;
     }
-    let listed =
-        proof::scope_opt(|| core_candidates_captured("codex", home, ccs, Damaged::Refuses))?;
+    let listed = captured_codex(home, ccs, Damaged::Refuses)?;
     Some(
         folded(
             listed
@@ -1176,17 +1382,14 @@ pub(crate) fn codex_login_facts(home: &Path, ccs: &Path) -> Option<Vec<Value>> {
     )
 }
 
-/// The key a browser may name one home back by: a digest of the folder, never the folder itself.
-fn home_key(folder: &Path) -> String {
+fn the_key_a_page_names_a_home_back_by(folder: &Path) -> String {
     digest(&json!([
         "codex-home",
         folder.to_string_lossy().replace('\\', "/")
     ]))
 }
 
-/// The locator the candidates carry for a login file, so a home and the row it is read into are told
-/// apart by the same name.
-fn locator_of(provider: &str, storage: &Path) -> String {
+fn the_locator_a_row_and_its_home_both_carry(provider: &str, storage: &Path) -> String {
     digest(&json!([
         provider,
         storage.to_string_lossy().replace('\\', "/")
@@ -1194,109 +1397,30 @@ fn locator_of(provider: &str, storage: &Path) -> String {
 }
 
 fn home_locator(folder: &Path) -> String {
-    locator_of("codex", &folder.join("auth.json"))
+    the_locator_a_row_and_its_home_both_carry("codex", &folder.join("auth.json"))
 }
 
-/// One account a home may serve, and whether that account needs a sign-in there.
-pub(crate) struct HomeOffer {
-    identity: String,
-    needs_signin: bool,
+pub(crate) struct AccountAHomeMayServe {
+    pub(crate) identity: String,
+    pub(crate) needs_signin: bool,
+    pub(crate) proof: &'static str,
 }
 
-/// A home a Codex instance in T3's settings names, and the accounts it offers itself to: its own
-/// login's account when that login has ended and Codex cannot renew it, and the account an instance
-/// names when this home is that instance's written home and holds no readable login at all.
-pub(crate) struct InstanceHome {
+pub(crate) struct AHomeAndTheAccountsItOffers {
     pub(crate) key: String,
     pub(crate) folder: PathBuf,
     pub(crate) terminal: bool,
     pub(crate) locator: String,
-    offers: Vec<HomeOffer>,
+    pub(crate) login: bool,
+    pub(crate) offer: Option<AccountAHomeMayServe>,
 }
 
-/// What a home holds right now, read once per home.
-enum HomeHold {
-    Absent,
-    Damaged,
-    Held {
-        identity: String,
-        ended: bool,
-        renewable: bool,
-        refused: bool,
-    },
-}
-
-fn login_facts(tokens: &Value) -> (Option<i64>, bool) {
-    (
-        jwt(&tokens["access_token"])
-            .get("exp")
-            .and_then(Value::as_i64)
-            .and_then(|seconds| seconds.checked_mul(1000)),
-        tokens["refresh_token"]
-            .as_str()
-            .is_some_and(|token| !token.is_empty()),
-    )
-}
-
-fn home_hold(folder: &Path, ccs: &Path, now: Option<i64>) -> HomeHold {
-    let file = folder.join("auth.json");
-    if !metadata(&file).is_some_and(|m| m.is_file()) {
-        return HomeHold::Absent;
-    }
-    let Some(bytes) = proof::scope_opt(|| present(&file, CORE_CAP, false)).flatten() else {
-        return HomeHold::Damaged;
-    };
-    if codex_login_damaged(&bytes) {
-        return HomeHold::Damaged;
-    }
-    let Some(raw) = object(&bytes, CORE_CAP) else {
-        return HomeHold::Damaged;
-    };
-    let Some(login) = codex_principal(&raw) else {
-        return HomeHold::Damaged;
-    };
-    let (ends_at, renewable) = login_facts(&raw["tokens"]);
-    HomeHold::Held {
-        identity: identity_key("codex", &login.binding),
-        ended: now.is_some_and(|now| ends_at.is_some_and(|ends| ends <= now)),
-        renewable,
-        refused: crate::codex_renew::refused_for_good(ccs, folder),
-    }
-}
-
-fn list_home(
-    homes: &mut Vec<InstanceHome>,
-    holds: &mut Vec<HomeHold>,
-    folder: &Path,
-    terminal_home: &Path,
-    ccs: &Path,
-    now: Option<i64>,
-) {
-    if homes.len() >= 256 || homes.iter().any(|known| known.folder == folder) {
-        return;
-    }
-    let hold = home_hold(folder, ccs, now);
-    let mut offers = Vec::new();
-    if let HomeHold::Held {
-        identity,
-        ended,
-        renewable,
-        refused,
-    } = &hold
-    {
-        offers.push(HomeOffer {
-            identity: identity.clone(),
-            needs_signin: *ended && (*refused || !*renewable),
-        });
-    }
-    homes.push(InstanceHome {
-        key: home_key(folder),
-        folder: folder.to_path_buf(),
-        terminal: folder == terminal_home,
-        locator: home_locator(folder),
-        offers,
-    });
-    holds.push(hold);
+pub(crate) struct CodexHomes {
+    pub(crate) list: Vec<AHomeAndTheAccountsItOffers>,
+    pub(crate) known: Vec<(String, String)>,
+    pub(crate) unreadable: Vec<String>,
+    pub(crate) damaged_saved_home_selectors: Vec<String>,
+    pub(crate) failed: bool,
 }
 
 fn addresses_in(label: &str) -> Vec<String> {
@@ -1307,116 +1431,198 @@ fn addresses_in(label: &str) -> Vec<String> {
         .collect()
 }
 
-pub(crate) fn instance_homes(home: &Path, ccs: &Path) -> Option<Vec<InstanceHome>> {
-    if !cfg!(target_os = "linux")
-        || !home.is_absolute()
-        || !ccs.is_absolute()
-        || !proof::ascii(&home.to_string_lossy())
-        || !proof::ascii(&ccs.to_string_lossy())
+fn home_account(
+    state: &WhatAHomeHolds,
+    names: &[String],
+    all_names: &[String],
+    known: &[(String, String)],
+    remembered: Option<(String, String)>,
+) -> Option<(String, &'static str)> {
+    match state {
+        WhatAHomeHolds::Held(held) => return Some((held.identity.clone(), "login")),
+        WhatAHomeHolds::Keyed => return None,
+        WhatAHomeHolds::Empty | WhatAHomeHolds::Unreadable => {}
+    }
+    let mut addresses: Vec<String> = names
+        .iter()
+        .flat_map(|name| addresses_in(name))
+        .map(|address| address.to_lowercase())
+        .collect();
+    addresses.sort();
+    addresses.dedup();
+    if let Some((identity, address)) = &remembered
+        && addresses
+            .iter()
+            .all(|named| named.eq_ignore_ascii_case(address))
     {
+        return Some((identity.clone(), "memory"));
+    }
+    if names.len() != 1 || addresses.len() != 1 {
         return None;
     }
-    proof::scope_opt(|| {
-        let terminal_home = home.join(".codex");
-        let now = aac_core::UtcMs::now().ok().map(|clock| clock.get() as i64);
-        let mut homes: Vec<InstanceHome> = Vec::new();
-        let mut holds: Vec<HomeHold> = Vec::new();
-        let mut written: Vec<(PathBuf, String)> = Vec::new();
-        list_home(
-            &mut homes,
-            &mut holds,
-            &terminal_home,
-            &terminal_home,
-            ccs,
-            now,
-        );
-        for instance in t3_instances(home, ccs, "codex") {
-            written.push((
-                home_of_instance(home, "codex", &instance),
-                instance.name.clone(),
-            ));
-            for folder in instance
-                .homes
+    let mut candidates: Vec<String> = known
+        .iter()
+        .filter(|(address, _)| addresses[0].eq_ignore_ascii_case(address))
+        .map(|(_, identity)| identity.clone())
+        .collect();
+    candidates.sort();
+    candidates.dedup();
+    let carried = all_names
+        .iter()
+        .filter(|name| {
+            addresses_in(name)
                 .iter()
-                .filter(|folder| folder.starts_with(home))
-            {
-                list_home(&mut homes, &mut holds, folder, &terminal_home, ccs, now);
-            }
+                .any(|named| named.eq_ignore_ascii_case(&addresses[0]))
+        })
+        .count();
+    (candidates.len() == 1 && carried == 1).then(|| (candidates[0].clone(), "name"))
+}
+
+fn home_needs_signin(state: &WhatAHomeHolds) -> bool {
+    match state {
+        WhatAHomeHolds::Held(held) => held.ended && (held.refused || !held.renewable),
+        WhatAHomeHolds::Keyed | WhatAHomeHolds::Empty | WhatAHomeHolds::Unreadable => true,
+    }
+}
+
+pub(crate) fn codex_homes(home: &Path, ccs: &Path) -> Option<CodexHomes> {
+    let now = aac_core::UtcMs::now().ok().map(|clock| clock.get() as i64);
+    let read = read_codex_homes(home, ccs, now)?;
+    let mut known: Vec<(String, String)> = read
+        .iter()
+        .filter_map(|read| match &read.state {
+            WhatAHomeHolds::Held(held) => Some((held.address.clone(), held.identity.clone())),
+            WhatAHomeHolds::Keyed | WhatAHomeHolds::Empty | WhatAHomeHolds::Unreadable => None,
+        })
+        .collect();
+    known.sort();
+    known.dedup();
+    let terminal = home.join(".codex");
+    let mut folders: Vec<PathBuf> = vec![terminal.clone()];
+    for read in &read {
+        if read
+            .selectors
+            .iter()
+            .any(|selector| selector == "t3" || selector == "discover")
+            && !folders.contains(&read.folder)
+        {
+            folders.push(read.folder.clone());
         }
-        let mut known: Vec<(String, String)> =
-            core_candidates_captured("codex", home, ccs, Damaged::Skipped)
-                .into_iter()
-                .filter(|captured| captured.login.is_some())
-                .filter_map(|captured| {
-                    let address = captured.row["email"].as_str()?.to_lowercase();
-                    let identity = captured.row["identity"]["key"].as_str()?.to_owned();
-                    Some((address, identity))
-                })
-                .collect();
-        known.sort();
-        known.dedup();
-        for (folder, name) in written {
-            let Some(index) = homes.iter().position(|home| home.folder == folder) else {
-                continue;
-            };
-            if !matches!(&holds[index], HomeHold::Absent | HomeHold::Damaged) {
-                continue;
+    }
+    let mut all_names: Vec<String> = Vec::new();
+    let mut written: Vec<(PathBuf, String)> = Vec::new();
+    for instance in t3_instances(home, ccs, "codex") {
+        all_names.push(instance.name.clone());
+        written.push((
+            home_of_instance(home, "codex", &instance),
+            instance.name.clone(),
+        ));
+    }
+    let mut list: Vec<AHomeAndTheAccountsItOffers> = Vec::new();
+    let mut unreadable: Vec<String> = Vec::new();
+    for folder in folders.iter().take(256) {
+        let Some(state) = read
+            .iter()
+            .find(|read| &read.folder == folder)
+            .map(|read| &read.state)
+        else {
+            continue;
+        };
+        let names: Vec<String> = written
+            .iter()
+            .filter(|(written, _)| written == folder)
+            .map(|(_, name)| name.clone())
+            .collect();
+        let remembered = match state {
+            WhatAHomeHolds::Empty | WhatAHomeHolds::Unreadable => {
+                crate::codex_renew::home_account(ccs, folder)
             }
-            for address in addresses_in(&name) {
-                let Some((_, identity)) = known
-                    .iter()
-                    .find(|(known, _)| known.eq_ignore_ascii_case(&address))
-                else {
-                    continue;
-                };
-                if homes[index]
-                    .offers
-                    .iter()
-                    .any(|offer| offer.identity == *identity)
-                {
-                    continue;
+            WhatAHomeHolds::Held(_) | WhatAHomeHolds::Keyed => None,
+        };
+        let offer =
+            home_account(state, &names, &all_names, &known, remembered).map(|(identity, proof)| {
+                AccountAHomeMayServe {
+                    identity,
+                    proof,
+                    needs_signin: home_needs_signin(state),
                 }
-                homes[index].offers.push(HomeOffer {
-                    identity: identity.clone(),
-                    needs_signin: true,
-                });
-            }
+            });
+        let key = the_key_a_page_names_a_home_back_by(folder);
+        if matches!(state, WhatAHomeHolds::Unreadable) {
+            unreadable.push(key.clone());
         }
-        homes
+        list.push(AHomeAndTheAccountsItOffers {
+            key,
+            folder: folder.clone(),
+            terminal: *folder == terminal,
+            locator: home_locator(folder),
+            login: matches!(state, WhatAHomeHolds::Held(_)),
+            offer,
+        });
+    }
+    let mut damaged_saved_home_selectors: Vec<String> = read
+        .iter()
+        .filter(|read| matches!(read.state, WhatAHomeHolds::Unreadable))
+        .flat_map(|read| read.selectors.iter())
+        .filter(|selector| *selector != "t3" && *selector != "discover")
+        .cloned()
+        .collect();
+    damaged_saved_home_selectors.sort();
+    damaged_saved_home_selectors.dedup();
+    let failed = !unreadable.is_empty()
+        && !read
+            .iter()
+            .any(|read| matches!(read.state, WhatAHomeHolds::Held(_)));
+    Some(CodexHomes {
+        list,
+        known,
+        unreadable,
+        damaged_saved_home_selectors,
+        failed,
     })
 }
 
-/// The homes as the inventory answers them: no path, and only what a page may name back.
-pub(crate) fn codex_instance_homes(home: &Path, ccs: &Path) -> Option<Vec<Value>> {
-    Some(
-        instance_homes(home, ccs)?
-            .into_iter()
-            .map(|home| {
-                json!({
-                    "key": home.key,
-                    "kind": if home.terminal { "terminal" } else { "t3" },
-                    "locator": home.locator,
-                    "offers": home.offers.iter().map(|offer| json!({
-                        "identity": offer.identity.clone(),
+pub(crate) fn the_homes_a_page_may_name_back(homes: &CodexHomes) -> Vec<Value> {
+    homes
+        .list
+        .iter()
+        .map(|home| {
+            let offers: Vec<Value> = home
+                .offer
+                .iter()
+                .map(|offer| {
+                    json!({
+                        "identity": offer.identity,
                         "needsSignIn": offer.needs_signin,
-                    })).collect::<Vec<Value>>(),
+                        "proof": offer.proof,
+                    })
                 })
+                .collect();
+            json!({
+                "key": home.key,
+                "kind": if home.terminal { "terminal" } else { "t3" },
+                "locator": home.locator,
+                "offers": offers,
             })
-            .collect(),
-    )
+        })
+        .collect()
 }
 
-/// The folder a browser named by its key, when this computer's list offers it to that account and
-/// that account needs a sign-in there.
-pub(crate) fn chosen_home(home: &Path, ccs: &Path, key: &str, identity: &str) -> Option<PathBuf> {
-    instance_homes(home, ccs)?
+pub(crate) fn the_home_a_page_named_while_it_still_offers_that_account(
+    home: &Path,
+    ccs: &Path,
+    key: &str,
+    identity: &str,
+) -> Option<PathBuf> {
+    codex_homes(home, ccs)?
+        .list
         .into_iter()
         .find(|home| {
             home.key == key
                 && home
-                    .offers
-                    .iter()
-                    .any(|offer| offer.identity == identity && offer.needs_signin)
+                    .offer
+                    .as_ref()
+                    .is_some_and(|offer| offer.identity == identity && offer.needs_signin)
         })
         .map(|home| home.folder)
 }

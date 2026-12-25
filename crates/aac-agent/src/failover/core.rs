@@ -30,21 +30,20 @@ impl Adapter for Native {
                     &c.ccs,
                     aac_files::profile_staging::SignInTool::Codex,
                 );
-                let damaged = super::damaged_home_selectors(&c.home, &c.ccs);
-                if !damaged.is_empty() {
-                    if answer["candidates"]
-                        .as_array()
-                        .is_none_or(|readable| readable.is_empty())
-                    {
-                        answer["failed"] = json!(true);
-                    }
-                    answer["incompleteSelectors"] = json!(damaged);
-                }
                 if let Some(logins) = super::codex_login_facts(&c.home, &c.ccs) {
                     answer["logins"] = json!(logins);
                 }
-                if let Some(homes) = super::codex_instance_homes(&c.home, &c.ccs) {
-                    answer["homes"] = json!(homes);
+                if let Some(homes) = super::codex_homes(&c.home, &c.ccs) {
+                    answer["homes"] = json!(super::the_homes_a_page_may_name_back(&homes));
+                    if !homes.unreadable.is_empty() {
+                        answer["unreadable"] = json!(homes.unreadable);
+                    }
+                    if !homes.damaged_saved_home_selectors.is_empty() {
+                        answer["incompleteSelectors"] = json!(homes.damaged_saved_home_selectors);
+                    }
+                    if homes.failed {
+                        answer["failed"] = json!(true);
+                    }
                 }
             }
             answer

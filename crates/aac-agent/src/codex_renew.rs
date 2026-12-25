@@ -103,6 +103,8 @@ struct RenewState {
     renewed_end: Option<i64>,
     renewed_login: Option<String>,
     renewed_at: Option<i64>,
+    account: Option<String>,
+    address: Option<String>,
 }
 
 impl RenewState {
@@ -126,6 +128,8 @@ impl RenewState {
             renewed_end: raw["renewedEnd"].as_i64(),
             renewed_login: raw["renewedLogin"].as_str().map(str::to_owned),
             renewed_at: raw["renewedAt"].as_i64(),
+            account: raw["account"].as_str().map(str::to_owned),
+            address: raw["address"].as_str().map(str::to_owned),
         }
     }
 
@@ -139,6 +143,8 @@ impl RenewState {
             "renewedEnd": self.renewed_end,
             "renewedLogin": self.renewed_login,
             "renewedAt": self.renewed_at,
+            "account": self.account,
+            "address": self.address,
         });
         let text = format!("{body}\n");
         let _ = aac_files::share::write_atomically(parent, name, &text, 0o600);
@@ -163,6 +169,14 @@ impl RenewState {
         self.renewed_end = Some(after.expires);
         self.renewed_login = after.last_refresh.clone();
         self.renewed_at = Some(now);
+    }
+
+    fn forgot_the_renewal_kept_the_account(&mut self) {
+        let account = self.account.take();
+        let address = self.address.take();
+        *self = Self::default();
+        self.account = account;
+        self.address = address;
     }
 
     fn waited(&mut self, now: i64) {
@@ -451,10 +465,13 @@ fn tag_of(auth: &Path) -> String {
     tag[..32].to_owned()
 }
 
-/// Whether the renewal memory already holds a refusal of the login in `folder`: Codex answered with
-/// this exact token and end, so nothing but a new sign-in brings it back. The one reading of that
-/// memory outside the round itself.
-pub(crate) fn refused_for_good(ccs: &Path, folder: &Path) -> bool {
+pub(crate) fn home_account(ccs: &Path, folder: &Path) -> Option<(String, String)> {
+    let auth = folder.join("auth.json");
+    let state = RenewState::read(&ccs.join(format!("codex-renew-{}.json", tag_of(&auth))));
+    Some((state.account?, state.address?))
+}
+
+pub(crate) fn the_memory_refused_this_exact_login(ccs: &Path, folder: &Path) -> bool {
     let auth = folder.join("auth.json");
     let state = RenewState::read(&ccs.join(format!("codex-renew-{}.json", tag_of(&auth))));
     if state.refused_end.is_none() {
@@ -500,6 +517,16 @@ fn renew(login: &ToolCodexLogin, ccs: &Path, terms: &Terms<'_>, others: &[String
     };
     let state_name = format!("codex-renew-{tag}.json");
     let mut state = RenewState::read(&terms.state_dir.join(&state_name));
+    if state.account.as_deref() != Some(login.account.as_str())
+        || !state
+            .address
+            .as_deref()
+            .is_some_and(|address| address.eq_ignore_ascii_case(&login.email))
+    {
+        state.account = Some(login.account.clone());
+        state.address = Some(login.email.to_lowercase());
+        state.write(terms.state_dir, &state_name);
+    }
     let Some(before) = AuthFile::snapshot(&auth, &login.folder) else {
         return failed("unreadable");
     };
@@ -582,7 +609,7 @@ fn renew(login: &ToolCodexLogin, ccs: &Path, terms: &Terms<'_>, others: &[String
             state.write(terms.state_dir, &state_name);
         }
         Some("renewed") => {
-            state = RenewState::default();
+            state.forgot_the_renewal_kept_the_account();
             state.write(terms.state_dir, &state_name);
         }
         Some("signed-out") => {

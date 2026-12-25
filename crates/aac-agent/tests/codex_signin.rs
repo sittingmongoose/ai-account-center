@@ -252,6 +252,22 @@ impl Computer {
         );
     }
 
+    fn remember_the_account(&self, folder: &Path, identity: &str, who: &str) {
+        use std::os::unix::ffi::OsStrExt;
+        let auth = folder.join("auth.json");
+        let resolved = std::fs::canonicalize(&auth).unwrap_or(auth);
+        let tag = aac_core::sha256_hex(resolved.as_os_str().as_bytes());
+        file(
+            &self
+                .home
+                .join(".ccs")
+                .join(format!("codex-renew-{}.json", &tag[..32])),
+            &json!({"version":1,"nextAttempt":0,"failures":0,"refusedEnd":null,
+                "refusedLogin":null,"account":identity,"address":format!("{who}@example.test")})
+            .to_string(),
+        );
+    }
+
     fn read_default(&self) -> String {
         std::fs::read_to_string(self.default_login()).unwrap()
     }
@@ -1188,4 +1204,299 @@ fn reset_claim_shadow_home_has_the_lower_hash() {
     file(&computer.default_login(), &login("work", "shared-base"));
     computer.sign_in_instance(&name, &login("work", "shadow"));
     assert_eq!(computer.claimed_folder(), computer.instance(&name));
+}
+
+fn login_in(who: &str, account: &str, refresh: &str) -> String {
+    let claims = json!({
+        "email": format!("{who}@example.test"),
+        "sub": format!("subject-{who}"),
+        "iss": "https://auth.example.test",
+        "https://api.openai.com/auth": {
+            "chatgpt_account_id": format!("account-{account}"),
+            "chatgpt_user_id": format!("person-{who}"),
+            "chatgpt_plan_type": "pro",
+        },
+    });
+    json!({"auth_mode":"chatgpt","last_refresh":"2026-12-14T00:00:00Z","tokens":{
+        "id_token": jwt(&claims), "access_token": jwt(&claims),
+        "refresh_token": refresh, "account_id": format!("account-{account}")}})
+    .to_string()
+}
+
+const API_KEY_LOGIN: &str = r#"{"auth_mode":"apikey","OPENAI_API_KEY":"INVENTED-KEY"}"#;
+
+fn two_workspaces(computer: &Computer, team_label: &str) {
+    computer.settings(json!({
+        "codex_0": {"driver":"codex","displayName":team_label,
+            "config":{"homePath":"~/.codex","shadowHomePath":"~/.codex-t3/team"}},
+        "codex_1": {"driver":"codex","displayName":"work@example.test Plus",
+            "config":{"homePath":"~/.codex","shadowHomePath":"~/.codex-t3/plus"}},
+    }));
+    folder(&computer.instance("team"));
+    computer.sign_in_instance("plus", &login("work", "plus"));
+}
+
+#[test]
+fn the_other_workspaces_signed_out_home_is_not_offered_to_this_one() {
+    let computer = Computer::new();
+    two_workspaces(&computer, "work@example.test Team");
+
+    let offered = computer.offered("work");
+
+    assert!(offered.is_empty(), "{offered:?}");
+}
+
+#[test]
+fn neighbour_another_address_is_offered_nothing() {
+    let computer = Computer::new();
+    two_workspaces(&computer, "team@example.test Team");
+
+    let offered = computer.offered("work");
+
+    assert!(offered.is_empty(), "{offered:?}");
+}
+
+#[test]
+fn two_known_logins_of_one_address_decide_by_identity_not_by_hash() {
+    let computer = Computer::new();
+    two_workspaces(&computer, "work@example.test Team");
+    computer.sign_in_instance("team_old", &login_in("work", "team", "old-team"));
+
+    let offered = computer.offered("work");
+
+    let plus = computer.pin("work");
+    assert!(
+        !offered
+            .iter()
+            .any(|home| home["offers"].as_array().is_some_and(|offers| offers
+                .iter()
+                .any(|offer| offer["identity"] == plus.as_str()))),
+        "{offered:?}"
+    );
+}
+
+fn api_key_beside(computer: &Computer, label: &str) {
+    computer.settings(json!({
+        "codex_0": {"driver":"codex","displayName":label,
+            "config":{"homePath":"~/.codex","shadowHomePath":"~/.codex-t3/keyed"}},
+    }));
+    computer.sign_in_instance("keyed", API_KEY_LOGIN);
+    file(&computer.default_login(), &login("work", "shared-base"));
+}
+
+#[test]
+fn an_api_key_home_is_not_offered_as_signed_out() {
+    let computer = Computer::new();
+    api_key_beside(&computer, "work@example.test");
+
+    let offered = computer.offered("work");
+
+    assert!(offered.is_empty(), "{offered:?}");
+    assert_eq!(
+        computer.read_instance("keyed").as_deref(),
+        Some(API_KEY_LOGIN)
+    );
+}
+
+#[test]
+fn neighbour_an_api_key_home_nobody_names_is_offered_to_nobody() {
+    let computer = Computer::new();
+    api_key_beside(&computer, "Spare");
+
+    let offered = computer.offered("work");
+
+    assert!(offered.is_empty(), "{offered:?}");
+}
+
+fn reading(computer: &Computer) -> (Value, Value, usize) {
+    let answered = computer.inventory();
+    (
+        answered["failed"].clone(),
+        answered["incompleteSelectors"].clone(),
+        answered["candidates"].as_array().map_or(0, Vec::len),
+    )
+}
+
+#[test]
+fn reading_an_api_key_login_alone_is_not_a_failed_reading() {
+    let computer = Computer::new();
+    file(&computer.default_login(), API_KEY_LOGIN);
+
+    let (failed, incomplete, candidates) = reading(&computer);
+
+    assert!(failed != true && incomplete.is_null() && candidates == 0);
+}
+
+#[test]
+fn reading_an_api_key_login_beside_a_good_one_is_complete() {
+    let computer = Computer::new();
+    file(&computer.default_login(), API_KEY_LOGIN);
+    computer.sign_in_instance("work", &login("work", "own"));
+
+    let (failed, incomplete, candidates) = reading(&computer);
+
+    assert!(failed != true && incomplete.is_null() && candidates == 1);
+}
+
+#[test]
+fn reading_an_unreadable_login_file_hides_nobody() {
+    let computer = Computer::new();
+    computer.sign_in_instance("work", &login("work", "own"));
+    computer.sign_in_instance("locked", &login("other", "own"));
+    private(&computer.instance("locked").join("auth.json"), 0o000);
+
+    let (failed, incomplete, candidates) = reading(&computer);
+    let answered = computer.inventory();
+    let keys = answered["unreadable"].as_array().expect("the damaged home");
+
+    assert!(failed != true && incomplete.is_null() && candidates == 1);
+    assert_eq!(keys.len(), 1, "{answered}");
+    let damaged = answered["homes"]
+        .as_array()
+        .expect("homes")
+        .iter()
+        .find(|home| home["key"] == keys[0])
+        .cloned()
+        .expect("the damaged home is listed");
+    assert_eq!(damaged["offers"], json!([]), "{answered}");
+}
+
+#[test]
+fn reading_a_token_that_does_not_decode_hides_nobody() {
+    let computer = Computer::new();
+    computer.sign_in_instance("work", &login("work", "own"));
+    let mut broken: Value = serde_json::from_str(&login("other", "own")).unwrap();
+    broken["tokens"]["id_token"] = json!("e30.AB.c2ln");
+    computer.sign_in_instance("odd", &broken.to_string());
+
+    let (failed, incomplete, candidates) = reading(&computer);
+
+    assert!(failed != true && incomplete.is_null() && candidates == 1);
+}
+
+fn prepare_then_change(changed: Option<String>) -> (Value, Option<String>) {
+    let computer = Computer::new();
+    computer.t3_settings(&[("gmail", "work@example.test")]);
+    computer.sign_in_instance("gmail", &login("work", "own"));
+    file(
+        &computer.default_login(),
+        &login_ended("work", "", Some(1_600_000_000)),
+    );
+    let offered = computer.offered("work");
+    let key = offered[0]["key"].as_str().unwrap().to_owned();
+    file(&computer.home.join("issued.json"), &login("work", "new"));
+    let reply = computer.choose("work", &key);
+    assert_eq!(reply["status"], "ok", "{reply}");
+    let argv: Vec<String> = serde_json::from_value(reply["argv"].clone()).unwrap();
+    assert!(computer.run_cli(argv));
+    if let Some(text) = changed {
+        file(&computer.default_login(), &text);
+    }
+    let installed = computer.agent(
+        "codex-signin",
+        json!({"action":"install","jobId":JOB,"identity":computer.pin("work"),
+            "email":"work@example.test","homeKey":key}),
+    );
+    (installed, Some(computer.read_default()))
+}
+
+#[test]
+fn owner_change_after_the_code_was_shown_takes_nothing() {
+    let theirs = login("stranger", "theirs");
+
+    let (installed, held) = prepare_then_change(Some(theirs.clone()));
+
+    assert_eq!(installed["status"], "refused", "{installed}");
+    assert_eq!(held, Some(theirs));
+}
+
+#[test]
+fn owner_unchanged_neighbour_installs() {
+    let (installed, held) = prepare_then_change(None);
+
+    assert_eq!(installed["status"], "ok", "{installed}");
+    assert_eq!(held, Some(login("work", "new")));
+}
+
+#[test]
+fn the_memory_names_a_home_whose_name_holds_no_address() {
+    let computer = Computer::new();
+    computer.name_instances(&[("spare", "Work laptop")]);
+    folder(&computer.instance("spare"));
+    computer.remember_the_account(&computer.instance("spare"), &computer.pin("work"), "work");
+
+    let offered = computer.offered("work");
+
+    assert_eq!(offered.len(), 1, "{offered:?}");
+    assert_eq!(offered[0]["offers"][0]["proof"], "memory", "{offered:?}");
+}
+
+#[test]
+fn neighbour_a_name_with_another_address_silences_the_memory() {
+    let computer = Computer::new();
+    computer.name_instances(&[("spare", "team@example.test")]);
+    folder(&computer.instance("spare"));
+    computer.remember_the_account(&computer.instance("spare"), &computer.pin("work"), "work");
+
+    let offered = computer.offered("work");
+
+    assert!(offered.is_empty(), "{offered:?}");
+}
+
+#[test]
+fn neighbour_a_name_holding_the_remembered_address_still_counts() {
+    let computer = Computer::new();
+    computer.name_instances(&[("spare", "work@example.test")]);
+    folder(&computer.instance("spare"));
+    computer.remember_the_account(&computer.instance("spare"), &computer.pin("work"), "work");
+
+    let offered = computer.offered("work");
+
+    assert_eq!(offered.len(), 1, "{offered:?}");
+    assert_eq!(offered[0]["offers"][0]["proof"], "memory", "{offered:?}");
+}
+
+#[test]
+fn a_home_the_memory_gives_away_is_not_the_only_unnamed() {
+    let computer = Computer::new();
+    computer.name_instances(&[("spare", "Spare"), ("other", "Other")]);
+    folder(&computer.instance("spare"));
+    folder(&computer.instance("other"));
+    computer.remember_the_account(&computer.instance("other"), &computer.pin("team"), "team");
+    let issued = login("work", "new");
+    file(&computer.home.join("issued.json"), &issued);
+
+    assert!(computer.run_cli(computer.prepared("work", JOB)));
+    assert_eq!(computer.step("install", "work", JOB)["status"], "ok");
+
+    assert_eq!(computer.read_instance("spare").unwrap(), issued);
+    assert_eq!(computer.read_instance("other"), None);
+}
+
+#[test]
+fn a_file_with_a_key_and_a_login_is_read_the_way_codex_uses_it() {
+    let computer = Computer::new();
+    let mut both: Value = serde_json::from_str(&login("work", "own")).unwrap();
+    both["OPENAI_API_KEY"] = json!("INVENTED-KEY");
+    both["auth_mode"] = json!("chatgpt");
+    file(&computer.default_login(), &both.to_string());
+
+    let (failed, incomplete, candidates) = reading(&computer);
+
+    assert!(failed != true && incomplete.is_null() && candidates == 1);
+    assert!(computer.offered("work").is_empty());
+}
+
+#[test]
+fn neighbour_a_key_codex_uses_is_never_a_login() {
+    let computer = Computer::new();
+    let mut both: Value = serde_json::from_str(&login("work", "own")).unwrap();
+    both["OPENAI_API_KEY"] = json!("INVENTED-KEY");
+    both["auth_mode"] = json!("apikey");
+    file(&computer.default_login(), &both.to_string());
+
+    let (failed, incomplete, candidates) = reading(&computer);
+
+    assert!(failed != true && incomplete.is_null() && candidates == 0);
+    assert!(computer.offered("work").is_empty());
 }

@@ -25,6 +25,7 @@ pub(super) enum Unavailable {
     PinOnly,
     NotListed,
     NoLogin,
+    LoginUnreadable,
     Held,
     FallbackListUnreadable,
     FallbackComputersUnreadable(Vec<String>),
@@ -47,6 +48,9 @@ impl Unavailable {
             Unavailable::NotListed => "The Codex logins on this computer could not be listed.",
             Unavailable::NoLogin => {
                 "No T3 Codex instance on this computer is signed in to this account."
+            }
+            Unavailable::LoginUnreadable => {
+                "A Codex login on this computer cannot be read, so AAC does not say this account is signed out."
             }
             Unavailable::Held => {
                 "This Codex account is rate limited, so AAC waits before looking for it on other computers."
@@ -94,6 +98,12 @@ pub(super) struct LastGood {
     host: (String, String),
 }
 
+impl LastGood {
+    pub(super) fn host(&self) -> &str {
+        &self.host.0
+    }
+}
+
 pub(super) struct Computers {
     pub(super) configured: Option<Vec<(String, String)>>,
 }
@@ -122,6 +132,19 @@ impl Computers {
                 .map(|_| aac_status::computers::machine_label(id).to_owned()),
         }
     }
+}
+
+fn unreadable(inventory: &Option<Value>) -> Option<&[Value]> {
+    inventory
+        .as_ref()?
+        .get("unreadable")?
+        .as_array()
+        .map(Vec::as_slice)
+        .filter(|keys| !keys.is_empty())
+}
+
+pub(super) fn homes_unreadable(inventory: &Option<Value>) -> bool {
+    unreadable(inventory).is_some()
 }
 
 pub(super) fn identity(pin: &CodexPin) -> Value {
@@ -217,10 +240,10 @@ pub(super) fn own_login<'a>(
     inventory: &'a Option<Value>,
     pin: &CodexPin,
 ) -> Result<&'a Value, Unavailable> {
-    if !inventory_complete(inventory, "t3") || !inventory_complete(inventory, "discover") {
+    let raw = inventory.as_ref().ok_or(Unavailable::NotListed)?;
+    if raw["version"] != 1 || raw["action"] != "inventory" || raw["failed"] == true {
         return Err(Unavailable::NotListed);
     }
-    let raw = inventory.as_ref().ok_or(Unavailable::NoLogin)?;
     let readable: Vec<&Value> = raw["candidates"]
         .as_array()
         .into_iter()
@@ -232,7 +255,7 @@ pub(super) fn own_login<'a>(
                 && row["identity"]["key"] == pin.identity.as_str()
         })
         .collect();
-    raw["logins"]
+    if let Some(login) = raw["logins"]
         .as_array()
         .into_iter()
         .flatten()
@@ -241,9 +264,19 @@ pub(super) fn own_login<'a>(
                 .iter()
                 .find(|row| row["locator"] == login["locator"])
         })
-        .or_else(|| readable.iter().min_by_key(|row| row["locator"].as_str()))
-        .copied()
-        .ok_or(Unavailable::NoLogin)
+    {
+        return Ok(login);
+    }
+    if let Some(login) = readable.iter().min_by_key(|row| row["locator"].as_str()) {
+        return Ok(login);
+    }
+    if unreadable(inventory).is_some() {
+        return Err(Unavailable::LoginUnreadable);
+    }
+    if !inventory_complete(inventory, "t3") || !inventory_complete(inventory, "discover") {
+        return Err(Unavailable::NotListed);
+    }
+    Err(Unavailable::NoLogin)
 }
 
 pub(super) fn active<'a>(
@@ -281,13 +314,15 @@ pub(super) fn unavailable_row(
     row
 }
 
-/// The other home of this account on that computer: one the agent offers to it because it needs a
-/// sign-in there, never the home this row was read from. What a page may offer instead.
-pub(super) fn other_signed_out_home(
+pub(super) fn the_other_home_this_row_may_offer(
     inventory: Option<&Value>,
+    pins: &BTreeMap<String, CodexPin>,
     pin: &CodexPin,
     read: &str,
 ) -> Option<Value> {
+    let shared_address = pins.values().any(|other| {
+        other.identity != pin.identity && other.email.eq_ignore_ascii_case(&pin.email)
+    });
     inventory?
         .get("homes")?
         .as_array()?
@@ -298,6 +333,7 @@ pub(super) fn other_signed_out_home(
                     offers.iter().any(|offer| {
                         offer["needsSignIn"] == true
                             && offer["identity"].as_str() == Some(pin.identity.as_str())
+                            && !(shared_address && offer["proof"] == "name")
                     })
                 })
         })
@@ -502,7 +538,27 @@ mod tests {
     }
 
     fn offer(identity: char, needs_sign_in: bool) -> Value {
-        json!({"identity":key(identity),"needsSignIn":needs_sign_in})
+        json!({"identity":key(identity),"needsSignIn":needs_sign_in,"proof":"login"})
+    }
+
+    fn offer_proven(identity: char, needs_sign_in: bool, proof: &str) -> Value {
+        json!({"identity":key(identity),"needsSignIn":needs_sign_in,"proof":proof})
+    }
+
+    fn pins_of(entries: &[(char, &str)]) -> BTreeMap<String, CodexPin> {
+        entries
+            .iter()
+            .enumerate()
+            .map(|(index, (identity, email))| {
+                (
+                    format!("account-{index}"),
+                    CodexPin {
+                        identity: key(*identity),
+                        email: (*email).to_owned(),
+                    },
+                )
+            })
+            .collect()
     }
 
     fn home(name: char, locator: char, kind: &str, offers: Vec<Value>) -> Value {
@@ -516,16 +572,17 @@ mod tests {
             home('2', 'b', "terminal", vec![offer('a', true)]),
         ]);
 
-        let chosen = other_signed_out_home(listed.as_ref(), &pin('a'), &key('a'));
+        let pins = pins_of(&[('a', "work@example.test")]);
+        let chosen = other_signed_out_home(listed.as_ref(), &pins, &pin('a'), &key('a'));
 
         assert_eq!(chosen, Some(json!({"key":key('2'),"kind":"terminal"})));
         assert_eq!(
-            other_signed_out_home(listed.as_ref(), &pin('a'), &key('b')),
+            other_signed_out_home(listed.as_ref(), &pins, &pin('a'), &key('b')),
             None,
             "the home the row was read from is never the other home"
         );
         assert_eq!(
-            other_signed_out_home(listed.as_ref(), &pin('b'), &key('a')),
+            other_signed_out_home(listed.as_ref(), &pins, &pin('b'), &key('a')),
             None,
             "another account is offered nothing here"
         );
@@ -534,10 +591,107 @@ mod tests {
     #[test]
     fn a_home_no_account_claims_is_offered_to_nobody() {
         let listed = homes(vec![home('3', 'c', "t3", vec![])]);
+        let pins = pins_of(&[('a', "work@example.test")]);
 
         assert_eq!(
-            other_signed_out_home(listed.as_ref(), &pin('a'), &key('a')),
+            other_signed_out_home(listed.as_ref(), &pins, &pin('a'), &key('a')),
             None
+        );
+    }
+
+    #[test]
+    fn a_damaged_login_on_the_computer_is_never_called_signed_out() {
+        let listed = Some(json!({
+            "version":1,"action":"inventory","candidates":[],"logins":[],
+            "unreadable":[key('d')],
+        }));
+
+        assert_eq!(
+            own_login(&listed, &pin('a')),
+            Err(Unavailable::LoginUnreadable)
+        );
+    }
+
+    #[test]
+    fn neighbour_without_damage_the_same_list_is_signed_out() {
+        let listed = Some(json!({"version":1,"action":"inventory","candidates":[],"logins":[]}));
+
+        assert_eq!(own_login(&listed, &pin('a')), Err(Unavailable::NoLogin));
+    }
+
+    #[test]
+    fn a_found_login_never_asks_about_the_damage_beside_it() {
+        let listed = Some(json!({
+            "version":1,"action":"inventory",
+            "candidates":[login(&["t3"], 'a', 'b', "work@example.test")],
+            "logins":[{"locator":key('b'),"identity":key('a'),"endsAt":null,
+                "refreshTokenPresent":true}],
+            "unreadable":[key('d')],
+        }));
+
+        assert!(own_login(&listed, &pin('a')).is_ok());
+    }
+
+    #[test]
+    fn an_unreadable_home_keeps_the_accounts_that_were_found() {
+        let listed = Some(json!({
+            "version":1,"action":"inventory",
+            "candidates":[login(&["t3"], 'a', 'b', "found@example.test")],
+            "unreadable":[key('d')],
+        }));
+        let mut seen = BTreeMap::new();
+
+        let complete = collect_unpinned_from_inventory(
+            &listed,
+            &BTreeMap::new(),
+            &[],
+            "ubuntu",
+            "Ubuntu",
+            &mut seen,
+        );
+
+        assert!(complete && seen.len() == 1, "{seen:?}");
+        assert!(homes_unreadable(&listed));
+    }
+
+    #[test]
+    fn the_other_home_drops_a_name_offer_two_pins_share() {
+        let listed = homes(vec![home(
+            '2',
+            'b',
+            "terminal",
+            vec![offer_proven('a', true, "name")],
+        )]);
+        let shared = pins_of(&[('a', "work@example.test"), ('b', "work@example.test")]);
+
+        assert_eq!(
+            the_other_home_this_row_may_offer(listed.as_ref(), &shared, &pin('a'), &key('a')),
+            None
+        );
+        assert_eq!(
+            the_other_home_this_row_may_offer(
+                listed.as_ref(),
+                &pins_of(&[('a', "work@example.test")]),
+                &pin('a'),
+                &key('a')
+            ),
+            Some(json!({"key":key('2'),"kind":"terminal"}))
+        );
+    }
+
+    #[test]
+    fn neighbour_a_login_offer_survives_a_shared_address() {
+        let listed = homes(vec![home(
+            '2',
+            'b',
+            "terminal",
+            vec![offer_proven('a', true, "login")],
+        )]);
+        let shared = pins_of(&[('a', "work@example.test"), ('b', "work@example.test")]);
+
+        assert_eq!(
+            the_other_home_this_row_may_offer(listed.as_ref(), &shared, &pin('a'), &key('a')),
+            Some(json!({"key":key('2'),"kind":"terminal"}))
         );
     }
 

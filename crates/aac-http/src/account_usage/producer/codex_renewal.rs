@@ -146,25 +146,24 @@ impl Producer {
     }
 
     pub(super) async fn codex_renewal_round(&self, now: i64) {
-        let Some(pins) = self.codex_pins().await else {
-            return;
-        };
-        if pins.is_empty() {
-            return;
-        }
-        for scope in self.codex_renewal_scopes().await {
-            let Some(inventory) = self.inventory_of(&scope).await else {
-                continue;
-            };
-            for pin in pins.values() {
-                if facts_of_identity(Some(&inventory), &pin.identity)
-                    .iter()
-                    .any(|login| due(login, now))
-                {
-                    self.codex_renewed(&scope, pin, false).await;
+        if let Some(pins) = self.codex_pins().await
+            && !pins.is_empty()
+        {
+            for scope in self.codex_renewal_scopes().await {
+                let Some(inventory) = self.inventory_of(&scope).await else {
+                    continue;
+                };
+                for pin in pins.values() {
+                    if facts_of_identity(Some(&inventory), &pin.identity)
+                        .iter()
+                        .any(|login| due(login, now))
+                    {
+                        self.codex_renewed(&scope, pin, false).await;
+                    }
                 }
             }
         }
+        println!("aac-http codex renewal round done");
     }
 
     async fn inventory_of(&self, scope: &Scope) -> Option<Value> {
@@ -1059,5 +1058,103 @@ for line in sys.stdin:
     async fn a_renewal_that_is_read_again_is_the_reading() {
         let (row, reads) = renewed_then(true).await;
         assert_eq!((row["status"].as_str(), reads), (Some("ok"), 2), "{row}");
+    }
+
+    #[cfg(target_os = "linux")]
+    fn write_home_file(path: &std::path::Path, text: &str) {
+        use std::os::unix::fs::PermissionsExt;
+        let folder = path.parent().expect("folder");
+        std::fs::create_dir_all(folder).expect("folder");
+        std::fs::set_permissions(folder, std::fs::Permissions::from_mode(0o700)).expect("mode");
+        std::fs::write(path, text).expect("file");
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).expect("mode");
+    }
+
+    #[cfg(target_os = "linux")]
+    async fn row_for(half: &Half) -> Value {
+        let mut producer = half.producer();
+        let real = half.answers(false, &[]);
+        producer.ask_fixture = Some(Arc::new(move |platform, alias, verb, args| {
+            if alias.is_some() {
+                return Err("fixture computer unavailable");
+            }
+            if verb == "failover-collect" {
+                return Ok(
+                    json!({"version":1,"action":"collect","candidate":args["candidate"],
+                    "failureCode":Value::Null,"sample":outstanding_sample()}),
+                );
+            }
+            real(platform, alias, verb, args)
+        }));
+        reading_row(&producer, &half.identity).await
+    }
+
+    #[cfg(target_os = "linux")]
+    async fn beside_the_good_login(file: &str, text: Option<&str>) -> Value {
+        let half = Half::new(now() + 5 * DAY_MS, false);
+        if let Some(text) = text {
+            write_home_file(&half.home.join(file), text);
+        }
+        row_for(&half).await
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn damage_control_no_second_file() {
+        let row = beside_the_good_login(".codex/auth.json", None).await;
+        assert_eq!(row["status"], "ok", "{row}");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn damage_in_the_terminal_home_hides_no_reading() {
+        let row = beside_the_good_login(".codex/auth.json", Some("{\"tokens\":")).await;
+        assert_eq!(row["status"], "ok", "{row}");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn damage_in_another_t3_folder_hides_no_reading() {
+        let row = beside_the_good_login(".codex-t3/broken/auth.json", Some("{\"tokens\":")).await;
+        assert_eq!(row["status"], "ok", "{row}");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn an_api_key_terminal_home_hides_no_reading() {
+        let row = beside_the_good_login(
+            ".codex/auth.json",
+            Some("{\"auth_mode\":\"apikey\",\"OPENAI_API_KEY\":\"INVENTED-KEY\"}"),
+        )
+        .await;
+        assert_eq!(row["status"], "ok", "{row}");
+    }
+
+    #[cfg(target_os = "linux")]
+    fn ended_terminal(half: &Half) {
+        let login = login_at(now() - 30 * DAY_MS).replace("SYNTHETIC-NEVER-EXPOSE-REFRESH", "");
+        write_home_file(&half.home.join(".codex/auth.json"), &login);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn note_control_the_row_carries_the_other_home() {
+        let half = Half::new(now() + 5 * DAY_MS, false);
+        ended_terminal(&half);
+        let row = row_for(&half).await;
+        assert_eq!(row["otherHome"]["kind"], "terminal", "{row}");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn damage_elsewhere_hides_no_note_on_the_row() {
+        let half = Half::new(now() + 5 * DAY_MS, false);
+        ended_terminal(&half);
+        write_home_file(
+            &half.home.join(".codex-t3/broken/auth.json"),
+            "{\"tokens\":",
+        );
+        let row = row_for(&half).await;
+        assert_eq!(row["otherHome"]["kind"], "terminal", "{row}");
     }
 }
