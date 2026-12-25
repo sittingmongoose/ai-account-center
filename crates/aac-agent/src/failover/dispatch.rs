@@ -688,6 +688,29 @@ pub(crate) async fn execute(request: &Value, adapter: &mut impl Adapter, now: i6
                 Value::Null
             };
         }
+        if provider == "codex"
+            && let Some(logins) = before["logins"].as_array().filter(|list| list.len() <= 64)
+        {
+            let mut valid = vec![];
+            for entry in logins {
+                if digest(&entry["locator"])
+                    && digest(&entry["identity"])
+                    && entry["refreshTokenPresent"].is_boolean()
+                    && (entry["endsAt"].is_null()
+                        || entry["endsAt"].as_i64().is_some_and(|ms| ms > 0))
+                {
+                    valid.push(json!({
+                        "locator": entry["locator"],
+                        "identity": entry["identity"],
+                        "endsAt": entry["endsAt"],
+                        "refreshTokenPresent": entry["refreshTokenPresent"],
+                    }));
+                }
+            }
+            if !valid.is_empty() {
+                out["logins"] = json!(valid);
+            }
+        }
         if provider == "claude"
             && let Some(statuses) = before["signInNeededSelectors"]
                 .as_array()

@@ -233,7 +233,7 @@ impl Producer {
         let mut best = None;
         for computer in computers {
             let inventory = self.fallback_inventory(computer, "antigravity").await;
-            let Some(login) = login(inventory, account) else {
+            let Some(login) = login(&inventory, account) else {
                 continue;
             };
             let (sample, failure) = self

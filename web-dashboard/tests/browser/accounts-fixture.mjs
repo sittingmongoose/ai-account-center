@@ -32,6 +32,9 @@ export function dashboard({ rich = false, loginsStep3 = false } = {}) {
 			account('opencode-go:o1', 'opencode-go', 'opencode.go@example.invalid', 'go', [quota('monthly', 'Monthly usage', 5, 43200, 30000)]),
 		);
 	}
+	if (loginsStep3) {
+		for (const entry of accounts.filter((a) => a.provider === 'codex')) Object.assign(entry, { host: 'ubuntu', hostLabel: 'Ubuntu VM' });
+	}
 	const count = (id) => accounts.filter((a) => a.provider === id).length;
 	return {
 		schemaVersion: 1,

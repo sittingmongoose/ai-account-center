@@ -13,7 +13,7 @@ use base64::Engine;
 pub(crate) use dispatch::{Adapter, Context};
 use serde_json::{Value, json};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs,
     path::{Path, PathBuf},
 };
@@ -119,8 +119,10 @@ fn present(path: &Path, cap: usize, private: bool) -> Option<Vec<u8>> {
     }
 }
 fn foreign(path: &Path, cap: usize) -> Option<Value> {
-    let bytes = present(path, cap, false)?;
-    let value = proof::lenient_json(&bytes, cap, true)?;
+    object(&present(path, cap, false)?, cap)
+}
+fn object(bytes: &[u8], cap: usize) -> Option<Value> {
+    let value = proof::lenient_json(bytes, cap, true)?;
     if value.is_object() {
         Some(value)
     } else {
@@ -307,7 +309,19 @@ fn jwt(value: &Value) -> Value {
     }
     decoded.pop().unwrap_or_else(|| json!({}))
 }
+struct T3Instance {
+    name: String,
+    homes: Vec<PathBuf>,
+}
+
 fn t3_settings_roots(home: &Path, ccs: &Path, provider: &str) -> Vec<PathBuf> {
+    t3_instances(home, ccs, provider)
+        .into_iter()
+        .flat_map(|instance| instance.homes)
+        .collect()
+}
+
+fn t3_instances(home: &Path, ccs: &Path, provider: &str) -> Vec<T3Instance> {
     let mut t3 = Vec::new();
     let settings =
         foreign(&home.join(".t3/userdata/settings.json"), CORE_CAP).unwrap_or(Value::Null);
@@ -316,7 +330,7 @@ fn t3_settings_roots(home: &Path, ccs: &Path, provider: &str) -> Vec<PathBuf> {
             if instances.len() > 64 {
                 proof::reject();
             }
-            for item in instances.values().take(64) {
+            for (id, item) in instances.iter().take(64) {
                 if item.is_null() {
                     continue;
                 }
@@ -340,6 +354,7 @@ fn t3_settings_roots(home: &Path, ccs: &Path, provider: &str) -> Vec<PathBuf> {
                     proof::reject();
                     continue;
                 }
+                let mut homes = Vec::new();
                 for field in if provider == "codex" {
                     &["homePath", "shadowHomePath"][..]
                 } else {
@@ -372,11 +387,15 @@ fn t3_settings_roots(home: &Path, ccs: &Path, provider: &str) -> Vec<PathBuf> {
                     };
                     let path = files::lexical(&path);
                     if path.is_absolute() && (path.starts_with(home) || path.starts_with(ccs)) {
-                        t3.push(path);
+                        homes.push(path);
                     } else {
                         proof::reject();
                     }
                 }
+                t3.push(T3Instance {
+                    name: item["displayName"].as_str().unwrap_or(id).to_owned(),
+                    homes,
+                });
             }
         } else {
             proof::reject();
@@ -385,7 +404,32 @@ fn t3_settings_roots(home: &Path, ccs: &Path, provider: &str) -> Vec<PathBuf> {
     t3
 }
 
-fn roots(home: &Path, ccs: &Path, provider: &str) -> Vec<(PathBuf, Vec<String>)> {
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum HomeRank {
+    InstanceLogin,
+    UnusedT3Folder,
+    Other,
+}
+
+struct Roots {
+    listed: Vec<(PathBuf, Vec<String>)>,
+    instance_login_homes: BTreeSet<PathBuf>,
+    unused_t3_folders: BTreeSet<PathBuf>,
+}
+
+impl Roots {
+    fn rank(&self, root: &Path) -> HomeRank {
+        if self.instance_login_homes.contains(root) {
+            HomeRank::InstanceLogin
+        } else if self.unused_t3_folders.contains(root) {
+            HomeRank::UnusedT3Folder
+        } else {
+            HomeRank::Other
+        }
+    }
+}
+
+fn roots(home: &Path, ccs: &Path, provider: &str) -> Roots {
     let mut result = vec![(
         home.join(if provider == "codex" {
             ".codex"
@@ -422,13 +466,25 @@ fn roots(home: &Path, ccs: &Path, provider: &str) -> Vec<(PathBuf, Vec<String>)>
                 .map(|p| p.join("shadow")),
         );
     }
-    t3.extend(t3_settings_roots(home, ccs, provider));
+    let mut unused_t3_folders: BTreeSet<PathBuf> = t3.iter().cloned().collect();
+    let mut instance_login_homes = BTreeSet::new();
+    for instance in t3_instances(home, ccs, provider) {
+        instance_login_homes.extend(instance.homes.last().cloned());
+        for folder in &instance.homes {
+            unused_t3_folders.remove(folder);
+        }
+        t3.extend(instance.homes);
+    }
     result.extend(t3.into_iter().map(|p| (p, vec!["t3".into()])));
     if result.len() > 256 {
         proof::reject();
         result.truncate(256);
     }
-    result
+    Roots {
+        listed: result,
+        instance_login_homes,
+        unused_t3_folders,
+    }
 }
 
 struct ClaudeCode {
@@ -558,116 +614,326 @@ fn claude_code_candidates(home: &Path, ccs: &Path, windows: bool) -> ClaudeCode 
     }
     out
 }
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Damaged {
+    Refuses,
+    Skipped,
+}
+
+struct CodexPrincipal<'a> {
+    binding: Value,
+    account: String,
+    email: String,
+    plan: Option<String>,
+    id_token: &'a str,
+    access_token: &'a str,
+}
+
+fn codex_principal(raw: &Value) -> Option<CodexPrincipal<'_>> {
+    let tokens = &raw["tokens"];
+    let claims = jwt(&tokens["id_token"]);
+    let auth = &claims["https://api.openai.com/auth"];
+    let account = id(&auth["chatgpt_account_id"])?;
+    let address_raw = if py_truth(&claims["email"]) {
+        &claims["email"]
+    } else {
+        &claims["https://api.openai.com/profile"]["email"]
+    };
+    let address = email(address_raw, false)?;
+    if !tokens["account_id"].is_null() && tokens["account_id"] != account {
+        return None;
+    }
+    let fields = [
+        &auth["chatgpt_user_id"],
+        &auth["user_id"],
+        &claims["sub"],
+        &claims["iss"],
+    ];
+    if fields.iter().any(|v| !v.is_null() && id(v).is_none()) {
+        return None;
+    }
+    if py_truth(fields[0]) && py_truth(fields[1]) && fields[0] != fields[1] {
+        return None;
+    }
+    let user = if py_truth(fields[0]) {
+        fields[0]
+    } else {
+        fields[1]
+    };
+    let binding = json!([
+        account,
+        user,
+        claims["sub"],
+        claims["iss"],
+        if py_truth(user) || (py_truth(&claims["sub"]) && py_truth(&claims["iss"])) {
+            Value::Null
+        } else {
+            json!(address)
+        }
+    ]);
+    let access = jwt(&tokens["access_token"]);
+    let access_auth = &access["https://api.openai.com/auth"];
+    if [
+        ("chatgpt_account_id", &auth["chatgpt_account_id"]),
+        ("chatgpt_user_id", user),
+        ("user_id", user),
+    ]
+    .iter()
+    .any(|(key, expected)| {
+        access_auth
+            .get(key)
+            .is_some_and(|v| py_truth(expected) && v != *expected)
+    }) || [("sub", &claims["sub"]), ("iss", &claims["iss"])]
+        .iter()
+        .any(|(key, expected)| {
+            access
+                .get(key)
+                .is_some_and(|v| py_truth(expected) && v != *expected)
+        })
+    {
+        return None;
+    }
+    let access_token = secret(&tokens["access_token"])?;
+    let id_token = tokens["id_token"].as_str()?;
+    Some(CodexPrincipal {
+        binding,
+        account: account.to_owned(),
+        email: address,
+        plan: desktop_text(&auth["chatgpt_plan_type"], 64),
+        id_token,
+        access_token,
+    })
+}
+
+fn identity_key(provider: &str, binding: &Value) -> String {
+    digest(&json!([provider, binding]))
+}
+
+pub(crate) struct CodexLoginFile {
+    pub identity: String,
+    pub email: String,
+    pub plan: Option<String>,
+    pub renewable: bool,
+}
+
+pub(crate) fn codex_login_damaged(bytes: &[u8]) -> bool {
+    proof::scope_opt(|| proof::lenient_json(bytes, CORE_CAP, true))
+        .flatten()
+        .is_none_or(|value| !value.is_object())
+}
+
+pub(crate) fn codex_login_file(bytes: &[u8]) -> Option<CodexLoginFile> {
+    let raw = proof::scope_opt(|| proof::lenient_json(bytes, CORE_CAP, true))??;
+    let login = codex_principal(&raw)?;
+    Some(CodexLoginFile {
+        identity: identity_key("codex", &login.binding),
+        email: login.email,
+        plan: login.plan,
+        renewable: secret(&raw["tokens"]["refresh_token"]).is_some(),
+    })
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum SignInHome {
+    Found(PathBuf),
+    Unknown,
+    Unreadable,
+}
+
+pub(crate) fn codex_sign_in_home(
+    home: &Path,
+    ccs: &Path,
+    identity: &str,
+    address: &str,
+) -> SignInHome {
+    let Some(logins) = captured_logins(home, ccs, identity, Damaged::Skipped) else {
+        return SignInHome::Unreadable;
+    };
+    let first = logins.into_iter().next();
+    let in_an_instance_home = first
+        .as_ref()
+        .is_some_and(|first| first.rank == HomeRank::InstanceLogin);
+    let first = first
+        .and_then(|first| first.login)
+        .map(|login| login.folder);
+    if let (true, Some(folder)) = (in_an_instance_home, &first) {
+        return SignInHome::Found(folder.clone());
+    }
+    let Some(signed_out) = proof::scope_opt(|| signed_out_t3_home(home, ccs, address)) else {
+        return SignInHome::Unreadable;
+    };
+    match (signed_out, first) {
+        (Some(SignedOut::NamedForTheAccount(folder)), _)
+        | (_, Some(folder))
+        | (Some(SignedOut::TheOnlyUnnamed(folder)), None) => SignInHome::Found(folder),
+        (None, None) => SignInHome::Unknown,
+    }
+}
+
+enum SignedOut {
+    NamedForTheAccount(PathBuf),
+    TheOnlyUnnamed(PathBuf),
+}
+
+fn names_account(label: &str, address: &str) -> Option<bool> {
+    let mut addresses = label
+        .split(|c: char| c.is_whitespace() || "()<>[],;".contains(c))
+        .filter(|word| word.contains('@'))
+        .peekable();
+    addresses.peek()?;
+    Some(addresses.any(|word| word.eq_ignore_ascii_case(address)))
+}
+
+fn signed_out_t3_home(home: &Path, ccs: &Path, address: &str) -> Option<SignedOut> {
+    let mut named = BTreeSet::new();
+    let mut unnamed = BTreeSet::new();
+    for instance in t3_instances(home, ccs, "codex") {
+        let folder = instance
+            .homes
+            .last()
+            .cloned()
+            .unwrap_or_else(|| home.join(".codex"));
+        if !metadata(&folder).is_some_and(|m| m.is_dir()) {
+            continue;
+        }
+        let file = folder.join("auth.json");
+        let damaged = metadata(&file).is_some();
+        if damaged
+            && !proof::scope_opt(|| present(&file, CORE_CAP, false))
+                .flatten()
+                .is_some_and(|bytes| codex_login_damaged(&bytes))
+        {
+            continue;
+        }
+        match names_account(&instance.name, address) {
+            Some(true) => named.insert(folder),
+            None if !damaged => unnamed.insert(folder),
+            _ => false,
+        };
+    }
+    let (candidates, found): (_, fn(PathBuf) -> SignedOut) = if named.is_empty() {
+        (unnamed, SignedOut::TheOnlyUnnamed)
+    } else {
+        (named, SignedOut::NamedForTheAccount)
+    };
+    (candidates.len() == 1)
+        .then(|| candidates.into_iter().next())?
+        .map(found)
+}
+
+pub(crate) struct Captured {
+    pub(crate) row: Value,
+    pub(crate) file: PathBuf,
+    pub(crate) rank: HomeRank,
+    pub(crate) login: Option<ToolCodexLogin>,
+    pub(crate) ends_at: Option<i64>,
+    pub(crate) renewable: bool,
+}
+
+fn folded(mut rows: Vec<Captured>) -> Vec<Captured> {
+    let locator = |captured: &Captured| captured.row["locator"].as_str().map(str::to_owned);
+    rows.sort_by(|a, b| {
+        a.rank
+            .cmp(&b.rank)
+            .then_with(|| locator(a).cmp(&locator(b)))
+    });
+    let key = |captured: &Captured| {
+        std::fs::canonicalize(&captured.file).unwrap_or_else(|_| captured.file.clone())
+    };
+    let mut out: Vec<Captured> = Vec::new();
+    for row in rows {
+        let file = key(&row);
+        match out.iter_mut().find(|held| key(held) == file) {
+            Some(held) => {
+                let mut selectors: Vec<String> = held.row["selectors"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .chain(row.row["selectors"].as_array().into_iter().flatten())
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect();
+                selectors.sort();
+                selectors.dedup();
+                held.row["selectors"] = json!(selectors);
+                held.renewable = held.renewable || row.renewable;
+                held.ends_at = match (held.ends_at, row.ends_at) {
+                    (Some(before), Some(after)) => Some(before.max(after)),
+                    (before, after) => before.or(after),
+                };
+            }
+            None => out.push(row),
+        }
+    }
+    out
+}
+
+impl Captured {
+    pub(crate) fn facts(&self) -> Value {
+        json!({
+            "locator": self.row["locator"],
+            "identity": self.row["identity"]["key"],
+            "endsAt": self.ends_at,
+            "refreshTokenPresent": self.renewable,
+        })
+    }
+}
+
 fn core_candidates(provider: &str, home: &Path, ccs: &Path) -> Vec<Value> {
-    core_candidates_captured(provider, home, ccs)
+    core_candidates_captured(provider, home, ccs, Damaged::Refuses)
         .into_iter()
-        .map(|(item, _)| item)
+        .map(|captured| captured.row)
         .collect()
 }
 fn core_candidates_captured(
     provider: &str,
     home: &Path,
     ccs: &Path,
-) -> Vec<(Value, Option<ToolCodexLogin>)> {
-    let mut unique: Vec<(Value, Option<ToolCodexLogin>)> = vec![];
-    for (root, selectors) in roots(home, ccs, provider) {
+    damaged: Damaged,
+) -> Vec<Captured> {
+    let mut unique: Vec<Captured> = vec![];
+    let mut roots = roots(home, ccs, provider);
+    for (root, selectors) in std::mem::take(&mut roots.listed) {
         if !root.starts_with(home) && !root.starts_with(ccs) {
             proof::reject();
             continue;
         }
-        let (storage, binding, revision, address, plan, private, captured) = if provider == "codex"
+        let (storage, binding, revision, address, plan, private, facts, captured) = if provider
+            == "codex"
         {
             let storage = root.join("auth.json");
-            let raw = foreign(&storage, CORE_CAP).unwrap_or(Value::Null);
+            let raw = present(&storage, CORE_CAP, false)
+                .filter(|bytes| damaged == Damaged::Refuses || !codex_login_damaged(bytes))
+                .and_then(|bytes| object(&bytes, CORE_CAP))
+                .unwrap_or(Value::Null);
+            let Some(login) = codex_principal(&raw) else {
+                continue;
+            };
             let tokens = &raw["tokens"];
-            let claims = jwt(&tokens["id_token"]);
-            let auth = &claims["https://api.openai.com/auth"];
-            let Some(account) = id(&auth["chatgpt_account_id"]) else {
-                continue;
-            };
-            let address_raw = if py_truth(&claims["email"]) {
-                &claims["email"]
-            } else {
-                &claims["https://api.openai.com/profile"]["email"]
-            };
-            let Some(address) = email(address_raw, false) else {
-                continue;
-            };
-            if !tokens["account_id"].is_null() && tokens["account_id"] != account {
-                continue;
-            }
-            let fields = [
-                &auth["chatgpt_user_id"],
-                &auth["user_id"],
-                &claims["sub"],
-                &claims["iss"],
-            ];
-            if fields.iter().any(|v| !v.is_null() && id(v).is_none()) {
-                continue;
-            }
-            if py_truth(fields[0]) && py_truth(fields[1]) && fields[0] != fields[1] {
-                continue;
-            }
-            let user = if py_truth(fields[0]) {
-                fields[0]
-            } else {
-                fields[1]
-            };
-            let binding = json!([
-                account,
-                user,
-                claims["sub"],
-                claims["iss"],
-                if py_truth(user) || (py_truth(&claims["sub"]) && py_truth(&claims["iss"])) {
-                    Value::Null
-                } else {
-                    json!(address)
-                }
-            ]);
-            let access = jwt(&tokens["access_token"]);
-            let access_auth = &access["https://api.openai.com/auth"];
-            if [
-                ("chatgpt_account_id", &auth["chatgpt_account_id"]),
-                ("chatgpt_user_id", user),
-                ("user_id", user),
-            ]
-            .iter()
-            .any(|(key, expected)| {
-                access_auth
-                    .get(key)
-                    .is_some_and(|v| py_truth(expected) && v != *expected)
-            }) || [("sub", &claims["sub"]), ("iss", &claims["iss"])]
-                .iter()
-                .any(|(key, expected)| {
-                    access
-                        .get(key)
-                        .is_some_and(|v| py_truth(expected) && v != *expected)
-                })
-            {
-                continue;
-            }
-            let Some(access_token) = secret(&tokens["access_token"]) else {
-                continue;
-            };
-            let Some(id_token) = tokens["id_token"].as_str() else {
-                continue;
-            };
-            let plan = desktop_text(&auth["chatgpt_plan_type"], 64);
             let snapshot = ToolCodexLogin {
                 folder: root.clone(),
-                account: account.to_owned(),
-                email: address.clone(),
+                account: login.account.clone(),
+                email: login.email.clone(),
                 last_refresh: raw["last_refresh"].as_str().map(str::to_owned),
-                id_token: id_token.to_owned(),
-                access_token: access_token.to_owned(),
+                id_token: login.id_token.to_owned(),
+                access_token: login.access_token.to_owned(),
             };
             (
                 storage,
-                binding.clone(),
-                json!([tokens, binding]),
-                address,
-                plan,
-                json!({"_token":access_token,"_account":account,"_loginChangedAt":snapshot.last_refresh}),
+                login.binding.clone(),
+                json!([tokens, login.binding]),
+                login.email,
+                login.plan,
+                json!({"_token":login.access_token,"_account":login.account,"_loginChangedAt":snapshot.last_refresh}),
+                (
+                    jwt(&tokens["access_token"])
+                        .get("exp")
+                        .and_then(Value::as_i64)
+                        .and_then(|seconds| seconds.checked_mul(1000)),
+                    tokens["refresh_token"]
+                        .as_str()
+                        .is_some_and(|token| !token.is_empty()),
+                ),
                 Some(snapshot),
             )
         } else {
@@ -700,20 +966,22 @@ fn core_candidates_captured(
                 plan,
                 json!({"_token":secret(&oauth["accessToken"]),"_account":account_id,"_organization":org_id,
                     "_expires":oauth["expiresAt"].as_f64().filter(|n| n.is_finite()).and(oauth.get("expiresAt").cloned())}),
+                (None, false),
                 None,
             )
         };
         let mut item = json!({"locator":digest(&json!([provider, storage.to_string_lossy().replace('\\', "/")])), "selectors":selectors,
-            "identity":{"kind": if provider == "codex" { "codex-principal-v1" } else { "claude-account-org-v1" }, "key":digest(&json!([provider, binding]))},
+            "identity":{"kind": if provider == "codex" { "codex-principal-v1" } else { "claude-account-org-v1" }, "key":identity_key(provider, &binding)},
             "revision":digest(&revision), "email":address, "plan":plan});
+        let (ends_at, renewable) = facts;
         item.as_object_mut()
             .expect("candidate")
             .extend(private.as_object().expect("private").clone());
-        if let Some((old, _)) = unique
+        if let Some(old) = unique
             .iter_mut()
-            .find(|(v, _)| v["locator"] == item["locator"])
+            .find(|captured| captured.row["locator"] == item["locator"])
         {
-            let mut selectors: Vec<_> = old["selectors"]
+            let mut selectors: Vec<_> = old.row["selectors"]
                 .as_array()
                 .into_iter()
                 .flatten()
@@ -723,9 +991,21 @@ fn core_candidates_captured(
                 .collect();
             selectors.sort();
             selectors.dedup();
-            old["selectors"] = json!(selectors);
+            old.row["selectors"] = json!(selectors);
+            old.renewable = old.renewable || renewable;
+            old.ends_at = match (old.ends_at, ends_at) {
+                (Some(before), Some(after)) => Some(before.max(after)),
+                (before, after) => before.or(after),
+            };
         } else if unique.len() < 64 {
-            unique.push((item, captured));
+            unique.push(Captured {
+                row: item,
+                file: storage.clone(),
+                rank: roots.rank(&root),
+                login: captured,
+                ends_at,
+                renewable,
+            });
         }
     }
     unique
@@ -782,47 +1062,99 @@ pub enum ToolLogin {
     NotListed,
 }
 
-/// Central Logins step 3 reset claims: the tool-owned Codex login (a T3 instance's home or the
-/// computer's own `~/.codex`, never an AAC saved copy) whose identity key is `identity`. It is
-/// found with the quota inventory's own discovery and identity rule, and the lowest locator wins
-/// when several match, as the dashboard's quota rows pick. Read-only: captures the file once into
-/// memory and strips the refresh token so callers can run Codex only in a private sanitized temp
-/// home without ever touching T3's live login.
-pub fn codex_tool_login(home: &Path, ccs: &Path, identity: &str) -> ToolLogin {
+fn tool_owned(row: &Value) -> bool {
+    let selectors: Vec<&str> = row["selectors"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect();
+    selectors.iter().any(|s| *s == "t3" || *s == "discover")
+        && selectors
+            .iter()
+            .all(|s| !s.starts_with("codex-profile:") || *s == "codex-profile:default")
+}
+
+fn captured_logins(
+    home: &Path,
+    ccs: &Path,
+    identity: &str,
+    damaged: Damaged,
+) -> Option<Vec<Captured>> {
     if !cfg!(target_os = "linux")
         || !home.is_absolute()
         || !proof::ascii(&home.to_string_lossy())
         || !proof::ascii(&ccs.to_string_lossy())
     {
-        return ToolLogin::NotListed;
+        return None;
     }
-    let Some(listed) = proof::scope_opt(|| core_candidates_captured("codex", home, ccs)) else {
+    let listed = proof::scope_opt(|| core_candidates_captured("codex", home, ccs, damaged))?;
+    Some(folded(
+        listed
+            .into_iter()
+            .filter(|captured| {
+                tool_owned(&captured.row)
+                    && captured.row["identity"]["kind"] == "codex-principal-v1"
+                    && captured.row["identity"]["key"] == identity
+                    && captured.login.is_some()
+            })
+            .collect(),
+    ))
+}
+
+/// Every tool-owned Codex login of `identity` on this computer: the login homes T3's instances
+/// name, then T3 folders no instance uses, then the rest, each group by lowest locator. They are
+/// found with the same discovery and tool-owned rule as [`codex_tool_login`]; two paths to one
+/// file are one login. Read-only, and the refresh token is stripped from every entry.
+pub(crate) fn codex_tool_logins(home: &Path, ccs: &Path, identity: &str) -> Vec<ToolCodexLogin> {
+    captured_logins(home, ccs, identity, Damaged::Refuses)
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|captured| captured.login)
+        .collect()
+}
+
+/// The facts of every tool-owned Codex login file of this computer, for the inventory answer:
+/// locator, identity key, when the access token ends, and whether there is something to renew with.
+pub(crate) fn codex_login_facts(home: &Path, ccs: &Path) -> Option<Vec<Value>> {
+    if !cfg!(target_os = "linux")
+        || !home.is_absolute()
+        || !proof::ascii(&home.to_string_lossy())
+        || !proof::ascii(&ccs.to_string_lossy())
+    {
+        return None;
+    }
+    let listed =
+        proof::scope_opt(|| core_candidates_captured("codex", home, ccs, Damaged::Refuses))?;
+    Some(
+        folded(
+            listed
+                .into_iter()
+                .filter(|captured| tool_owned(&captured.row) && captured.login.is_some())
+                .collect(),
+        )
+        .iter()
+        .map(|captured| captured.facts())
+        .collect(),
+    )
+}
+
+/// Central Logins step 3 reset claims: the tool-owned Codex login (a T3 instance's home or the
+/// computer's own `~/.codex`, never an AAC saved copy) whose identity key is `identity`. It is found
+/// with the quota inventory's own discovery and identity rule; when several match, a T3 instance's
+/// own login home wins, then the lowest locator. Read-only: captures the file once into memory and
+/// strips the refresh token so callers can run Codex only in a private sanitized temporary home.
+pub fn codex_tool_login(home: &Path, ccs: &Path, identity: &str) -> ToolLogin {
+    let Some(found) = captured_logins(home, ccs, identity, Damaged::Refuses) else {
         return ToolLogin::NotListed;
     };
-    let tool_owned = |row: &Value| {
-        let selectors: Vec<&str> = row["selectors"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-            .collect();
-        selectors.iter().any(|s| *s == "t3" || *s == "discover")
-            && selectors
-                .iter()
-                .all(|s| !s.starts_with("codex-profile:") || *s == "codex-profile:default")
-    };
-    let Some((_, Some(snapshot))) = listed
-        .into_iter()
-        .filter(|(row, _)| {
-            tool_owned(row)
-                && row["identity"]["kind"] == "codex-principal-v1"
-                && row["identity"]["key"] == identity
-        })
-        .min_by(|(a, _), (b, _)| a["locator"].as_str().cmp(&b["locator"].as_str()))
-    else {
+    if found.is_empty() {
         return ToolLogin::Absent;
-    };
-    ToolLogin::Found(snapshot)
+    }
+    match found.into_iter().next().and_then(|captured| captured.login) {
+        Some(login) => ToolLogin::Found(login),
+        None => ToolLogin::Absent,
+    }
 }
 fn py_truth(v: &Value) -> bool {
     match v {

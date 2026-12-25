@@ -220,9 +220,9 @@ pub(super) fn own_login<'a>(
     if !inventory_complete(inventory, "t3") || !inventory_complete(inventory, "discover") {
         return Err(Unavailable::NotListed);
     }
-    inventory
-        .as_ref()
-        .and_then(|raw| raw["candidates"].as_array())
+    let raw = inventory.as_ref().ok_or(Unavailable::NoLogin)?;
+    let readable: Vec<&Value> = raw["candidates"]
+        .as_array()
         .into_iter()
         .flatten()
         .filter(|row| {
@@ -231,7 +231,18 @@ pub(super) fn own_login<'a>(
                 && row["identity"]["kind"] == "codex-principal-v1"
                 && row["identity"]["key"] == pin.identity.as_str()
         })
-        .min_by(|a, b| a["locator"].as_str().cmp(&b["locator"].as_str()))
+        .collect();
+    raw["logins"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find_map(|login| {
+            readable
+                .iter()
+                .find(|row| row["locator"] == login["locator"])
+        })
+        .or_else(|| readable.iter().min_by_key(|row| row["locator"].as_str()))
+        .copied()
         .ok_or(Unavailable::NoLogin)
 }
 
@@ -302,8 +313,12 @@ pub(super) fn read_row(
     let mut row = rows::codex(name, active, refused, Some(login), sample, None, display);
     row["source"] = json!(SOURCE);
     if refused {
-        row["message"] =
-            json!("OpenAI refused this T3 instance's Codex login; sign in again in that instance.");
+        row["message"] = json!(
+            "OpenAI no longer accepts this Codex login, so it cannot be renewed. Use Sign in again."
+        );
+    }
+    if failure == Some("renewed-refused") {
+        row["message"] = json!("OpenAI refuses AAC's reading although Codex renewed the login.");
     }
     row
 }
@@ -455,6 +470,32 @@ mod tests {
     }
 
     #[test]
+    fn the_agents_list_decides_and_an_answer_without_one_keeps_the_lowest_locator() {
+        let rows = vec![
+            login(&["discover", "t3"], 'a', '2', "work@example.test"),
+            login(&["t3"], 'a', '7', "work@example.test"),
+        ];
+        let older = inventory(rows.clone());
+        assert_eq!(
+            own_login(&older, &pin('a')).expect("a login")["locator"],
+            key('2')
+        );
+        let mut listed = inventory(rows);
+        if let Some(raw) = listed.as_mut() {
+            raw["logins"] = json!([
+                {"locator": key('9'), "identity": key('a')},
+                {"locator": key('7'), "identity": key('a')},
+                {"locator": key('2'), "identity": key('a')},
+            ]);
+        }
+        assert_eq!(
+            own_login(&listed, &pin('a')).expect("a login")["locator"],
+            key('7'),
+            "the first listed login that is a readable row"
+        );
+    }
+
+    #[test]
     fn a_saved_copy_is_never_used_and_no_login_is_unavailable() {
         let saved = inventory(vec![
             login(&["codex-profile:work"], 'a', '1', "work@example.test"),
@@ -540,7 +581,9 @@ mod tests {
             row["message"]
                 .as_str()
                 .unwrap_or_default()
-                .contains("T3 instance")
+                .contains("Use Sign in again"),
+            "{}",
+            row["message"]
         );
         let sample = json!({"status":"ok","windows":[{"key":"five_hour","label":"5h","usedPercent":24.0,
             "remainingPercent":76.0,"resetAt":"2026-11-27T20:00:00.000Z","windowMinutes":300}],

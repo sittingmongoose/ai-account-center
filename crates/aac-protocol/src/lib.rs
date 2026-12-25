@@ -121,6 +121,10 @@ impl Request {
     }
 }
 
+/// What an agent answers for a verb it does not have, so a caller can tell an agent older than the
+/// verb from a computer that did not answer.
+pub const UNSUPPORTED_VERB: &str = "unsupported agent verb";
+
 /// Interactive controls retain input only in memory and must never be logged.
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(untagged, deny_unknown_fields)]

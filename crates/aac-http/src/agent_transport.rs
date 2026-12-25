@@ -445,6 +445,7 @@ impl Call {
             "key-store",
             "claude-history",
             "failover-inventory",
+            "codex-renew",
             "signin-session",
         ]
         .contains(&verb)
@@ -468,6 +469,7 @@ impl Call {
                 "claude-history",
                 "failover-inventory",
                 "failover-collect",
+                "codex-renew",
                 "launch",
                 "claude-host",
                 "signin-session",
@@ -915,7 +917,7 @@ impl Agents {
                                 | "signin-session"
                                 | "claude-host"
                         ) && failure.cause == Cause::Refused
-                            && failure.detail.as_str() == "unsupported agent verb" =>
+                            && failure.detail.as_str() == aac_protocol::UNSUPPORTED_VERB =>
                     {
                         fallback(&request.id, "unsupported")
                     }
@@ -952,7 +954,12 @@ impl Agents {
     pub(crate) fn call_value_allowed(verb: &str) -> bool {
         matches!(
             verb,
-            "claude-host" | "claude-history" | "signin-session" | "muse-login-identity" | "t3-pins"
+            "claude-host"
+                | "claude-history"
+                | "signin-session"
+                | "muse-login-identity"
+                | "t3-pins"
+                | "codex-signin"
         )
     }
 
@@ -965,6 +972,51 @@ impl Agents {
         timeout_ms: u64,
         max_bytes: usize,
     ) -> Option<Value> {
+        match self
+            .call_verb(verb, computer, args, deadline_ms, timeout_ms, max_bytes)
+            .await
+        {
+            VerbAnswer::Value(value) => Some(value),
+            _ => None,
+        }
+    }
+
+    pub(crate) async fn call_verb(
+        &self,
+        verb: &str,
+        computer: Selector,
+        args: Value,
+        deadline_ms: u64,
+        timeout_ms: u64,
+        max_bytes: usize,
+    ) -> VerbAnswer {
+        match self
+            .last_event(verb, computer, args, deadline_ms, timeout_ms, max_bytes)
+            .await
+        {
+            Some(Event::Result { value, .. }) if value != json!({"fallback":"python"}) => {
+                VerbAnswer::Value(value)
+            }
+            Some(Event::Failure { failure, .. })
+                if failure.cause == Cause::Refused
+                    && failure.detail.as_str() == aac_protocol::UNSUPPORTED_VERB =>
+            {
+                VerbAnswer::Outdated
+            }
+            Some(Event::Failure { .. }) => VerbAnswer::Failed,
+            _ => VerbAnswer::Unanswered,
+        }
+    }
+
+    async fn last_event(
+        &self,
+        verb: &str,
+        computer: Selector,
+        args: Value,
+        deadline_ms: u64,
+        timeout_ms: u64,
+        max_bytes: usize,
+    ) -> Option<Event> {
         if !Self::call_value_allowed(verb)
             || deadline_ms == 0
             || deadline_ms > aac_protocol::MAX_DEADLINE_MS
@@ -990,14 +1042,9 @@ impl Agents {
         let request = serde_json::from_str::<Request>(&wire).ok()?;
         let mut options = CallOptions::new(Duration::ZERO, max_bytes);
         options.deadline = deadline;
-        let events = client.call(&request, &options).await.ok()?;
+        let mut events = client.call(&request, &options).await.ok()?;
         drop(permit);
-        match events.last() {
-            Some(Event::Result { value, .. }) if *value != json!({"fallback":"python"}) => {
-                Some(value.clone())
-            }
-            _ => None,
-        }
+        events.pop()
     }
 
     pub(crate) async fn interactive_command(
@@ -1147,6 +1194,13 @@ fn python_fallback(value: &[u8]) -> bool {
     value.len() < 64
         && serde_json::from_slice::<Value>(value)
             .is_ok_and(|value| value == json!({"fallback":"python"}))
+}
+
+pub(crate) enum VerbAnswer {
+    Value(Value),
+    Outdated,
+    Failed,
+    Unanswered,
 }
 
 pub(crate) enum MutationReply {

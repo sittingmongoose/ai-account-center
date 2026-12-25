@@ -654,6 +654,23 @@ fn a_registry_read_adopts_a_running_job_and_never_revives_a_dismissed_one() {
 }
 
 #[test]
+fn a_codex_sign_in_takes_its_computer_name_from_the_row() {
+    let mut server = Server::new(vec![(
+        "GET /api/accounts/registry",
+        vec![Answer::Ok(
+            json!({ "accounts": [], "jobs": [{ "id": "j8", "provider": "codex", "state": "starting", "mode": "signin-again", "accountId": "codex:work" }] }),
+        )],
+    )]);
+    let mut ctl = controller(dashboard(
+        json!([{ "id": "codex:work", "provider": "codex", "email": "work@example.test", "host": "nas1", "hostLabel": "Nas1" }]),
+        json!({}),
+    ));
+    let fx = ctl.command("loadRegistry", &json!({}));
+    server.run(&mut ctl, fx);
+    assert_eq!(ctl.state.flows["codex"]["computer"], json!("Nas1"));
+}
+
+#[test]
 fn the_action_seam_is_the_pages_own_vocabulary() {
     let page = crate::page_actions::PAGE_ACTIONS;
     for kind in HANDLED_ACTIONS {

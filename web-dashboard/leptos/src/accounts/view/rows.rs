@@ -481,9 +481,14 @@ pub fn row_actions(
                     ..fields
                 }
             } else {
+                let host = text(account, "hostLabel");
                 Action {
                     enabled: true,
-                    tip: if boolean(account, "isActive") {
+                    tip: if !host.is_empty() {
+                        format!(
+                            "Sign in again on {host}; the Codex login there is replaced, and its history stays."
+                        )
+                    } else if boolean(account, "isActive") {
                         "Run the device-code login for this profile again; the live login on Ubuntu is renewed too, and its history stays.".into()
                     } else {
                         "Run the device-code login for this profile again; its history stays."
@@ -1129,6 +1134,38 @@ mod tests {
             assert_eq!(
                 (word.as_str(), sampled.as_str(), why.as_str(), tip.as_str()),
                 ("Unavailable", "", message, message)
+            );
+        }
+    }
+
+    #[test]
+    fn a_codex_row_read_from_a_t3_login_offers_sign_in_again_first_and_names_its_computer() {
+        let data = json!({ "loginsStep3": true, "providers": [{
+            "id": "codex", "codexStep3": true,
+            "capabilities": { "signInAgain": true, "remove": true }
+        }] });
+        let mut context = ctx();
+        context.registry = json!({ "accounts": [
+            { "id": "codex:work", "actions": { "signInAgain": true, "remove": true } }
+        ] });
+        for status in ["ok", "unavailable"] {
+            let account = json!({
+                "id": "codex:work", "provider": "codex", "status": status,
+                "host": "ubuntu", "hostLabel": "Ubuntu VM"
+            });
+            let actions = row_actions(
+                "codex",
+                &account,
+                &data,
+                &context,
+                &clock(1_763_121_600_000.0),
+            );
+            assert_eq!(actions[0].act, "signin-again", "{status}");
+            assert_eq!(actions[0].label, "Sign in again", "{status}");
+            assert!(actions[0].enabled, "{status}");
+            assert_eq!(
+                actions[0].tip,
+                "Sign in again on Ubuntu VM; the Codex login there is replaced, and its history stays."
             );
         }
     }

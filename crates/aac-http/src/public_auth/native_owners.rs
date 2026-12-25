@@ -29,6 +29,7 @@ use tokio::task::JoinHandle;
 
 mod lifecycle_antigravity;
 mod lifecycle_codex;
+mod lifecycle_codex_instance;
 mod lifecycle_jobs;
 mod lifecycle_keys;
 mod lifecycle_label;
@@ -720,18 +721,44 @@ impl PublicSampling {
     }
 }
 
+#[derive(Clone, Copy)]
+struct CodexFacts {
+    step3: lifecycle_codex::Step3State,
+    registered: Option<usize>,
+    computer_configured: bool,
+}
+
+const UNREAD_CODEX_FACTS: CodexFacts = CodexFacts {
+    step3: lifecycle_codex::Step3State::Damaged,
+    registered: None,
+    computer_configured: false,
+};
+
+fn codex_facts(root: &std::path::Path) -> CodexFacts {
+    let step3 = lifecycle_codex::step3_state(root);
+    let active = step3 == lifecycle_codex::Step3State::Active;
+    let registered = active
+        .then(|| lifecycle_codex::registry(root).ok())
+        .flatten()
+        .map(|registry| registry.profiles.len());
+    CodexFacts {
+        step3,
+        registered,
+        computer_configured: active
+            && lifecycle_codex_instance::computer_configured(
+                crate::dashboard_host::this_computer(),
+                root,
+            ),
+    }
+}
+
 async fn companion_blocking<T: Send + 'static>(
-    codex: impl FnOnce() -> (lifecycle_codex::Step3State, Option<usize>) + Send + 'static,
+    codex: impl FnOnce() -> CodexFacts + Send + 'static,
     other: impl FnOnce() -> T + Send + 'static,
-) -> (
-    (lifecycle_codex::Step3State, Option<usize>),
-    Result<T, tokio::task::JoinError>,
-) {
+) -> (CodexFacts, Result<T, tokio::task::JoinError>) {
     let codex_task = tokio::task::spawn_blocking(codex);
     let other_task = tokio::task::spawn_blocking(other);
-    let codex_facts = codex_task
-        .await
-        .unwrap_or((lifecycle_codex::Step3State::Damaged, None));
+    let codex_facts = codex_task.await.unwrap_or(UNREAD_CODEX_FACTS);
     (codex_facts, other_task.await)
 }
 
@@ -1097,11 +1124,11 @@ impl NativeOwners {
             let codex_usage = usage.clone();
             let other_usage = usage.clone();
             let (codex_facts, antigravity) = companion_blocking(
-                move || codex_usage.codex_step3_facts(),
+                move || codex_facts(&codex_usage.root),
                 move || other_usage.antigravity_accounts(refresh),
             )
             .await;
-            facts.lifecycle = usage.lifecycle(codex_facts.0, codex_facts.1);
+            facts.lifecycle = usage.lifecycle(codex_facts);
             (facts.antigravity, facts.antigravity_problem) = antigravity.unwrap_or_default();
         }
         facts
@@ -1300,28 +1327,18 @@ impl NativeOwners {
 }
 
 impl Usage {
-    fn codex_step3_facts(&self) -> (lifecycle_codex::Step3State, Option<usize>) {
-        let step3 = lifecycle_codex::step3_state(&self.root);
-        let registered = if step3 == lifecycle_codex::Step3State::Active {
-            lifecycle_codex::registry(&self.root)
-                .ok()
-                .map(|reg| reg.profiles.len())
-        } else {
-            None
-        };
-        (step3, registered)
-    }
-
-    fn lifecycle(
-        &self,
-        codex_step3: lifecycle_codex::Step3State,
-        codex_registered_count: Option<usize>,
-    ) -> crate::account_usage::dashboard::Lifecycle {
+    fn lifecycle(&self, codex: CodexFacts) -> crate::account_usage::dashboard::Lifecycle {
         let mut facts = lifecycle_facts();
-        match codex_step3 {
+        match codex.step3 {
             lifecycle_codex::Step3State::Active => {
                 facts.codex_step3 = true;
-                facts.codex_step3_registered_count = codex_registered_count;
+                facts.codex_step3_registered_count = codex.registered;
+                if !codex.computer_configured {
+                    facts.blocked.insert(
+                        "codex".into(),
+                        json!(lifecycle_codex_instance::COMPUTER_UNAVAILABLE),
+                    );
+                }
             }
             lifecycle_codex::Step3State::Damaged => {
                 facts.blocked.insert("codex".into(), json!("step3_damaged"));
@@ -1345,21 +1362,11 @@ impl Usage {
 
     async fn companions(&self) -> CompanionInputs {
         let root = self.root.clone();
-        let (step3, count) = tokio::task::spawn_blocking(move || {
-            let step3 = lifecycle_codex::step3_state(&root);
-            let count = if step3 == lifecycle_codex::Step3State::Active {
-                lifecycle_codex::registry(&root)
-                    .ok()
-                    .map(|reg| reg.profiles.len())
-            } else {
-                None
-            };
-            (step3, count)
-        })
-        .await
-        .unwrap_or((lifecycle_codex::Step3State::Damaged, None));
+        let codex = tokio::task::spawn_blocking(move || codex_facts(&root))
+            .await
+            .unwrap_or(UNREAD_CODEX_FACTS);
         CompanionInputs {
-            lifecycle: self.lifecycle(step3, count),
+            lifecycle: self.lifecycle(codex),
             ..Default::default()
         }
     }
@@ -1389,7 +1396,7 @@ impl Usage {
         let server = sampling.server.clone();
         let fallback_server = server.clone();
         let (codex_facts, other) = companion_blocking(
-            move || codex_usage.codex_step3_facts(),
+            move || codex_facts(&codex_usage.root),
             move || {
                 let signins = sampling.signins.read().map(|report| report.to_json());
                 let antigravity = other_usage.antigravity_accounts(refresh);
@@ -1397,7 +1404,7 @@ impl Usage {
             },
         )
         .await;
-        let lifecycle = self.lifecycle(codex_facts.0, codex_facts.1);
+        let lifecycle = self.lifecycle(codex_facts);
         match other {
             Ok((server, signins, (antigravity, antigravity_problem))) => CompanionInputs {
                 lifecycle,
