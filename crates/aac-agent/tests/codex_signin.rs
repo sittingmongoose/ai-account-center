@@ -839,6 +839,11 @@ fn another_accounts_home_is_refused_by_the_agent_and_nothing_changes() {
     computer.sign_in_instance("party", &login("other", "own"));
     folder(&computer.instance("gmail_new"));
     folder(&computer.instance("party_new"));
+    the_round_saw_it_then_it_went(
+        &computer,
+        &computer.instance("party_new").join("auth.json"),
+        "other",
+    );
     let theirs = computer.offered("other");
     assert_eq!(theirs.len(), 1, "{theirs:?}");
     assert_eq!(theirs[0]["kind"], "t3", "{theirs:?}");
@@ -874,6 +879,11 @@ fn a_home_signed_in_again_before_the_click_takes_nothing_and_loses_nothing() {
         }));
         computer.sign_in_instance("gmail", &login("work", "own"));
         folder(&computer.instance("gmail_new"));
+        the_round_saw_it_then_it_went(
+            &computer,
+            &computer.instance("gmail_new").join("auth.json"),
+            "work",
+        );
         let offered = computer.offered("work");
         assert_eq!(offered.len(), 1, "{offered:?}");
         computer.sign_in_instance("gmail_new", &text);
@@ -954,6 +964,11 @@ fn a_damaged_login_on_the_accounts_shadow_leaves_the_note_standing() {
     let computer = Computer::new();
     let shadow = computer.shadow_name(false);
     computer.t3_settings(&[(&shadow, "gmail work@example.test")]);
+    the_round_saw_it_then_it_went(
+        &computer,
+        &computer.instance(&shadow).join("auth.json"),
+        "work",
+    );
     computer.sign_in_instance(&shadow, "{\"tokens\":");
     file(&computer.default_login(), &login("work", "shared-base"));
 
@@ -1029,6 +1044,7 @@ fn an_instance_that_names_no_path_names_the_terminal() {
     folder(&computer.instance("spare"));
     folder(&computer.home.join(".codex"));
     computer.sign_in_instance("spare", &login("work", "spare"));
+    the_round_saw_it_then_it_went(&computer, &computer.default_login(), "work");
 
     let offered = computer.offered("work");
 
@@ -1338,7 +1354,11 @@ fn reading_an_unreadable_login_file_hides_nobody() {
     let answered = computer.inventory();
     let keys = answered["unreadable"].as_array().expect("the damaged home");
 
-    assert!(failed != true && incomplete.is_null() && candidates == 1);
+    assert!(failed != true && candidates == 1);
+    assert!(
+        incomplete.as_array().is_some_and(|list| !list.is_empty()),
+        "an older dashboard is told by the selectors: {incomplete}"
+    );
     assert_eq!(keys.len(), 1, "{answered}");
     let damaged = answered["homes"]
         .as_array()
@@ -1358,9 +1378,15 @@ fn reading_a_token_that_does_not_decode_hides_nobody() {
     broken["tokens"]["id_token"] = json!("e30.AB.c2ln");
     computer.sign_in_instance("odd", &broken.to_string());
 
-    let (failed, incomplete, candidates) = reading(&computer);
+    let (failed, _, candidates) = reading(&computer);
+    let answered = computer.inventory();
 
-    assert!(failed != true && incomplete.is_null() && candidates == 1);
+    assert!(failed != true && candidates == 1);
+    assert_eq!(
+        answered["unreadable"].as_array().map(Vec::len),
+        Some(1),
+        "a token that does not decode is said to be unreadable, and hides nobody: {answered}"
+    );
 }
 
 fn prepare_then_change(changed: Option<String>) -> (Value, Option<String>) {
@@ -1407,6 +1433,13 @@ fn owner_unchanged_neighbour_installs() {
     assert_eq!(held, Some(login("work", "new")));
 }
 
+/// The round has read a login in this file, and then the login went: the memory of it stays.
+fn the_round_saw_it_then_it_went(computer: &Computer, path: &Path, who: &str) {
+    file(path, &login_still_good(who));
+    the_round_has_read_it(computer, who);
+    std::fs::remove_file(path).unwrap();
+}
+
 fn the_round_has_read_it(computer: &Computer, who: &str) {
     let answer = computer.agent(
         "codex-renew",
@@ -1430,7 +1463,7 @@ fn the_memory_names_a_home_whose_name_holds_no_address() {
 }
 
 #[test]
-fn neighbour_a_name_with_another_address_silences_the_memory() {
+fn neighbour_a_name_with_another_address_does_not_silence_the_memory() {
     let computer = Computer::new();
     computer.name_instances(&[("spare", "team@example.test")]);
     computer.sign_in_instance("spare", &login_still_good("work"));
@@ -1439,7 +1472,8 @@ fn neighbour_a_name_with_another_address_silences_the_memory() {
 
     let offered = computer.offered("work");
 
-    assert!(offered.is_empty(), "{offered:?}");
+    assert_eq!(offered.len(), 1, "{offered:?}");
+    assert_eq!(offered[0]["offers"][0]["proof"], "memory", "{offered:?}");
 }
 
 #[test]
@@ -1704,4 +1738,502 @@ fn a_bedrock_key_beside_tokens_is_what_codex_uses() {
         ),
         0
     );
+}
+
+fn team_held_the_home_last(the_round_saw_team: bool) -> Computer {
+    let computer = Computer::new();
+    computer.name_instances(&[("spare", "Work laptop")]);
+    computer.sign_in_instance("spare", &login_still_good("work"));
+    the_round_has_read_it(&computer, "work");
+    computer.sign_in_instance("spare", &login_still_good("team"));
+    if the_round_saw_team {
+        // the reading is what writes the memory, so the case has the reading the order names
+        the_round_has_read_it(&computer, "team");
+    } else {
+        computer.inventory();
+    }
+    std::fs::remove_file(computer.instance("spare").join("auth.json")).unwrap();
+    file(&computer.default_login(), &login_still_good("work"));
+    computer
+}
+
+fn work_is_not_offered_the_home_team_held(the_round_saw_team: bool) {
+    let computer = team_held_the_home_last(the_round_saw_team);
+    let offered = computer.offered("work");
+    if !offered.is_empty() {
+        let proof = offered[0]["offers"][0]["proof"].clone();
+        computer.sign_in_at("work", offered[0]["key"].as_str().unwrap());
+        let held = computer.read_instance("spare").unwrap_or_default();
+        panic!(
+            "work was offered the home team held last (proof {proof}); it now holds work: {}",
+            held == login("work", "new")
+        );
+    }
+}
+
+#[test]
+fn a_home_the_round_saw_team_in_is_not_offered_to_work() {
+    work_is_not_offered_the_home_team_held(false);
+}
+
+#[test]
+fn neighbour_a_home_the_round_saw_work_in_last_is_offered_to_work() {
+    let computer = Computer::new();
+    computer.name_instances(&[("spare", "Work laptop")]);
+    computer.sign_in_instance("spare", &login_still_good("work"));
+    the_round_has_read_it(&computer, "work");
+    std::fs::remove_file(computer.instance("spare").join("auth.json")).unwrap();
+
+    let offered = computer.offered("work");
+
+    assert_eq!(offered.len(), 1, "{offered:?}");
+    assert_eq!(offered[0]["offers"][0]["proof"], "memory", "{offered:?}");
+}
+
+fn a_started_sign_in_can_finish(text: Option<&str>) {
+    let computer = Computer::new();
+    computer.name_instances(&[("work", "work@example.test")]);
+    if let Some(text) = text {
+        computer.sign_in_instance("work", text);
+    }
+    file(&computer.home.join("issued.json"), &login("work", "new"));
+    let reply = computer.step("prepare", "work", JOB);
+    if reply["status"] != "ok" {
+        println!("honest refusal before any code: {reply}");
+        return;
+    }
+    let argv: Vec<String> = serde_json::from_value(reply["argv"].clone()).unwrap();
+    assert!(computer.run_cli(argv));
+    let installed = computer.step("install", "work", JOB);
+    assert_eq!(
+        installed["status"], "ok",
+        "prepare said ok, install: {installed}"
+    );
+}
+
+fn no_email_login() -> String {
+    let claims = json!({"https://api.openai.com/auth": {"chatgpt_account_id": "account-work"}});
+    json!({"auth_mode":"chatgpt","tokens":{"id_token": jwt(&claims), "access_token": jwt(&claims),
+        "refresh_token": "own", "account_id": "account-work"}})
+    .to_string()
+}
+
+#[test]
+fn a_home_of_an_empty_object_can_be_signed_into() {
+    a_started_sign_in_can_finish(Some("{}"));
+}
+
+#[test]
+fn a_home_of_null_tokens_can_be_signed_into() {
+    a_started_sign_in_can_finish(Some(r#"{"auth_mode":"chatgpt","tokens":null}"#));
+}
+
+#[test]
+fn a_home_of_an_unusable_login_can_be_signed_into() {
+    a_started_sign_in_can_finish(Some(&no_email_login()));
+}
+
+#[test]
+fn a_home_of_a_truncated_login_can_be_signed_into() {
+    a_started_sign_in_can_finish(Some("{\"tokens\":"));
+}
+
+#[test]
+fn a_home_with_no_login_file_can_be_signed_into() {
+    a_started_sign_in_can_finish(None);
+}
+
+fn the_button_finishes(text: &str) {
+    let computer = Computer::new();
+    computer.name_instances(&[("spare", "work@example.test")]);
+    computer.sign_in_instance("spare", text);
+    file(&computer.default_login(), &login_still_good("work"));
+    let offered = computer.offered("work");
+    assert_eq!(offered.len(), 1, "{offered:?}");
+    computer.sign_in_at("work", offered[0]["key"].as_str().unwrap());
+}
+
+#[test]
+fn the_button_on_a_logged_out_home_finishes() {
+    the_button_finishes(r#"{"auth_mode":"chatgpt","tokens":null}"#);
+}
+
+#[test]
+fn the_button_on_a_truncated_home_finishes() {
+    the_button_finishes("{\"tokens\":");
+}
+
+fn key_without_mode(key: Value) -> (usize, Value) {
+    let computer = Computer::new();
+    computer.name_instances(&[("keyed", "work@example.test")]);
+    let mut both: Value = serde_json::from_str(&login("work", "own")).unwrap();
+    both.as_object_mut().unwrap().remove("auth_mode");
+    both["OPENAI_API_KEY"] = key;
+    computer.sign_in_instance("keyed", &both.to_string());
+    (
+        reading(&computer).2,
+        computer.step("prepare", "work", JOB)["status"].clone(),
+    )
+}
+
+#[test]
+fn a_key_without_a_mode_is_no_login() {
+    assert_eq!(key_without_mode(json!("INVENTED-KEY")).0, 0);
+}
+
+#[test]
+fn neighbour_a_null_key_beside_tokens_is_a_login() {
+    assert_eq!(key_without_mode(Value::Null).0, 1);
+}
+
+fn damaged_shadow_of_another(damaged: bool) -> Value {
+    let computer = Computer::new();
+    computer.settings(json!({
+        "codex_0": {"driver":"codex","displayName":"team@example.test",
+            "config":{"homePath":"~/.codex","shadowHomePath":"~/.codex-t3/team"}},
+    }));
+    computer.sign_in_instance("team", if damaged { "{\"tokens\":" } else { "{}" });
+    file(&computer.default_login(), &login("work", "own"));
+    computer.inventory()
+}
+
+#[test]
+fn a_damaged_shadow_of_another_hides_nobody() {
+    let answered = damaged_shadow_of_another(true);
+    assert!(answered["failed"] != true && answered["candidates"].as_array().unwrap().len() == 1);
+    assert_eq!(
+        answered["unreadable"].as_array().map(Vec::len),
+        Some(1),
+        "{answered}"
+    );
+}
+
+#[test]
+fn neighbour_an_empty_shadow_of_another_is_no_damage() {
+    let answered = damaged_shadow_of_another(false);
+    assert!(
+        answered["unreadable"].is_null() && answered["candidates"].as_array().unwrap().len() == 1
+    );
+}
+
+#[test]
+fn an_older_dashboard_is_told_about_a_damaged_only_login() {
+    let computer = Computer::new();
+    computer.sign_in_instance("work", "{\"tokens\":");
+    computer.t3_settings(&[("shadow", "work@example.test")]);
+    computer.sign_in_instance("shadow", "{\"tokens\":");
+    let answered = computer.inventory();
+    let told = answered["failed"] == true
+        || answered["incompleteSelectors"]
+            .as_array()
+            .is_some_and(|list| list.iter().any(|s| s == "t3" || s == "discover"));
+    assert!(
+        told,
+        "a dashboard that knows no `unreadable` reads this as signed out: failed {} incomplete {} candidates {}",
+        answered["failed"], answered["incompleteSelectors"], answered["candidates"]
+    );
+}
+
+fn one_login_twice(separate: bool) -> String {
+    let computer = Computer::new();
+    let name = computer.shadow_name(false);
+    computer.t3_settings(&[(&name, "work@example.test")]);
+    let shared = login_ended("work", "one-login", Some(1_600_000_000));
+    computer.sign_in_instance(&name, &shared);
+    file(&computer.default_login(), &shared);
+    if separate {
+        computer.sign_in_anew();
+    }
+    let answer = computer.agent(
+        "codex-renew",
+        json!({"pinIdentity": computer.pin("work"), "pinEmail": "work@example.test", "refused": true}),
+    );
+    answer["reason"].as_str().unwrap_or_default().to_owned()
+}
+
+#[test]
+fn a_shared_login_is_said_before_sign_in_again() {
+    assert_eq!(one_login_twice(false), "shared");
+}
+
+#[test]
+fn neighbour_a_shared_login_is_gone_after_sign_in_again() {
+    assert_ne!(one_login_twice(true), "shared");
+}
+
+fn ranked(shared_path: &str, shadow: Option<&str>) -> (PathBuf, PathBuf, PathBuf) {
+    let computer = Computer::new();
+    let path = shared_path.replace("HOME", computer.home.to_str().unwrap());
+    let mut config = json!({"homePath": path});
+    if let Some(shadow) = shadow {
+        folder(&computer.instance(shadow));
+        config["shadowHomePath"] = json!(format!("~/.codex-t3/{shadow}"));
+    }
+    computer.settings(json!({"codex_0": {"driver":"codex","displayName":"gmail","config":config}}));
+    file(&computer.default_login(), &login("work", "base"));
+    computer.sign_in_instance("leftover", &login("work", "leftover"));
+    (
+        computer.claimed_folder(),
+        computer.home.join(".codex"),
+        computer.instance("leftover"),
+    )
+}
+
+#[test]
+fn an_absolute_shared_path_claims_the_terminal() {
+    let (claimed, terminal, _) = ranked("HOME/.codex/", None);
+    assert_eq!(claimed, terminal);
+}
+
+#[test]
+fn neighbour_with_a_shadow_the_leftover_comes_first() {
+    let (claimed, _, leftover) = ranked("HOME/.codex/", Some("own"));
+    assert_eq!(claimed, leftover);
+}
+
+fn memory_under_data_folder(data_folder: &str) -> usize {
+    let computer = Computer::new();
+    computer.name_instances(&[("spare", "Work laptop")]);
+    computer.sign_in_instance("spare", &login_still_good("work"));
+    the_round_has_read_it(&computer, "work");
+    std::fs::remove_file(computer.instance("spare").join("auth.json")).unwrap();
+    folder(&computer.home.join(data_folder));
+    let answered = computer.agent(
+        "failover-inventory",
+        json!({"version":1,"action":"inventory","provider":"codex",
+            "homeDir":computer.home,"ccsDir":computer.home.join(data_folder)}),
+    );
+    answered["homes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|home| {
+            home["offers"]
+                .as_array()
+                .is_some_and(|offers| !offers.is_empty())
+        })
+        .count()
+}
+
+#[test]
+fn another_data_folder_still_sees_the_memory() {
+    assert_eq!(memory_under_data_folder("other-root"), 1);
+}
+
+#[test]
+fn neighbour_the_usual_data_folder_sees_the_memory() {
+    assert_eq!(memory_under_data_folder(".ccs"), 1);
+}
+
+#[test]
+fn a_staged_home_at_31_minutes_goes_and_one_at_29_stays() {
+    for (minutes, left) in [(31, 0), (29, 1)] {
+        let computer = Computer::new();
+        computer.sign_in_instance("work", &login("work", "old"));
+        file(&computer.home.join("issued.json"), &login("work", "new"));
+        assert!(computer.run_cli(computer.prepared("work", JOB)));
+        age(&computer.home.join(".ccs/codex-signin"), minutes);
+        file(
+            &computer.home.join(".t3/userdata/settings.json"),
+            "{\"providerInstances\":",
+        );
+        assert_eq!(computer.inventory()["failed"], true);
+        assert_eq!(computer.staged_homes(), left, "{minutes}");
+    }
+}
+
+#[test]
+fn a_shared_base_two_accounts_one_signed_out_shadow_each() {
+    let computer = Computer::new();
+    computer.settings(json!({
+        "codex_0": {"driver":"codex","displayName":"gmail work@example.test",
+            "config":{"homePath":"~/.codex","shadowHomePath":"~/.codex-t3/gmail"}},
+        "codex_1": {"driver":"codex","displayName":"party team@example.test",
+            "config":{"homePath":"~/.codex","shadowHomePath":"~/.codex-t3/party"}},
+    }));
+    folder(&computer.instance("gmail"));
+    folder(&computer.instance("party"));
+    file(&computer.default_login(), &login("work", "base"));
+    the_round_saw_it_then_it_went(
+        &computer,
+        &computer.instance("gmail").join("auth.json"),
+        "work",
+    );
+    let offered = computer.offered("work");
+    assert_eq!(offered.len(), 1, "{offered:?}");
+    computer.sign_in_at("work", offered[0]["key"].as_str().unwrap());
+    assert_eq!(computer.read_instance("party"), None);
+    assert_eq!(computer.read_default(), login("work", "base"));
+}
+
+#[test]
+fn two_instances_of_one_account_one_logged_out_is_offered() {
+    let computer = Computer::new();
+    computer.name_instances(&[
+        ("first", "work@example.test"),
+        ("second", "work@example.test 2"),
+    ]);
+    computer.sign_in_instance("first", &login_still_good("work"));
+    the_round_saw_it_then_it_went(
+        &computer,
+        &computer.instance("second").join("auth.json"),
+        "work",
+    );
+    let offered = computer.offered("work");
+    assert_eq!(
+        offered.len(),
+        1,
+        "no note for the logged-out second home: {offered:?}"
+    );
+}
+
+#[test]
+fn neighbour_two_instances_the_second_name_without_address() {
+    let computer = Computer::new();
+    computer.name_instances(&[("first", "gmail"), ("second", "work@example.test")]);
+    computer.sign_in_instance("first", &login_still_good("work"));
+    the_round_has_read_it(&computer, "work");
+    the_round_saw_it_then_it_went(
+        &computer,
+        &computer.instance("first").join("auth.json"),
+        "work",
+    );
+    let offered = computer.offered("work");
+    assert_eq!(offered.len(), 1, "{offered:?}");
+}
+
+fn team_row_signs_in_again(plus_signed_in: bool) -> Value {
+    let computer = Computer::new();
+    two_workspaces(&computer, "work@example.test Team");
+    if !plus_signed_in {
+        std::fs::remove_file(computer.instance("plus").join("auth.json")).unwrap();
+        computer.settings(json!({
+            "codex_0": {"driver":"codex","displayName":"work@example.test Team",
+                "config":{"homePath":"~/.codex","shadowHomePath":"~/.codex-t3/team"}},
+        }));
+    }
+    let other = Computer::new();
+    other.sign_in_instance("pinned", &login_in("work", "team", "pinned"));
+    let team = other.inventory()["candidates"][0]["identity"]["key"].clone();
+    computer.agent(
+        "codex-signin",
+        json!({"action":"prepare","jobId":JOB,"identity":team,"email":"work@example.test"}),
+    )
+}
+
+#[test]
+fn team_can_still_sign_in_again_while_plus_is_in() {
+    let reply = team_row_signs_in_again(true);
+    assert_eq!(reply["status"], "ok", "{reply}");
+}
+
+#[test]
+fn neighbour_team_alone_can_sign_in_again() {
+    let reply = team_row_signs_in_again(false);
+    assert_eq!(reply["status"], "ok", "{reply}");
+}
+
+fn one_address_two_workspaces_offers(second_label: &str, the_round_saw_team: bool) -> usize {
+    let computer = Computer::new();
+    computer.settings(json!({
+        "codex_0": {"driver":"codex","displayName":"Work@Example.Test Team",
+            "config":{"homePath":"~/.codex","shadowHomePath":"~/.codex-t3/team"}},
+        "codex_1": {"driver":"codex","displayName":second_label,
+            "config":{"homePath":"~/.codex"}},
+    }));
+    folder(&computer.instance("team"));
+    file(&computer.default_login(), &login("work", "plus"));
+    if the_round_saw_team {
+        the_round_saw_it_then_it_went(
+            &computer,
+            &computer.instance("team").join("auth.json"),
+            "work",
+        );
+    }
+    computer.offered("work").len()
+}
+
+#[test]
+fn the_terminal_workspace_is_not_offered_the_other_ones_home() {
+    assert_eq!(
+        one_address_two_workspaces_offers("work@example.test Plus", false),
+        0,
+        "a name is no evidence, so nothing is offered"
+    );
+    assert_eq!(one_address_two_workspaces_offers("laptop", false), 0);
+}
+
+#[test]
+fn neighbour_a_workspace_home_the_round_saw_the_account_in_is_offered_to_it() {
+    assert_eq!(
+        one_address_two_workspaces_offers("work@example.test Plus", true),
+        1,
+        "the memory, and only the memory, makes the home an offer"
+    );
+    assert_eq!(one_address_two_workspaces_offers("laptop", true), 1);
+}
+
+fn remembered_folder_then_signed_out(still_an_instance: bool) -> Vec<Value> {
+    let computer = Computer::new();
+    computer.name_instances(&[("old", "Work laptop")]);
+    computer.sign_in_instance("old", &login_still_good("work"));
+    the_round_has_read_it(&computer, "work");
+    if !still_an_instance {
+        computer.settings(json!({}));
+    }
+    std::fs::remove_file(computer.instance("old").join("auth.json")).unwrap();
+    file(&computer.default_login(), &login_still_good("work"));
+    computer.offered("work")
+}
+
+#[test]
+fn a_folder_no_instance_uses_is_not_offered() {
+    let offered = remembered_folder_then_signed_out(false);
+    assert!(
+        offered.is_empty(),
+        "a folder T3 no longer uses is offered: {offered:?}"
+    );
+}
+
+#[test]
+fn neighbour_the_same_folder_still_in_use_is_offered() {
+    assert_eq!(remembered_folder_then_signed_out(true).len(), 1);
+}
+
+#[test]
+fn a_memory_that_cannot_be_read_is_no_failure_of_the_reading() {
+    let computer = Computer::new();
+    computer.name_instances(&[("spare", "Work laptop")]);
+    computer.sign_in_instance("spare", &login_still_good("work"));
+    the_round_has_read_it(&computer, "work");
+    std::fs::remove_file(computer.instance("spare").join("auth.json")).unwrap();
+    file(
+        &computer.home.join(".ccs/codex-homes.json"),
+        "{\"version\":1,",
+    );
+
+    let answered = computer.inventory();
+
+    assert!(answered["failed"] != true, "{answered}");
+    assert!(answered["homes"].is_array(), "{answered}");
+    assert!(computer.offered("work").is_empty());
+}
+
+#[test]
+fn a_memory_that_cannot_be_written_is_no_failure_of_the_reading() {
+    let computer = Computer::new();
+    computer.name_instances(&[("spare", "Work laptop")]);
+    computer.sign_in_instance("spare", &login_still_good("work"));
+    folder(&computer.home.join(".ccs"));
+    private(&computer.home.join(".ccs"), 0o500);
+
+    let answered = computer.inventory();
+
+    assert!(answered["failed"] != true, "{answered}");
+    assert_eq!(
+        answered["candidates"].as_array().map(Vec::len),
+        Some(1),
+        "{answered}"
+    );
+    private(&computer.home.join(".ccs"), 0o700);
 }

@@ -757,7 +757,7 @@ pub(crate) async fn execute(request: &Value, adapter: &mut impl Adapter, now: i6
                         let needs_sign_in = offer["needsSignIn"].as_bool()?;
                         let proof = offer["proof"]
                             .as_str()
-                            .filter(|proof| matches!(*proof, "login" | "memory" | "name"))?;
+                            .filter(|proof| matches!(*proof, "login" | "memory"))?;
                         Some(json!({
                             "identity": offer["identity"],
                             "needsSignIn": needs_sign_in,

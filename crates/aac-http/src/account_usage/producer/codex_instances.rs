@@ -30,6 +30,7 @@ pub(super) enum Unavailable {
     FallbackListUnreadable,
     FallbackComputersUnreadable(Vec<String>),
     NotListedThen(Box<Unavailable>),
+    LoginUnreadableThen(Box<Unavailable>),
     RouteRefused(aac_status::computers::RouteRefusal),
 }
 
@@ -68,6 +69,14 @@ impl Unavailable {
             Unavailable::NotListedThen(then) => {
                 return format!("{} {}", Unavailable::NotListed.message(), then.message()).into();
             }
+            Unavailable::LoginUnreadableThen(then) => {
+                return format!(
+                    "{} {}",
+                    Unavailable::LoginUnreadable.message(),
+                    then.message()
+                )
+                .into();
+            }
             Unavailable::RouteRefused(reason) => reason.message(),
         };
         message.into()
@@ -85,6 +94,7 @@ impl Unavailable {
             self,
             Unavailable::NotListed
                 | Unavailable::NotListedThen(_)
+                | Unavailable::LoginUnreadableThen(_)
                 | Unavailable::LoginUnreadable
                 | Unavailable::Held
                 | Unavailable::FallbackListUnreadable
@@ -317,13 +327,9 @@ pub(super) fn unavailable_row(
 
 pub(super) fn the_other_home_this_row_may_offer(
     inventory: Option<&Value>,
-    pins: &BTreeMap<String, CodexPin>,
     pin: &CodexPin,
     read: &str,
 ) -> Option<Value> {
-    let shared_address = pins.values().any(|other| {
-        other.identity != pin.identity && other.email.eq_ignore_ascii_case(&pin.email)
-    });
     inventory?
         .get("homes")?
         .as_array()?
@@ -334,7 +340,6 @@ pub(super) fn the_other_home_this_row_may_offer(
                     offers.iter().any(|offer| {
                         offer["needsSignIn"] == true
                             && offer["identity"].as_str() == Some(pin.identity.as_str())
-                            && !(shared_address && offer["proof"] == "name")
                     })
                 })
         })
@@ -542,26 +547,6 @@ mod tests {
         json!({"identity":key(identity),"needsSignIn":needs_sign_in,"proof":"login"})
     }
 
-    fn offer_proven(identity: char, needs_sign_in: bool, proof: &str) -> Value {
-        json!({"identity":key(identity),"needsSignIn":needs_sign_in,"proof":proof})
-    }
-
-    fn pins_of(entries: &[(char, &str)]) -> BTreeMap<String, CodexPin> {
-        entries
-            .iter()
-            .enumerate()
-            .map(|(index, (identity, email))| {
-                (
-                    format!("account-{index}"),
-                    CodexPin {
-                        identity: key(*identity),
-                        email: (*email).to_owned(),
-                    },
-                )
-            })
-            .collect()
-    }
-
     fn home(name: char, locator: char, kind: &str, offers: Vec<Value>) -> Value {
         json!({"key":key(name),"kind":kind,"locator":key(locator),"offers":offers})
     }
@@ -573,18 +558,16 @@ mod tests {
             home('2', 'b', "terminal", vec![offer('a', true)]),
         ]);
 
-        let pins = pins_of(&[('a', "work@example.test")]);
-        let chosen =
-            the_other_home_this_row_may_offer(listed.as_ref(), &pins, &pin('a'), &key('a'));
+        let chosen = the_other_home_this_row_may_offer(listed.as_ref(), &pin('a'), &key('a'));
 
         assert_eq!(chosen, Some(json!({"key":key('2'),"kind":"terminal"})));
         assert_eq!(
-            the_other_home_this_row_may_offer(listed.as_ref(), &pins, &pin('a'), &key('b')),
+            the_other_home_this_row_may_offer(listed.as_ref(), &pin('a'), &key('b')),
             None,
             "the home the row was read from is never the other home"
         );
         assert_eq!(
-            the_other_home_this_row_may_offer(listed.as_ref(), &pins, &pin('b'), &key('a')),
+            the_other_home_this_row_may_offer(listed.as_ref(), &pin('b'), &key('a')),
             None,
             "another account is offered nothing here"
         );
@@ -593,10 +576,9 @@ mod tests {
     #[test]
     fn a_home_no_account_claims_is_offered_to_nobody() {
         let listed = homes(vec![home('3', 'c', "t3", vec![])]);
-        let pins = pins_of(&[('a', "work@example.test")]);
 
         assert_eq!(
-            the_other_home_this_row_may_offer(listed.as_ref(), &pins, &pin('a'), &key('a')),
+            the_other_home_this_row_may_offer(listed.as_ref(), &pin('a'), &key('a')),
             None
         );
     }
@@ -657,43 +639,13 @@ mod tests {
     }
 
     #[test]
-    fn the_other_home_drops_a_name_offer_two_pins_share() {
-        let listed = homes(vec![home(
-            '2',
-            'b',
-            "terminal",
-            vec![offer_proven('a', true, "name")],
-        )]);
-        let shared = pins_of(&[('a', "work@example.test"), ('b', "work@example.test")]);
+    fn the_other_home_is_the_one_the_agent_offered() {
+        let listed = homes(vec![home('2', 'b', "terminal", vec![offer('a', true)])]);
 
         assert_eq!(
-            the_other_home_this_row_may_offer(listed.as_ref(), &shared, &pin('a'), &key('a')),
-            None
-        );
-        assert_eq!(
-            the_other_home_this_row_may_offer(
-                listed.as_ref(),
-                &pins_of(&[('a', "work@example.test")]),
-                &pin('a'),
-                &key('a')
-            ),
-            Some(json!({"key":key('2'),"kind":"terminal"}))
-        );
-    }
-
-    #[test]
-    fn neighbour_a_login_offer_survives_a_shared_address() {
-        let listed = homes(vec![home(
-            '2',
-            'b',
-            "terminal",
-            vec![offer_proven('a', true, "login")],
-        )]);
-        let shared = pins_of(&[('a', "work@example.test"), ('b', "work@example.test")]);
-
-        assert_eq!(
-            the_other_home_this_row_may_offer(listed.as_ref(), &shared, &pin('a'), &key('a')),
-            Some(json!({"key":key('2'),"kind":"terminal"}))
+            the_other_home_this_row_may_offer(listed.as_ref(), &pin('a'), &key('a')),
+            Some(json!({"key":key('2'),"kind":"terminal"})),
+            "the agent's own offer is the whole of the proof"
         );
     }
 

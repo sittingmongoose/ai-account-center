@@ -317,3 +317,41 @@ async fn codex_round_leaves_a_login_eight_days_from_its_end() {
     let (after, renewed) = round_after(LoginOn::AnotherComputer, 8 * 86_400).await;
     assert!(after >= 90 && !renewed, "{after} {renewed}");
 }
+
+async fn dashboard_row(terminal_ended: bool) -> Value {
+    let world = World::open(LoginOn::AnotherComputer).await;
+    if terminal_ended {
+        world.set_the_shared_login(&shared_login_ended_for_good());
+    }
+    let mut row = Value::Null;
+    for _ in 0..100 {
+        let answer = world.get("/api/accounts/dashboard").await;
+        row = answer["accounts"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|account| account["id"] == "codex:work")
+            .cloned()
+            .unwrap_or(Value::Null);
+        if row["host"].is_string() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+    row
+}
+
+#[tokio::test]
+async fn the_dashboard_answer_carries_the_other_home() {
+    let row = dashboard_row(true).await;
+    assert_eq!(row["otherHome"]["kind"], "terminal", "{row}");
+}
+
+#[tokio::test]
+async fn neighbour_the_dashboard_answer_has_no_other_home() {
+    let row = dashboard_row(false).await;
+    assert!(
+        row["host"].is_string() && row["otherHome"].is_null(),
+        "{row}"
+    );
+}

@@ -695,6 +695,19 @@ impl World {
         event["value"].clone()
     }
 
+    pub(crate) async fn get(&self, path: &str) -> Value {
+        let reply = self
+            .dashboard
+            .client
+            .get(format!("{}{path}", self.dashboard.base))
+            .header(header::COOKIE, &self.dashboard.cookie)
+            .send()
+            .await
+            .unwrap();
+        let body = reply.bytes().await.unwrap();
+        serde_json::from_slice(&body).unwrap_or(Value::Null)
+    }
+
     pub(crate) async fn post(&self, path: &str) -> (StatusCode, Value) {
         self.send(path, json!({})).await
     }

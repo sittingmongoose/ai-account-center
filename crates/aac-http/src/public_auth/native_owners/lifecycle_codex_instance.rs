@@ -133,11 +133,11 @@ pub(super) async fn locate(
             Some(route.id),
         )
     };
+    let shared_address = pins.values().any(|other| {
+        other.identity != pin.identity && other.email.eq_ignore_ascii_case(&pin.email)
+    });
     if let Some(key) = &home_key {
-        let shared_address = pins.values().any(|other| {
-            other.identity != pin.identity && other.email.eq_ignore_ascii_case(&pin.email)
-        });
-        let offer = usage
+        usage
             .producer
             .codex_homes(platform, elsewhere.as_deref())
             .await
@@ -160,17 +160,13 @@ pub(super) async fn locate(
                     "This home no longer offers a sign-in to this Codex account. Reload and try again.",
                 )
             })?;
-        if offer["proof"] == "name" && shared_address {
-            return Err(error(
-                409,
-                "codex_address_ambiguous",
-                "Two Codex accounts use this address, so AAC cannot tell which one this home belongs to. Sign in again without choosing a home, or remove one of the two accounts.",
-            ));
-        }
     }
     let mut account = json!({"identity": pin.identity, "email": pin.email});
     if let Some(home_key) = home_key {
         account["homeKey"] = json!(home_key);
+    }
+    if shared_address {
+        account["sharesTheAddress"] = json!(true);
     }
     Ok(Instance {
         name: name.to_owned(),

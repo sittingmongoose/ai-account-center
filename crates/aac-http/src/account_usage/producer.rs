@@ -190,6 +190,9 @@ impl<'a> CodexFound<'a> {
             (Err(Unavailable::LoginUnreadable), Err(Unavailable::NoLogin)) => {
                 Err(Unavailable::LoginUnreadable)
             }
+            (Err(Unavailable::LoginUnreadable), Err(why)) => {
+                Err(Unavailable::LoginUnreadableThen(Box::new(why)))
+            }
             (Err(Unavailable::NotListed), Err(why)) => Err(why.after_unlisted_primary()),
             (Err(_), Err(why)) => Err(why),
         }
@@ -1028,7 +1031,6 @@ impl Producer {
                             .await;
                         let other_home = codex_instances::the_other_home_this_row_may_offer(
                             renewed.inventory.as_ref().or(current.as_ref()),
-                            pins,
                             pin,
                             read_locator(&renewed.login),
                         );
@@ -4427,5 +4429,88 @@ for line in sys.stdin:
                 .expect("message")
                 .contains("Pinned in step 3 but missing from the profile list")
         );
+    }
+
+    async fn kept_then_signed_out_at_home_then_read_on_nas1(kept_from: &'static str) -> Value {
+        let dir = tempfile::tempdir().expect("fixture root");
+        let mut producer = codex_fallback_producer_owned(dir.path(), collection_owners());
+        let pins = [("work", 'a')];
+        let (first, _) = outage_pass(&mut producer, &pins, move |host, verb, args| match verb {
+            "failover-inventory" if host == kept_from => {
+                outage_inventory(vec![outage_login('a', '5')])
+            }
+            "failover-inventory" => outage_inventory(vec![]),
+            "failover-collect" => outage_collect(args, None, 18.0, "2026-11-29T14:00:00.000Z"),
+            _ => Err("not in this case"),
+        })
+        .await;
+        assert_eq!(first[0]["host"], kept_from, "{}", first[0]);
+        let (second, _) = outage_pass(&mut producer, &pins, |host, verb, args| match verb {
+            "failover-inventory" if host == "nas1" => Ok(json!({
+                "version": 1,
+                "action": "inventory",
+                "candidates": [outage_login('a', '5')],
+                "homes": [{"key": "2".repeat(64), "kind": "terminal", "locator": "7".repeat(64),
+                    "offers": [{"identity": "a".repeat(64), "needsSignIn": true, "proof": "login"}]}],
+            })),
+            "failover-inventory" => outage_inventory(vec![]),
+            "failover-collect" => outage_collect(args, Some("unavailable"), 0.0, ""),
+            _ => Err("fixture computer unavailable"),
+        })
+        .await;
+        second[0].clone()
+    }
+
+    #[tokio::test]
+    async fn a_note_kept_from_home_is_not_put_under_nas1s_name() {
+        let row = kept_then_signed_out_at_home_then_read_on_nas1("ubuntu").await;
+        assert!(row["otherHome"].is_null() || row["host"] == "nas1", "{row}");
+    }
+
+    #[tokio::test]
+    async fn neighbour_nas1s_note_stays_under_nas1s_name() {
+        let row = kept_then_signed_out_at_home_then_read_on_nas1("nas1").await;
+        assert_eq!(row["host"], "nas1", "{row}");
+        assert_eq!(row["otherHome"]["kind"], "terminal", "{row}");
+    }
+
+    async fn only_login_damaged_on_the_t3_computer(one_other_is_silent: bool) -> Value {
+        let dir = tempfile::tempdir().expect("fixture root");
+        let (rows, calls) =
+            outage_rows(dir.path(), &[("work", 'a')], move |host, verb, _| {
+                match (host, verb) {
+                    ("ubuntu", "failover-inventory") => Ok(json!({
+                        "version": 1,
+                        "action": "inventory",
+                        "candidates": [],
+                        "unreadable": ["d".repeat(64)],
+                    })),
+                    ("nas1", "failover-inventory") if one_other_is_silent => {
+                        Err("fixture computer unavailable")
+                    }
+                    (_, "failover-inventory") => outage_inventory(vec![]),
+                    _ => panic!("unexpected call {host} {verb}"),
+                }
+            })
+            .await;
+        assert!(!calls.is_empty());
+        rows[0].clone()
+    }
+
+    #[tokio::test]
+    async fn damage_is_still_said_when_another_computer_is_silent() {
+        let row = only_login_damaged_on_the_t3_computer(true).await;
+        let said = row["message"].as_str().unwrap_or_default();
+        assert!(
+            said.contains("cannot be read") || said.contains("Ubuntu"),
+            "{row}"
+        );
+    }
+
+    #[tokio::test]
+    async fn neighbour_every_other_computer_answers_and_the_damage_is_said() {
+        let row = only_login_damaged_on_the_t3_computer(false).await;
+        let said = row["message"].as_str().unwrap_or_default();
+        assert!(said.contains("cannot be read"), "{row}");
     }
 }

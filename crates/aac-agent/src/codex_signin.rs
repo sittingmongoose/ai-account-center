@@ -1,8 +1,9 @@
 use crate::{
     codex_reset::installed_codex,
     failover::{
-        SignInHome, codex_login_damaged, codex_login_file, codex_sign_in_home,
-        the_home_a_page_named_while_it_still_offers_that_account,
+        SignInHome, WhatAHomeHolds, aac_may_write_here, codex_login_file, codex_sign_in_home,
+        the_home_a_page_named_while_it_still_offers_that_account, what_a_home_holds,
+        what_the_file_holds,
     },
 };
 use aac_core::{
@@ -42,6 +43,9 @@ struct Args {
     home_key: Option<String>,
     home_dir: Option<PathBuf>,
     ccs_dir: Option<PathBuf>,
+    /// Set only when another Codex account of this computer has the same address: a name then
+    /// cannot tell the two apart.
+    shares_the_address: Option<bool>,
 }
 
 struct SignIn {
@@ -49,6 +53,7 @@ struct SignIn {
     identity: String,
     email: String,
     home_key: Option<String>,
+    shares_the_address: bool,
     home: PathBuf,
     ccs: PathBuf,
 }
@@ -82,6 +87,7 @@ pub(crate) fn run(args: &Value) -> Result<Value, Failure> {
         identity: args.identity,
         email: args.email,
         home_key: args.home_key,
+        shares_the_address: args.shares_the_address == Some(true),
         home,
         ccs,
     };
@@ -110,7 +116,13 @@ impl SignIn {
             )
             .ok_or(ErrorCode::InstanceMissing);
         }
-        match codex_sign_in_home(&self.home, &self.ccs, &self.identity, &self.email) {
+        match codex_sign_in_home(
+            &self.home,
+            &self.ccs,
+            &self.identity,
+            &self.email,
+            self.shares_the_address,
+        ) {
             SignInHome::Found(folder) => Ok(folder),
             SignInHome::Unknown => Err(ErrorCode::InstanceMissing),
             SignInHome::Unreadable => Err(ErrorCode::LoginsUnreadable),
@@ -129,8 +141,14 @@ impl SignIn {
             Some(&self.identity),
             UtcMs::now()?.get(),
         )?;
-        if let Err(code) = self.target() {
-            return Ok(refused(code));
+        match self.target() {
+            Ok(folder) => {
+                if !aac_may_write_here(&what_a_home_holds(&folder, &self.ccs), Some(&self.identity))
+                {
+                    return Ok(refused(ErrorCode::InstanceMissing));
+                }
+            }
+            Err(code) => return Ok(refused(code)),
         }
         let path = std::env::var_os("PATH");
         let Some(codex) = installed_codex(&self.home, path.as_deref()) else {
@@ -176,12 +194,17 @@ impl SignIn {
             Ok(folder) => folder,
             Err(code) => return refused(code),
         };
-        let replaced = profile_writes::replace_codex_login(&target, |current| match current {
-            None => Some(staged),
-            Some(current) if codex_login_damaged(current) => Some(staged),
-            Some(current) => codex_login_file(current)
-                .filter(|current| current.identity == self.identity)
-                .and_then(|_| with_saved_accounts(staged, current)),
+        let replaced = profile_writes::replace_codex_login(&target, |current| {
+            let holds = what_the_file_holds(current);
+            if !aac_may_write_here(&holds, Some(&self.identity)) {
+                return None;
+            }
+            match (current, &holds) {
+                (Some(current), WhatAHomeHolds::Held(_)) => {
+                    with_saved_accounts(staged.clone(), current)
+                }
+                _ => Some(staged.clone()),
+            }
         });
         match replaced {
             Ok(true) => json!({"status": "ok", "email": login.email, "plan": login.plan}),

@@ -12,7 +12,7 @@ pub(crate) fn unreadable_desktop_profiles(
     claude::unreadable_desktop_profiles(home, ccs, decrypt)
 }
 pub(crate) mod dispatch;
-use crate::{files, proof};
+use crate::{codex_renew, files, proof};
 use aac_core::Failure;
 use aac_files::read::{Ancestors, Mode, Owner, ReadPolicy};
 use base64::Engine;
@@ -777,6 +777,7 @@ pub(crate) fn codex_sign_in_home(
     ccs: &Path,
     identity: &str,
     address: &str,
+    shares_the_address: bool,
 ) -> SignInHome {
     let Some(logins) = captured_logins(home, ccs, identity, Damaged::Skipped) else {
         return SignInHome::Unreadable;
@@ -791,7 +792,8 @@ pub(crate) fn codex_sign_in_home(
     if let (true, Some(folder)) = (in_an_instance_home, &first) {
         return SignInHome::Found(folder.clone());
     }
-    let Some(signed_out) = proof::scope_opt(|| signed_out_t3_home(home, ccs, identity, address))
+    let Some(signed_out) =
+        proof::scope_opt(|| signed_out_t3_home(home, ccs, identity, address, shares_the_address))
     else {
         return SignInHome::Unreadable;
     };
@@ -808,59 +810,76 @@ enum SignedOut {
     TheOnlyUnnamed(PathBuf),
 }
 
-fn signed_out_t3_home(home: &Path, ccs: &Path, identity: &str, address: &str) -> Option<SignedOut> {
-    let homes = codex_homes_here(home, ccs, Some((identity, address)))?;
-    let written: Vec<(PathBuf, String)> = t3_instances(home, ccs, "codex")
-        .into_iter()
-        .map(|instance| {
-            (
-                home_of_instance(home, "codex", &instance),
-                instance.name.clone(),
-            )
-        })
-        .collect();
+/// What a name says about the address it belongs to: `None` when it names no address at all.
+fn names_address(label: &str, address: &str) -> Option<bool> {
+    let addresses = addresses_in(label);
+    (!addresses.is_empty()).then(|| {
+        addresses
+            .iter()
+            .any(|held| held.eq_ignore_ascii_case(address))
+    })
+}
+
+/// An instance's home AAC may sign into for `identity`: the home this account was last seen in
+/// first, then the one home named for its address, then the one instance the computer has.
+fn signed_out_t3_home(
+    home: &Path,
+    ccs: &Path,
+    identity: &str,
+    address: &str,
+    shares_the_address: bool,
+) -> Option<SignedOut> {
+    let now = aac_core::UtcMs::now().ok().map(|clock| clock.get() as i64);
+    let read = read_codex_homes(home, ccs, now)?;
+    let seen = codex_renew::seen_homes(&home.join(".ccs"));
+    let holds_a_login = read
+        .iter()
+        .any(|read| matches!(&read.state, WhatAHomeHolds::Held(held) if held.identity == identity));
+    let mut remembered = BTreeSet::new();
     let mut named = BTreeSet::new();
     let mut unnamed = BTreeSet::new();
-    for home in &homes.list {
-        let names: Vec<String> = written
+    let nowhere = WhatAHomeHolds::NoFolder;
+    for (folder, name) in written_homes(home, ccs) {
+        let holds = read
             .iter()
-            .filter(|(folder, _)| folder == &home.folder)
-            .map(|(_, name)| name.clone())
-            .collect();
-        if names.is_empty() {
+            .find(|read| read.folder == folder)
+            .map_or(&nowhere, |read| &read.state);
+        if !aac_may_write_here(holds, None) {
             continue;
         }
-        match &home.holds {
-            WhatAHomeHolds::NoFolder
-            | WhatAHomeHolds::Held(_)
-            | WhatAHomeHolds::Unreadable { replaceable: false } => continue,
-            WhatAHomeHolds::Keyed
-            | WhatAHomeHolds::NoFile
-            | WhatAHomeHolds::Empty
-            | WhatAHomeHolds::Unreadable { replaceable: true } => {}
+        match seen.get(&codex_renew::tag_of(&folder.join("auth.json"))) {
+            Some(seen) if seen.identity != identity => continue,
+            Some(_) => {
+                remembered.insert(folder);
+                continue;
+            }
+            None => {}
         }
-        match home.offer.as_ref() {
-            Some(offer) if offer.identity == identity => {
-                named.insert(home.folder.clone());
+        match names_address(&name, address) {
+            Some(true) => {
+                named.insert(folder);
             }
-            Some(_) => {}
-            None => {
-                let addressed = names
-                    .iter()
-                    .any(|name| addresses_in(name).iter().any(|held| !held.is_empty()));
-                if matches!(home.holds, WhatAHomeHolds::NoFile) && !addressed {
-                    unnamed.insert(home.folder.clone());
-                }
+            None if matches!(holds, WhatAHomeHolds::NoFile) => {
+                unnamed.insert(folder);
             }
+            _ => {}
         }
     }
-    let (candidates, found): (_, fn(PathBuf) -> SignedOut) = if named.is_empty() {
-        (unnamed, SignedOut::TheOnlyUnnamed)
-    } else {
-        (named, SignedOut::NamedForTheAccount)
-    };
+    if !remembered.is_empty() {
+        return (remembered.len() == 1)
+            .then(|| remembered.into_iter().next())
+            .flatten()
+            .map(SignedOut::NamedForTheAccount);
+    }
+    let (candidates, found): (_, fn(PathBuf) -> SignedOut) =
+        if named.is_empty() || (shares_the_address && holds_a_login) {
+            (unnamed, SignedOut::TheOnlyUnnamed)
+        } else {
+            (named, SignedOut::NamedForTheAccount)
+        };
     (candidates.len() == 1)
-        .then(|| candidates.into_iter().next())?
+        .then(|| candidates.into_iter().next())
+        .flatten()
         .map(found)
 }
 
@@ -936,12 +955,13 @@ pub(crate) struct CodexInventory {
 pub(crate) fn codex_inventory(home: &Path, ccs: &Path) -> Option<CodexInventory> {
     let now = aac_core::UtcMs::now().ok().map(|clock| clock.get() as i64);
     let read = read_codex_homes(home, ccs, now)?;
+    remember_what_was_seen(home, &read);
     let candidates = captured_of_codex(&read)
         .into_iter()
         .map(|captured| captured.row)
         .collect();
     let logins = factual_logins_of_codex(&read);
-    let homes = codex_homes(home, ccs, read, None);
+    let homes = codex_homes(home, ccs, read);
     Some(CodexInventory {
         candidates,
         logins,
@@ -949,13 +969,17 @@ pub(crate) fn codex_inventory(home: &Path, ccs: &Path) -> Option<CodexInventory>
     })
 }
 
-enum WhatAHomeHolds {
+pub(crate) enum WhatAHomeHolds {
     Held(Box<HeldHome>),
     Keyed,
     NoFolder,
     NoFile,
     Empty,
-    Unreadable { replaceable: bool },
+    /// Tokens whose account cannot be read: no login, and no proof of whose home this is.
+    Unaccounted,
+    Unreadable {
+        replaceable: bool,
+    },
 }
 
 struct HeldHome {
@@ -1026,11 +1050,11 @@ enum CodexMode {
     AKey,
 }
 
-fn codex_home_state(raw: &Value, folder: &Path, ccs: &Path, now: Option<i64>) -> WhatAHomeHolds {
-    let tokens = &raw["tokens"];
+fn what_the_bytes_hold(raw: &Value, now: Option<i64>) -> WhatAHomeHolds {
     if matches!(what_codex_uses(raw), CodexMode::AKey) {
         return WhatAHomeHolds::Keyed;
     }
+    let tokens = &raw["tokens"];
     let has_tokens = tokens.as_object().is_some_and(|tokens| {
         ["id_token", "access_token"].iter().any(|field| {
             tokens
@@ -1042,8 +1066,10 @@ fn codex_home_state(raw: &Value, folder: &Path, ccs: &Path, now: Option<i64>) ->
     if !has_tokens {
         return WhatAHomeHolds::Empty;
     }
-    let Some(login) = proof::scope_opt(|| codex_principal(raw)).flatten() else {
-        return WhatAHomeHolds::Unreadable { replaceable: true };
+    let login = match proof::scope_opt(|| codex_principal(raw)) {
+        Some(Some(login)) => login,
+        Some(None) => return WhatAHomeHolds::Unaccounted,
+        None => return WhatAHomeHolds::Unreadable { replaceable: true },
     };
     let (ends_at, renewable) = login_facts(tokens);
     WhatAHomeHolds::Held(Box::new(HeldHome {
@@ -1059,14 +1085,7 @@ fn codex_home_state(raw: &Value, folder: &Path, ccs: &Path, now: Option<i64>) ->
         tokens: tokens.clone(),
         ended: now.is_some_and(|now| ends_at.is_some_and(|ends| ends <= now)),
         renewable,
-        refused: ends_at.is_some_and(|expires| {
-            crate::codex_renew::the_memory_refused_this_login(
-                ccs,
-                folder,
-                expires,
-                raw["last_refresh"].as_str(),
-            )
-        }),
+        refused: false,
     }))
 }
 
@@ -1090,7 +1109,40 @@ fn read_codex_home(folder: &Path, ccs: &Path, now: Option<i64>) -> WhatAHomeHold
     let Some(raw) = proof::scope_opt(|| object(&bytes, CORE_CAP)).flatten() else {
         return WhatAHomeHolds::Unreadable { replaceable: true };
     };
-    codex_home_state(&raw, folder, ccs, now)
+    let mut holds = what_the_bytes_hold(&raw, now);
+    if let WhatAHomeHolds::Held(held) = &mut holds {
+        held.refused = login_facts(&held.tokens).0.is_some_and(|expires| {
+            codex_renew::the_memory_refused_this_login(
+                ccs,
+                folder,
+                expires,
+                held.last_refresh.as_deref(),
+            )
+        });
+    }
+    holds
+}
+
+/// Writes down the login this reading saw in each home, so a later one can say whose it is; a
+/// write that fails is no reading's failure.
+fn remember_what_was_seen(home: &Path, read: &[ReadHome]) {
+    let seen: Vec<codex_renew::SeenHome> = read
+        .iter()
+        .filter_map(|read| match &read.state {
+            WhatAHomeHolds::Held(held) => Some(codex_renew::SeenHome {
+                folder: read.folder.clone(),
+                identity: held.identity.clone(),
+                address: held.address.clone(),
+            }),
+            WhatAHomeHolds::Keyed
+            | WhatAHomeHolds::NoFolder
+            | WhatAHomeHolds::NoFile
+            | WhatAHomeHolds::Empty
+            | WhatAHomeHolds::Unaccounted
+            | WhatAHomeHolds::Unreadable { .. } => None,
+        })
+        .collect();
+    codex_renew::remember_seen_homes(&home.join(".ccs"), &seen);
 }
 
 fn read_codex_homes(home: &Path, ccs: &Path, now: Option<i64>) -> Option<Vec<ReadHome>> {
@@ -1139,9 +1191,12 @@ fn captured_codex(home: &Path, ccs: &Path, damaged: Damaged) -> Option<Vec<Captu
     let now = aac_core::UtcMs::now().ok().map(|clock| clock.get() as i64);
     let homes = read_codex_homes(home, ccs, now)?;
     if damaged == Damaged::Refuses
-        && homes
-            .iter()
-            .any(|read| matches!(read.state, WhatAHomeHolds::Unreadable { .. }))
+        && homes.iter().any(|read| {
+            matches!(
+                read.state,
+                WhatAHomeHolds::Unreadable { replaceable: false }
+            )
+        })
     {
         return None;
     }
@@ -1470,95 +1525,73 @@ fn addresses_in(label: &str) -> Vec<String> {
         .collect()
 }
 
-fn home_account(
-    state: &WhatAHomeHolds,
-    names: &[String],
-    all_names: &[String],
-    known: &[(String, String)],
-    remembered: Option<(String, String)>,
-) -> Option<(String, &'static str)> {
-    match state {
-        WhatAHomeHolds::Held(held) => return Some((held.identity.clone(), "login")),
-        WhatAHomeHolds::Keyed | WhatAHomeHolds::NoFolder => return None,
-        WhatAHomeHolds::NoFile | WhatAHomeHolds::Empty => {}
-        WhatAHomeHolds::Unreadable { replaceable: false } => return None,
-        WhatAHomeHolds::Unreadable { replaceable: true } => {}
-    }
-    let mut addresses: Vec<String> = names
-        .iter()
-        .flat_map(|name| addresses_in(name))
-        .map(|address| address.to_lowercase())
-        .collect();
-    addresses.sort();
-    addresses.dedup();
-    if let Some((identity, address)) = &remembered
-        && addresses
-            .iter()
-            .all(|named| named.eq_ignore_ascii_case(address))
-    {
-        return Some((identity.clone(), "memory"));
-    }
-    if names.len() != 1 || addresses.len() != 1 {
-        return None;
-    }
-    let mut candidates: Vec<String> = known
-        .iter()
-        .filter(|(address, _)| addresses[0].eq_ignore_ascii_case(address))
-        .map(|(_, identity)| identity.clone())
-        .collect();
-    candidates.sort();
-    candidates.dedup();
-    let carried = all_names
-        .iter()
-        .filter(|name| {
-            addresses_in(name)
-                .iter()
-                .any(|named| named.eq_ignore_ascii_case(&addresses[0]))
-        })
-        .count();
-    (candidates.len() == 1 && carried == 1).then(|| (candidates[0].clone(), "name"))
-}
-
-fn home_needs_signin(state: &WhatAHomeHolds) -> bool {
-    match state {
-        WhatAHomeHolds::Held(held) => held.ended && (held.refused || !held.renewable),
-        WhatAHomeHolds::Keyed
-        | WhatAHomeHolds::NoFolder
-        | WhatAHomeHolds::NoFile
-        | WhatAHomeHolds::Empty
-        | WhatAHomeHolds::Unreadable { .. } => true,
+/// Whether AAC may replace a home's login file: the one answer `prepare`, an offer and `install`
+/// all ask, asked of what the home holds.
+pub(crate) fn aac_may_write_here(holds: &WhatAHomeHolds, identity: Option<&str>) -> bool {
+    match holds {
+        WhatAHomeHolds::Held(held) => identity == Some(held.identity.as_str()),
+        WhatAHomeHolds::NoFile | WhatAHomeHolds::Empty | WhatAHomeHolds::Unaccounted => true,
+        WhatAHomeHolds::Unreadable { replaceable } => *replaceable,
+        WhatAHomeHolds::Keyed | WhatAHomeHolds::NoFolder => false,
     }
 }
 
-fn codex_homes_here(home: &Path, ccs: &Path, asked: Option<(&str, &str)>) -> Option<CodexHomes> {
+/// What a login file holds, from its bytes alone: no bytes, no file.
+pub(crate) fn what_the_file_holds(bytes: Option<&[u8]>) -> WhatAHomeHolds {
+    let Some(bytes) = bytes else {
+        return WhatAHomeHolds::NoFile;
+    };
+    let Some(raw) = proof::scope_opt(|| object(bytes, CORE_CAP)).flatten() else {
+        return WhatAHomeHolds::Unreadable { replaceable: true };
+    };
+    what_the_bytes_hold(&raw, None)
+}
+
+/// What the home at `folder` holds now, asked the way the reading asks it.
+pub(crate) fn what_a_home_holds(folder: &Path, ccs: &Path) -> WhatAHomeHolds {
     let now = aac_core::UtcMs::now().ok().map(|clock| clock.get() as i64);
-    let read = read_codex_homes(home, ccs, now)?;
-    Some(codex_homes(home, ccs, read, asked))
+    proof::scope_opt(|| read_codex_home(folder, ccs, now))
+        .unwrap_or(WhatAHomeHolds::Unreadable { replaceable: false })
 }
 
-fn codex_homes(
-    home: &Path,
-    ccs: &Path,
-    read: Vec<ReadHome>,
-    asked: Option<(&str, &str)>,
-) -> CodexHomes {
-    let mut known: Vec<(String, String)> = read
-        .iter()
-        .filter_map(|read| match &read.state {
-            WhatAHomeHolds::Held(held) => Some((held.address.clone(), held.identity.clone())),
-            WhatAHomeHolds::Keyed
-            | WhatAHomeHolds::NoFolder
-            | WhatAHomeHolds::NoFile
-            | WhatAHomeHolds::Empty
-            | WhatAHomeHolds::Unreadable { .. } => None,
-        })
-        .collect();
-    if let Some(asked) = asked {
-        known.push((asked.1.to_lowercase(), asked.0.to_owned()));
+/// The homes T3's settings write, each with the name of the instance that writes it.
+fn written_homes(home: &Path, ccs: &Path) -> Vec<(PathBuf, String)> {
+    t3_instances(home, ccs, "codex")
+        .into_iter()
+        .map(|instance| (home_of_instance(home, "codex", &instance), instance.name))
+        .collect()
+}
+
+/// A home is offered to an account when an instance writes there, AAC may write there, and that
+/// account was the last one seen in it; an ended login that cannot be renewed is offered by its
+/// own identity. A name is no evidence for an offer.
+fn offer_of(
+    holds: &WhatAHomeHolds,
+    written: bool,
+    seen: Option<&codex_renew::SeenHome>,
+) -> Option<AccountAHomeMayServe> {
+    if let WhatAHomeHolds::Held(held) = holds
+        && held.ended
+        && (held.refused || !held.renewable)
+    {
+        return Some(AccountAHomeMayServe {
+            identity: held.identity.clone(),
+            needs_signin: true,
+            proof: "login",
+        });
     }
-    known.sort();
-    known.dedup();
+    let seen = seen.filter(|_| written && aac_may_write_here(holds, None))?;
+    Some(AccountAHomeMayServe {
+        identity: seen.identity.clone(),
+        needs_signin: true,
+        proof: "memory",
+    })
+}
+
+fn codex_homes(home: &Path, ccs: &Path, read: Vec<ReadHome>) -> CodexHomes {
     let terminal = home.join(".codex");
+    let seen = codex_renew::seen_homes(&home.join(".ccs"));
+    let written = written_homes(home, ccs);
     let mut folders: Vec<PathBuf> = vec![terminal.clone()];
     for read in &read {
         if read
@@ -1570,22 +1603,17 @@ fn codex_homes(
             folders.push(read.folder.clone());
         }
     }
-    let mut all_names: Vec<String> = Vec::new();
-    let mut written: Vec<(PathBuf, String)> = Vec::new();
-    for instance in t3_instances(home, ccs, "codex") {
-        all_names.push(instance.name.clone());
-        written.push((
-            home_of_instance(home, "codex", &instance),
-            instance.name.clone(),
-        ));
-    }
     let mut list: Vec<AHomeAndTheAccountsItOffers> = Vec::new();
     let mut unreadable: Vec<String> = Vec::new();
     let mut damaged_saved_home_selectors: Vec<String> = read
         .iter()
-        .filter(|read| matches!(read.state, WhatAHomeHolds::Unreadable { .. }))
+        .filter(|read| {
+            matches!(
+                read.state,
+                WhatAHomeHolds::Unreadable { .. } | WhatAHomeHolds::Unaccounted
+            )
+        })
         .flat_map(|read| read.selectors.iter())
-        .filter(|selector| *selector != "t3" && *selector != "discover")
         .cloned()
         .collect();
     let mut read: std::collections::BTreeMap<PathBuf, ReadHome> = read
@@ -1596,26 +1624,17 @@ fn codex_homes(
         let Some(here) = read.remove(folder) else {
             continue;
         };
-        let names: Vec<String> = written
-            .iter()
-            .filter(|(written, _)| written == folder)
-            .map(|(_, name)| name.clone())
-            .collect();
-        let remembered = match &here.state {
-            WhatAHomeHolds::NoFile | WhatAHomeHolds::Empty | WhatAHomeHolds::Unreadable { .. } => {
-                crate::codex_renew::home_account(ccs, folder)
-            }
-            WhatAHomeHolds::Held(_) | WhatAHomeHolds::Keyed | WhatAHomeHolds::NoFolder => None,
-        };
-        let offer = home_account(&here.state, &names, &all_names, &known, remembered).map(
-            |(identity, proof)| AccountAHomeMayServe {
-                identity,
-                proof,
-                needs_signin: home_needs_signin(&here.state),
-            },
+        let written_here = written.iter().any(|(written, _)| written == folder);
+        let offer = offer_of(
+            &here.state,
+            written_here,
+            seen.get(&codex_renew::tag_of(&folder.join("auth.json"))),
         );
         let key = the_key_a_page_names_a_home_back_by(folder);
-        if matches!(&here.state, WhatAHomeHolds::Unreadable { .. }) {
+        if matches!(
+            &here.state,
+            WhatAHomeHolds::Unreadable { .. } | WhatAHomeHolds::Unaccounted
+        ) {
             unreadable.push(key.clone());
         }
         list.push(AHomeAndTheAccountsItOffers {
@@ -1668,7 +1687,8 @@ pub(crate) fn the_home_a_page_named_while_it_still_offers_that_account(
     key: &str,
     identity: &str,
 ) -> Option<PathBuf> {
-    codex_homes_here(home, ccs, None)?
+    let now = aac_core::UtcMs::now().ok().map(|clock| clock.get() as i64);
+    codex_homes(home, ccs, read_codex_homes(home, ccs, now)?)
         .list
         .into_iter()
         .find(|home| {

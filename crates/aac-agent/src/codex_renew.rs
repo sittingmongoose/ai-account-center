@@ -103,8 +103,6 @@ struct RenewState {
     renewed_end: Option<i64>,
     renewed_login: Option<String>,
     renewed_at: Option<i64>,
-    identity: Option<String>,
-    address: Option<String>,
 }
 
 impl RenewState {
@@ -128,8 +126,6 @@ impl RenewState {
             renewed_end: raw["renewedEnd"].as_i64(),
             renewed_login: raw["renewedLogin"].as_str().map(str::to_owned),
             renewed_at: raw["renewedAt"].as_i64(),
-            identity: raw["identity"].as_str().map(str::to_owned),
-            address: raw["address"].as_str().map(str::to_owned),
         }
     }
 
@@ -143,8 +139,6 @@ impl RenewState {
             "renewedEnd": self.renewed_end,
             "renewedLogin": self.renewed_login,
             "renewedAt": self.renewed_at,
-            "identity": self.identity,
-            "address": self.address,
         });
         let text = format!("{body}\n");
         let _ = aac_files::share::write_atomically(parent, name, &text, 0o600);
@@ -168,14 +162,6 @@ impl RenewState {
         self.renewed_end = Some(after.expires);
         self.renewed_login = after.last_refresh.clone();
         self.renewed_at = Some(now);
-    }
-
-    fn forgot_the_renewal_kept_the_identity(&mut self) {
-        let identity = self.identity.take();
-        let address = self.address.take();
-        *self = Self::default();
-        self.identity = identity;
-        self.address = address;
     }
 
     fn waited(&mut self, now: i64) {
@@ -451,7 +437,7 @@ fn settle(before: &AuthFile, latest: &AuthFile, renewed: bool) -> Value {
     answer("signed-out", Some(latest.expires))
 }
 
-fn tag_of(auth: &Path) -> String {
+pub(crate) fn tag_of(auth: &Path) -> String {
     let resolved = std::fs::canonicalize(auth).unwrap_or_else(|_| auth.to_path_buf());
     #[cfg(unix)]
     let bytes = {
@@ -464,10 +450,74 @@ fn tag_of(auth: &Path) -> String {
     tag[..32].to_owned()
 }
 
-pub(crate) fn home_account(ccs: &Path, folder: &Path) -> Option<(String, String)> {
-    let auth = folder.join("auth.json");
-    let state = RenewState::read(&ccs.join(format!("codex-renew-{}.json", tag_of(&auth))));
-    Some((state.identity?, state.address?))
+/// A login the reading has seen in a home: who it was, and where that home is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct SeenHome {
+    pub(crate) folder: PathBuf,
+    pub(crate) identity: String,
+    pub(crate) address: String,
+}
+
+const SEEN_HOMES: &str = "codex-homes.json";
+
+/// The homes of this computer the reading has seen a login in, by home tag.
+pub(crate) fn seen_homes(data: &Path) -> std::collections::BTreeMap<String, SeenHome> {
+    let aac_files::read::Read::Bytes(bytes, _) =
+        aac_files::read::private_store(&data.join(SEEN_HOMES), MAX_STATE_BYTES)
+    else {
+        return std::collections::BTreeMap::new();
+    };
+    let Ok(raw) = serde_json::from_slice::<Value>(&bytes) else {
+        return std::collections::BTreeMap::new();
+    };
+    if raw["version"] != 1 {
+        return std::collections::BTreeMap::new();
+    }
+    raw["homes"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter_map(|(tag, home)| {
+            let seen = SeenHome {
+                folder: PathBuf::from(home["folder"].as_str()?),
+                identity: home["identity"].as_str()?.to_owned(),
+                address: home["address"].as_str()?.to_lowercase(),
+            };
+            (!seen.identity.is_empty() && !seen.address.is_empty()).then_some((tag.clone(), seen))
+        })
+        .collect()
+}
+
+/// Writes what the reading sees now, and only when it is not what the file says: a home that is
+/// gone from disk drops out, and a write that fails is no reading's failure.
+pub(crate) fn remember_seen_homes(data: &Path, homes: &[SeenHome]) -> bool {
+    let mut picture: std::collections::BTreeMap<String, SeenHome> = seen_homes(data)
+        .into_iter()
+        .filter(|(_, seen)| std::fs::metadata(&seen.folder).is_ok_and(|meta| meta.is_dir()))
+        .collect();
+    let before = picture.clone();
+    for seen in homes {
+        let tag = tag_of(&seen.folder.join("auth.json"));
+        picture.insert(tag, seen.clone());
+    }
+    if picture == before {
+        return false;
+    }
+    let homes: serde_json::Map<String, Value> = picture
+        .iter()
+        .map(|(tag, seen)| {
+            (
+                tag.clone(),
+                json!({
+                    "folder": seen.folder.to_string_lossy(),
+                    "identity": seen.identity,
+                    "address": seen.address,
+                }),
+            )
+        })
+        .collect();
+    let body = json!({"version": 1, "homes": homes});
+    aac_files::share::write_atomically(data, SEEN_HOMES, &format!("{body}\n"), 0o600).is_ok()
 }
 
 pub(crate) fn the_memory_refused_this_login(
@@ -515,16 +565,6 @@ fn renew(login: &ToolCodexLogin, ccs: &Path, terms: &Terms<'_>, others: &[String
     };
     let state_name = format!("codex-renew-{tag}.json");
     let mut state = RenewState::read(&terms.state_dir.join(&state_name));
-    if state.identity.as_deref() != Some(login.identity.as_str())
-        || !state
-            .address
-            .as_deref()
-            .is_some_and(|address| address.eq_ignore_ascii_case(&login.email))
-    {
-        state.identity = Some(login.identity.clone());
-        state.address = Some(login.email.to_lowercase());
-        state.write(terms.state_dir, &state_name);
-    }
     let Some(before) = AuthFile::snapshot(&auth, &login.folder) else {
         return failed("unreadable");
     };
@@ -607,7 +647,7 @@ fn renew(login: &ToolCodexLogin, ccs: &Path, terms: &Terms<'_>, others: &[String
             state.write(terms.state_dir, &state_name);
         }
         Some("renewed") => {
-            state.forgot_the_renewal_kept_the_identity();
+            *state = RenewState::default();
             state.write(terms.state_dir, &state_name);
         }
         Some("signed-out") => {
@@ -679,6 +719,14 @@ pub fn handle_at(
     if !read.email.eq_ignore_ascii_case(email) {
         return failed("identity-changed");
     }
+    remember_seen_homes(
+        &ccs,
+        &[SeenHome {
+            folder: read.folder.clone(),
+            identity: read.identity.clone(),
+            address: read.email.to_lowercase(),
+        }],
+    );
     let state_dir = state_root(&ccs);
     let overall = Instant::now() + limit;
     let logins = {

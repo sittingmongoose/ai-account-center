@@ -1026,7 +1026,7 @@ for line in sys.stdin:
             if verb == "failover-collect" {
                 count.fetch_add(1, Ordering::SeqCst);
             }
-            let mut answered = real(platform, alias, verb, args);
+            let mut answered = (*real)(platform, alias, verb, args);
             if verb == "failover-collect"
                 && let Ok(reply) = answered.as_mut()
                 && reply["sample"].is_object()
@@ -1182,5 +1182,53 @@ for line in sys.stdin:
         );
         let row = row_for(&half).await;
         assert_eq!(row["otherHome"]["kind"], "terminal", "{row}");
+    }
+
+    #[cfg(target_os = "linux")]
+    async fn renewed_then_listed_without(account_gone: bool) -> Value {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let half = Half::new(now() + 5 * DAY_MS, false);
+        let mut producer = half.producer();
+        let real = half.answers(false, &[]);
+        let renewed = Arc::new(AtomicBool::new(false));
+        let flag = renewed.clone();
+        producer.ask_fixture = Some(Arc::new(move |platform, alias, verb, args| {
+            if verb == "failover-inventory" && flag.load(Ordering::SeqCst) && account_gone {
+                return Ok(json!({"version":1,"action":"inventory","candidates":[]}));
+            }
+            let mut answered = real(platform, alias, verb, args);
+            if verb == "failover-collect"
+                && let Ok(reply) = answered.as_mut()
+                && reply["sample"].is_object()
+            {
+                reply["sample"] = outstanding_sample();
+            }
+            if verb == "codex-renew" {
+                flag.store(true, Ordering::SeqCst);
+            }
+            answered
+        }));
+        reading_row(&producer, &half.identity).await
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_login_gone_from_the_second_listing_is_a_plain_failure() {
+        let row = renewed_then_listed_without(true).await;
+        assert!(
+            !row["message"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("OpenAI refuses"),
+            "{row}"
+        );
+        assert_ne!(row["status"], "needs_sign_in", "{row}");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn neighbour_the_second_listing_holds_it() {
+        let row = renewed_then_listed_without(false).await;
+        assert_eq!(row["status"], "ok", "{row}");
     }
 }
