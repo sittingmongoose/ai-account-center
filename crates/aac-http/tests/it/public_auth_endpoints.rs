@@ -8,7 +8,7 @@
 #![cfg(unix)]
 #![allow(clippy::unwrap_used)]
 
-use aac_http::public_auth::{DashboardAuth, HubCache, PublicPeer};
+use aac_http::public_auth::{DashboardAuth, DashboardEvent, HubCache, PublicPeer};
 use axum::{
     Router,
     extract::Request,
@@ -17,6 +17,7 @@ use axum::{
     response::Response,
     routing::{any, get},
 };
+use futures_util::StreamExt;
 use hmac::{Hmac, KeyInit, Mac};
 use reqwest::{Client, Method, StatusCode, header};
 use serde_json::{Value, json};
@@ -35,8 +36,13 @@ use std::{
 };
 use tokio::{
     io::{AsyncBufReadExt, BufReader},
+    net::TcpStream,
     process::{Child, Command},
     task::JoinHandle,
+};
+use tokio_tungstenite::{
+    MaybeTlsStream, WebSocketStream, connect_async,
+    tungstenite::{Message, client::IntoClientRequest},
 };
 
 const PASSWORD: &str = "fixture-dashboard-password-1";
@@ -2571,6 +2577,106 @@ async fn auth_a_restart_on_a_full_list_keeps_the_same_browsers() {
     );
     assert_eq!(
         browser_answer(&srv, older.last().unwrap()).await,
+        StatusCode::OK
+    );
+    assert_eq!(browser_answer(&srv, &latest).await, StatusCode::OK);
+}
+
+type Page = WebSocketStream<MaybeTlsStream<TcpStream>>;
+
+async fn open_page(srv: &InProcessServer, cookie: &str) -> Page {
+    let mut upgrade = format!("ws://{}/ws", srv.addr)
+        .into_client_request()
+        .unwrap();
+    upgrade
+        .headers_mut()
+        .insert("cookie", cookie.parse().unwrap());
+    let (mut page, _) = connect_async(upgrade).await.unwrap();
+    srv.auth.events().publish(DashboardEvent::StatusChanged {});
+    assert_eq!(
+        page.next().await.unwrap().unwrap(),
+        Message::Text(r#"{"type":"status-changed"}"#.into()),
+        "the dashboard answers the page that just opened"
+    );
+    page
+}
+
+async fn page_is_open(srv: &InProcessServer, page: &mut Page, why: &str) {
+    srv.auth.events().publish(DashboardEvent::StatusChanged {});
+    assert_eq!(
+        page.next().await.unwrap().unwrap(),
+        Message::Text(r#"{"type":"status-changed"}"#.into()),
+        "{why}"
+    );
+}
+
+async fn close_page(mut page: Page) {
+    page.close(None).await.unwrap();
+    while let Some(answer) = page.next().await {
+        if matches!(answer, Ok(Message::Close(_)) | Err(_)) {
+            return;
+        }
+    }
+}
+
+#[tokio::test]
+async fn auth_an_open_page_keeps_its_place_when_the_list_is_full() {
+    let srv = InProcessServer::start_with_doc(configured_auth_doc(None)).await;
+    let opened = srv.login(USERNAME, PASSWORD, Some(false)).await;
+    let mut page = open_page(&srv, &opened).await;
+    let idle = fill_browsers(&srv, SESSION_CAP - 1, Some(true)).await;
+    let latest = srv.login(USERNAME, PASSWORD, Some(false)).await;
+
+    assert_eq!(stored_browsers(&srv.root), SESSION_CAP);
+    assert_eq!(
+        browser_answer(&srv, &opened).await,
+        StatusCode::OK,
+        "a page that is open now never makes room while another can, though it never asked to be remembered"
+    );
+    page_is_open(&srv, &mut page, "the open page keeps its socket").await;
+    let out = browsers_out(&srv, &idle[..3]).await;
+    assert_eq!(
+        out.len(),
+        1,
+        "exactly one idle remembered browser makes room: {out:?}"
+    );
+    assert!(
+        out[0] < 2,
+        "the longest unused remembered browser makes room: {out:?}"
+    );
+    assert_eq!(
+        browser_answer(&srv, idle.last().unwrap()).await,
+        StatusCode::OK
+    );
+    assert_eq!(browser_answer(&srv, &latest).await, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn auth_a_closed_page_that_was_not_remembered_makes_room_on_a_full_list() {
+    let srv = InProcessServer::start_with_doc(configured_auth_doc(None)).await;
+    let opened = srv.login(USERNAME, PASSWORD, Some(false)).await;
+    let page = open_page(&srv, &opened).await;
+    let idle = fill_browsers(&srv, SESSION_CAP - 1, Some(true)).await;
+    close_page(page).await;
+    for _ in 0..10 {
+        assert_eq!(
+            browser_answer(&srv, &opened).await,
+            StatusCode::OK,
+            "the browser whose page just closed is still signed in"
+        );
+    }
+
+    let latest = srv.login(USERNAME, PASSWORD, Some(false)).await;
+
+    assert_eq!(stored_browsers(&srv.root), SESSION_CAP);
+    assert_eq!(
+        browser_answer(&srv, &opened).await,
+        StatusCode::UNAUTHORIZED,
+        "a page closed before the sign-in, that never asked to be remembered, is the one that goes"
+    );
+    assert_eq!(browser_answer(&srv, &idle[0]).await, StatusCode::OK);
+    assert_eq!(
+        browser_answer(&srv, idle.last().unwrap()).await,
         StatusCode::OK
     );
     assert_eq!(browser_answer(&srv, &latest).await, StatusCode::OK);
