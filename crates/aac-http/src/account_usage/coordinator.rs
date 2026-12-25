@@ -4986,9 +4986,13 @@ mod tests {
 
     fn refused_answer(url: &str) -> (u16, Vec<u8>) {
         let rest = url.strip_prefix("http://").expect("a stand-in address");
-        let mut socket = std::net::TcpStream::connect(rest).expect("connect");
+        let (authority, path) = match rest.split_once('/') {
+            Some((authority, path)) => (authority, format!("/{path}")),
+            None => (rest, "/".to_owned()),
+        };
+        let mut socket = std::net::TcpStream::connect(authority).expect("connect");
         socket
-            .write_all(format!("GET /usage HTTP/1.1\r\nHost: {rest}\r\n\r\n").as_bytes())
+            .write_all(format!("GET {path} HTTP/1.1\r\nHost: {authority}\r\n\r\n").as_bytes())
             .expect("request");
         let mut raw = Vec::new();
         socket.read_to_end(&mut raw).expect("answer");
