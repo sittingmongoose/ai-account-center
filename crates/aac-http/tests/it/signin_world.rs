@@ -7,7 +7,7 @@ use reqwest::{Client, StatusCode, header};
 use serde_json::{Value, json};
 use std::{
     fs,
-    io::{BufRead, Read},
+    io::Read,
     net::{Ipv4Addr, TcpListener},
     os::unix::fs::{DirBuilderExt, PermissionsExt},
     path::{Path, PathBuf},
@@ -81,6 +81,13 @@ def send():
         chunk = os.read(0, 65536)
         if not chunk:
             break
+        if os.path.exists(UNSENT) and open(UNSENT, 'rb').read() in chunk:
+            os.remove(UNSENT)
+            with open(ASKED, 'w') as asked:
+                asked.write('asked\n')
+            with open(RELEASE) as release:
+                release.readline()
+            os._exit(255)
         if os.path.exists(HELD) and open(HELD, 'rb').read() in chunk:
             holding.append(True)
         if b'"action":"discard"' in chunk:
@@ -126,6 +133,122 @@ if discards:
         log.write('discarded\n')
 sys.exit(status)
 "#;
+
+struct Launch {
+    login_on: LoginOn,
+    root: PathBuf,
+    dashboard_home: PathBuf,
+    stubs: PathBuf,
+    package: PathBuf,
+    runtime: PathBuf,
+    reports: PathBuf,
+    registry: PathBuf,
+    ccs: PathBuf,
+}
+
+struct Dashboard {
+    process: Child,
+    events: WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>,
+    client: Client,
+    base: String,
+    cookie: String,
+}
+
+impl Launch {
+    async fn start(&self) -> Dashboard {
+        let probe = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port = probe.local_addr().unwrap().port();
+        drop(probe);
+        let mut command = Command::new(env!("CARGO_BIN_EXE_ai-account-center"));
+        command
+            .args(["dashboard", "--no-open", "--host", "127.0.0.1", "--port"])
+            .arg(port.to_string())
+            .arg("--config-dir")
+            .arg(&self.ccs)
+            .env_clear()
+            .env(
+                "PATH",
+                std::env::join_paths([self.stubs.clone(), "/usr/bin".into(), "/bin".into()])
+                    .unwrap(),
+            )
+            .env("HOME", &self.dashboard_home)
+            .env("CCS_HOME", &self.dashboard_home)
+            .env("CCS_DIR", &self.ccs)
+            .env("XDG_RUNTIME_DIR", &self.runtime)
+            .env("HTTP_PROXY", BLOCKED_PROXY)
+            .env("HTTPS_PROXY", BLOCKED_PROXY)
+            .env("NO_PROXY", "127.0.0.1,localhost")
+            .env("AAC_AGENT_REPORTS_DIR", &self.reports)
+            .env("AAC_PM_MAIL_REGISTRY_DIR", &self.registry)
+            .env("AAC_AGENT_PACKAGE_ROOT", &self.package)
+            .env("AAC_AGENT_TRANSPORT", "on")
+            .env("AAC_AGENT_IDENTITY_FILE", self.root.join("identity"))
+            .env("AAC_AGENT_KNOWN_HOSTS_FILE", self.root.join("known_hosts"))
+            .env("AAC_STATUS_DOORBELL", "off")
+            .env("AAC_STORE_SHARE_BACKUP_DIR", "off")
+            .env("AAC_STORE", "off")
+            .env("AAC_RUST_GROUP_RENEWAL", "off")
+            .env("AAC_CURSOR_BILLING_ENABLED", "0")
+            .env("CCS_MUSE_SIGNIN", "on")
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .kill_on_drop(true);
+        if self.login_on == LoginOn::AnotherComputer {
+            command.env("AAC_DASHBOARD_COMPUTER", "none");
+        }
+        let mut dashboard = command.spawn().unwrap();
+        let mut lines = BufReader::new(dashboard.stdout.take().unwrap()).lines();
+        within("the listener and the first maintenance pass", async {
+            let mut awaited = vec!["public listening on", "account maintenance pass done"];
+            while let Some(line) = lines.next_line().await.unwrap() {
+                awaited.retain(|wanted| !line.contains(wanted));
+                if awaited.is_empty() {
+                    return;
+                }
+            }
+            panic!("the dashboard ended before it was ready");
+        })
+        .await;
+        tokio::spawn(async move { while let Ok(Some(_)) = lines.next_line().await {} });
+
+        let base = format!("http://127.0.0.1:{port}");
+        let client = Client::builder().no_proxy().timeout(LIMIT).build().unwrap();
+        let signed_in = client
+            .post(format!("{base}/api/auth/login"))
+            .header(header::ORIGIN, &base)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(json!({"username": USERNAME, "password": PASSWORD}).to_string())
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(signed_in.status(), StatusCode::OK);
+        let cookie = signed_in.headers()[header::SET_COOKIE]
+            .to_str()
+            .unwrap()
+            .split(';')
+            .next()
+            .unwrap()
+            .to_owned();
+        let mut socket = format!("{}/ws", base.replace("http://", "ws://"))
+            .into_client_request()
+            .unwrap();
+        socket
+            .headers_mut()
+            .insert(header::ORIGIN, base.parse().unwrap());
+        socket
+            .headers_mut()
+            .insert(header::COOKIE, cookie.parse().unwrap());
+        let (events, _) = connect_async(socket).await.unwrap();
+
+        Dashboard {
+            process: dashboard,
+            events,
+            client,
+            base,
+            cookie,
+        }
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum LoginOn {
@@ -232,18 +355,15 @@ impl HeldAnswer {
 }
 
 pub(crate) struct World {
-    _dashboard: Child,
+    dashboard: Dashboard,
+    launch: Launch,
     _scope: tempfile::TempDir,
     pub(crate) login_home: PathBuf,
     pub(crate) instance: PathBuf,
     pub(crate) ccs: PathBuf,
     pub(crate) agy_login: PathBuf,
     pub(crate) scope: PathBuf,
-    discarded: fs::File,
-    events: WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>,
-    client: Client,
-    base: String,
-    cookie: String,
+    _discarded: fs::File,
 }
 
 impl World {
@@ -381,6 +501,7 @@ impl World {
         let agy_login = antigravity_logins(&login_home, &ccs);
         let ssh = SSH
             .replace("UNREACHABLE", &json!(root.join("unreachable")).to_string())
+            .replace("UNSENT", &json!(root.join("unsent")).to_string())
             .replace("HELD", &json!(root.join("held")).to_string())
             .replace("ASKED", &json!(root.join("asked")).to_string())
             .replace("RELEASE", &json!(root.join("release")).to_string())
@@ -391,88 +512,18 @@ impl World {
         private(&root.join("identity"), "fixture");
         private(&root.join("known_hosts"), "fixture");
 
-        let probe = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-        let port = probe.local_addr().unwrap().port();
-        drop(probe);
-        let mut command = Command::new(env!("CARGO_BIN_EXE_ai-account-center"));
-        command
-            .args(["dashboard", "--no-open", "--host", "127.0.0.1", "--port"])
-            .arg(port.to_string())
-            .arg("--config-dir")
-            .arg(&ccs)
-            .env_clear()
-            .env(
-                "PATH",
-                std::env::join_paths([stubs.clone(), "/usr/bin".into(), "/bin".into()]).unwrap(),
-            )
-            .env("HOME", &dashboard_home)
-            .env("CCS_HOME", &dashboard_home)
-            .env("CCS_DIR", &ccs)
-            .env("XDG_RUNTIME_DIR", &runtime)
-            .env("HTTP_PROXY", BLOCKED_PROXY)
-            .env("HTTPS_PROXY", BLOCKED_PROXY)
-            .env("NO_PROXY", "127.0.0.1,localhost")
-            .env("AAC_AGENT_REPORTS_DIR", &reports)
-            .env("AAC_PM_MAIL_REGISTRY_DIR", &registry)
-            .env("AAC_AGENT_PACKAGE_ROOT", &package)
-            .env("AAC_AGENT_TRANSPORT", "on")
-            .env("AAC_AGENT_IDENTITY_FILE", root.join("identity"))
-            .env("AAC_AGENT_KNOWN_HOSTS_FILE", root.join("known_hosts"))
-            .env("AAC_STATUS_DOORBELL", "off")
-            .env("AAC_STORE_SHARE_BACKUP_DIR", "off")
-            .env("AAC_STORE", "off")
-            .env("AAC_RUST_GROUP_RENEWAL", "off")
-            .env("AAC_CURSOR_BILLING_ENABLED", "0")
-            .env("CCS_MUSE_SIGNIN", "on")
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .kill_on_drop(true);
-        if login_on == LoginOn::AnotherComputer {
-            command.env("AAC_DASHBOARD_COMPUTER", "none");
-        }
-        let mut dashboard = command.spawn().unwrap();
-        let mut lines = BufReader::new(dashboard.stdout.take().unwrap()).lines();
-        within("the listener and the first maintenance pass", async {
-            let mut awaited = vec!["public listening on", "account maintenance pass done"];
-            while let Some(line) = lines.next_line().await.unwrap() {
-                awaited.retain(|wanted| !line.contains(wanted));
-                if awaited.is_empty() {
-                    return;
-                }
-            }
-            panic!("the dashboard ended before it was ready");
-        })
-        .await;
-        tokio::spawn(async move { while let Ok(Some(_)) = lines.next_line().await {} });
-
-        let base = format!("http://127.0.0.1:{port}");
-        let client = Client::builder().no_proxy().timeout(LIMIT).build().unwrap();
-        let signed_in = client
-            .post(format!("{base}/api/auth/login"))
-            .header(header::ORIGIN, &base)
-            .header(header::CONTENT_TYPE, "application/json")
-            .body(json!({"username": USERNAME, "password": PASSWORD}).to_string())
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(signed_in.status(), StatusCode::OK);
-        let cookie = signed_in.headers()[header::SET_COOKIE]
-            .to_str()
-            .unwrap()
-            .split(';')
-            .next()
-            .unwrap()
-            .to_owned();
-        let mut socket = format!("{}/ws", base.replace("http://", "ws://"))
-            .into_client_request()
-            .unwrap();
-        socket
-            .headers_mut()
-            .insert(header::ORIGIN, base.parse().unwrap());
-        socket
-            .headers_mut()
-            .insert(header::COOKIE, cookie.parse().unwrap());
-        let (events, _) = connect_async(socket).await.unwrap();
+        let launch = Launch {
+            login_on,
+            root: root.clone(),
+            dashboard_home,
+            stubs,
+            package,
+            runtime,
+            reports,
+            registry,
+            ccs: ccs.clone(),
+        };
+        let dashboard = launch.start().await;
 
         Self {
             scope: root,
@@ -481,22 +532,40 @@ impl World {
             instance,
             ccs,
             agy_login,
-            discarded: discarded_held,
-            events,
-            client,
-            base,
-            cookie,
-            _dashboard: dashboard,
+            _discarded: discarded_held,
+            dashboard,
+            launch,
         }
     }
 
-    pub(crate) fn hold_the_answer_to(&self, request: &str) -> HeldAnswer {
+    pub(crate) async fn stop_the_dashboard(&mut self) {
+        within("the dashboard's end", self.dashboard.process.kill())
+            .await
+            .unwrap();
+    }
+
+    pub(crate) async fn start_the_dashboard(&mut self) {
+        self.dashboard = self.launch.start().await;
+    }
+
+    pub(crate) fn stop_before_sending(&self, request: &str) -> HeldAnswer {
+        let held = self.asked_and_released();
+        fs::write(self.scope.join("unsent"), request).unwrap();
+        held
+    }
+
+    fn asked_and_released(&self) -> HeldAnswer {
         let held = HeldAnswer {
             asked: self.scope.join("asked"),
             release: self.scope.join("release"),
         };
         fifo(&held.asked);
         fifo(&held.release);
+        held
+    }
+
+    pub(crate) fn hold_the_answer_to(&self, request: &str) -> HeldAnswer {
+        let held = self.asked_and_released();
         fs::write(self.scope.join("held"), request).unwrap();
         held
     }
@@ -516,9 +585,9 @@ impl World {
     pub(crate) async fn send(&self, path: &str, body: Value) -> (StatusCode, Value) {
         let reply = self
             .client
-            .post(format!("{}{path}", self.base))
-            .header(header::ORIGIN, &self.base)
-            .header(header::COOKIE, &self.cookie)
+            .post(format!("{}{path}", self.dashboard.base))
+            .header(header::ORIGIN, &self.dashboard.base)
+            .header(header::COOKIE, &self.dashboard.cookie)
             .header(header::CONTENT_TYPE, "application/json")
             .body(body.to_string())
             .send()
@@ -532,7 +601,7 @@ impl World {
     pub(crate) async fn job(&mut self, id: &str, wanted: &[&str]) -> Value {
         within("a job event", async {
             loop {
-                let frame = self.events.next().await.unwrap().unwrap();
+                let frame = self.dashboard.events.next().await.unwrap().unwrap();
                 let Message::Text(text) = frame else {
                     continue;
                 };
@@ -566,15 +635,15 @@ impl World {
     }
 
     pub(crate) async fn staged_login_discarded(&self) {
-        let reader = self.discarded.try_clone().unwrap();
+        let discarded = tokio::net::unix::pipe::OpenOptions::new()
+            .read_write(true)
+            .open_receiver(self.scope.join("discarded"))
+            .unwrap();
         within(
             "the discard",
-            tokio::task::spawn_blocking(move || {
-                std::io::BufReader::new(reader).read_line(&mut String::new())
-            }),
+            BufReader::new(discarded).read_line(&mut String::new()),
         )
         .await
-        .unwrap()
         .unwrap();
     }
 }

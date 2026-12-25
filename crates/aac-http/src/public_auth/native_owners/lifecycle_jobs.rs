@@ -1,4 +1,4 @@
-use super::{NativeOwners, lifecycle_login::Flow};
+use super::{NativeOwners, lifecycle_antigravity as antigravity, lifecycle_login::Flow};
 use crate::{
     agent_transport::{Agents, Selector},
     public_auth::{
@@ -406,6 +406,19 @@ fn recovered_job(value: &Value, id: &str) -> Option<DashboardSignInJob> {
         error.message = code.message();
     }
     Some(job)
+}
+
+pub(super) async fn discard_ended_signins(native: NativeOwners) {
+    let Some(reply) = journal(&native.agents, json!({"action":"list"})).await else {
+        return;
+    };
+    for job in reply["ended"].as_array().into_iter().flatten() {
+        if job["provider"] == "antigravity"
+            && let (Some(id), Some(name)) = (job["id"].as_str(), job["profileName"].as_str())
+        {
+            antigravity::SignIn::discard_on_every_computer(&native, name, id).await;
+        }
+    }
 }
 
 impl Jobs {
@@ -1024,7 +1037,7 @@ exit 1
                 let login = json!({"auth_method":"consumer","token":{"access_token":"a",
                     "refresh_token":"new","token_type":"Bearer","expiry":"2099-01-01T00:00:00Z"}});
                 json!({"status":"ok","email":"fixture@example.test","subject":"1234",
-                    "verifiedAt":storage::iso(now()).unwrap(),"liveUpdated":true,
+                    "verifiedAt":storage::iso(now()).unwrap(),
                     "credential":base64::Engine::encode(
                         &base64::engine::general_purpose::STANDARD, login.to_string())})
                 .to_string()

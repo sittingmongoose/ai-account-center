@@ -21,6 +21,7 @@ use aac_files::{
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 use std::{
+    collections::BTreeSet,
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -130,6 +131,35 @@ impl SignIn {
             _ => None,
         };
         let host = row_host.unwrap_or_else(|| OWNER_HOST_ID.to_owned());
+        Self::on(native, name, add, identity, host).await
+    }
+
+    pub(super) async fn discard_on_every_computer(native: &NativeOwners, name: &str, job: &str) {
+        let mut hosts: BTreeSet<String> = native
+            .agents
+            .linux_usage_computers()
+            .await
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect();
+        hosts.insert(OWNER_HOST_ID.to_owned());
+        futures_util::future::join_all(hosts.into_iter().map(|host| async move {
+            if let Some(signin) = Self::on(native, name, false, None, host).await {
+                signin.discard(&native.agents, job).await;
+            }
+        }))
+        .await;
+    }
+
+    async fn on(
+        native: &NativeOwners,
+        name: &str,
+        add: bool,
+        identity: Option<String>,
+        host: String,
+    ) -> Option<Self> {
+        let account = format!("antigravity:profile:{name}");
         let named = Selector::usage("ubuntu", Some(&host));
         let here = native.usage.as_ref().map_or_else(
             || {
@@ -220,8 +250,8 @@ impl SignIn {
         .await
         .map_err(|_| after(ErrorCode::WriteFailed))?
         .map_err(after)?;
-        if reply["liveUpdated"] == false {
-            return Err(ErrorCode::LiveLoginNotUpdated);
+        if let Some(left) = reply["notRenewed"].as_str().and_then(ErrorCode::from_word) {
+            return Err(left);
         }
         Ok(json!({"accountId":format!("antigravity:profile:{}", self.name), "email":email}))
     }
@@ -377,13 +407,12 @@ fn guard(
             .and_then(|usage| usage.antigravity.as_ref())
             .ok_or(RemoveError::Failed)?;
         let (credential, fingerprint) = host.read_native_credential().ok_or(RemoveError::Failed)?;
-        if fingerprint == profile.credential.fingerprint {
-            return Err(RemoveError::Active);
-        }
-        let identity = host
-            .validate_credential(&credential)
-            .ok_or(RemoveError::Failed)?;
-        if identity.identity_key() == profile.identity_key {
+        if holds_the_account(
+            &credential,
+            &fingerprint,
+            &profile.email,
+            &profile.credential.fingerprint,
+        )? {
             return Err(RemoveError::Active);
         }
     }
@@ -394,6 +423,19 @@ fn guard(
         return Err(RemoveError::Running);
     }
     Ok(())
+}
+
+fn holds_the_account(
+    signed_in: &[u8],
+    signed_in_fingerprint: &str,
+    email: &str,
+    saved_fingerprint: &str,
+) -> Result<bool, RemoveError> {
+    if signed_in_fingerprint == saved_fingerprint {
+        return Ok(true);
+    }
+    let named = aac_files::antigravity_store::named_email(signed_in).ok_or(RemoveError::Failed)?;
+    Ok(named.eq_ignore_ascii_case(email))
 }
 
 fn fingerprint(document: &Value) -> String {
@@ -490,6 +532,40 @@ mod tests {
         }
         fs::write(path, bytes).unwrap();
         set_mode(path, 0o600);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn remove_tells_whose_the_login_is_that_agy_itself_wrote() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = fs::canonicalize(dir.path()).unwrap();
+        set_mode(&home, 0o700);
+        let written = json!({"auth_method":"consumer","id_token_email":"Alpha@Example.com",
+            "token":{"access_token":"a","refresh_token":"r","token_type":"Bearer",
+                "expiry":"2026-01-01T00:00:00Z","expires_in":3599}})
+        .to_string();
+        write_private(&home.join(CREDENTIAL), written.as_bytes());
+
+        let read = aac_files::antigravity_store::UbuntuFileStore::with_probe(&home, || {
+            aac_files::antigravity_store::UbuntuBackendProbe {
+                store: "fallback-file",
+                service_running: false,
+                unlocked_matches: 0,
+                locked_matches: 0,
+            }
+        })
+        .read_current()
+        .expect("the file as agy writes it");
+        let bytes = read.credential.raw();
+        let revision = read.credential.revision();
+
+        assert!(holds_the_account(bytes, revision, "alpha@example.com", "other").unwrap());
+        assert!(!holds_the_account(bytes, revision, "beta@example.com", "other").unwrap());
+        assert!(holds_the_account(bytes, revision, "beta@example.com", revision).unwrap());
+        assert!(matches!(
+            holds_the_account(b"{}", "a", "alpha@example.com", "b"),
+            Err(RemoveError::Failed)
+        ));
     }
 
     #[test]

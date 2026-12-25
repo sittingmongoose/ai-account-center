@@ -428,37 +428,31 @@ pub(crate) async fn account_of(home: &Path, env: &SpecialEnv<'_>, raw: &[u8]) ->
     })
 }
 
-pub(crate) fn folders_of(home: &Path, email: &str, identity: &str) -> Option<Vec<PathBuf>> {
-    let mut tracker = ReadTracker::default();
-    let found = logins(home, &mut tracker);
+fn locator(folder: &str) -> String {
+    sha256_hex(format!("antigravity:t3:{folder}"))
+}
+
+pub(crate) fn login_folder(home: &Path, folder: &str) -> PathBuf {
+    home.join(HOMES).join(folder).join("antigravity-acp")
+}
+
+pub(crate) fn unconfirmed_folder_of(home: &Path, email: &str, identity: &str) -> Option<PathBuf> {
     let proofs = read_proofs(home).ok()?;
-    if tracker.total_failures() != 0 {
-        return None;
-    }
-    let mut folders: Vec<(String, PathBuf)> = found
-        .iter()
+    logins(home, &mut ReadTracker::default())
+        .into_iter()
         .filter(|login| {
-            let proven = login
+            let confirmed_as = login
                 .key()
                 .and_then(|key| proofs.get(&key))
                 .and_then(|proof| {
                     agy_identity(Some(&json!(proof.email)), Some(&json!(proof.subject)))
                 });
-            match proven {
-                Some((_, key)) => key == identity,
-                None => login.email().as_deref() == Some(email),
-            }
+            login.credential().is_some()
+                && login.email().as_deref() == Some(email)
+                && confirmed_as.is_none_or(|(_, key)| key == identity)
         })
-        .map(|login| {
-            let locator = sha256_hex(format!("antigravity:t3:{}", login.folder));
-            (
-                locator,
-                home.join(HOMES).join(&login.folder).join("antigravity-acp"),
-            )
-        })
-        .collect();
-    folders.sort();
-    Some(folders.into_iter().map(|(_, folder)| folder).collect())
+        .min_by_key(|login| locator(&login.folder))
+        .map(|login| login_folder(home, &login.folder))
 }
 
 pub(super) fn candidates(

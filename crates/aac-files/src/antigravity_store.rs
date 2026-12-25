@@ -655,6 +655,24 @@ pub fn local_identity(
     })
 }
 
+/// The account a login file names for itself, unproven: the `id_token_email` `agy` writes, else
+/// the email claim of an id_token. In lower case.
+pub fn named_email(raw: &[u8]) -> Option<String> {
+    let parsed = parse_credential(raw).ok()?;
+    let written = parsed
+        .raw_object
+        .get("id_token_email")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    written
+        .or_else(|| {
+            let claims = id_token_claims(parsed.id_token.as_deref()?)?;
+            claims.get("email")?.as_str().map(str::to_owned)
+        })
+        .filter(|email| valid_email(email))
+        .map(|email| email.to_lowercase())
+}
+
 /// Ubuntu's verified native fallback file store (`auth_platforms.py:SecureFileStore`).
 #[cfg_attr(not(unix), allow(dead_code))]
 pub struct SecureFileStore {

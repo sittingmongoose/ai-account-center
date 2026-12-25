@@ -348,7 +348,7 @@ fn agy_hint(value: &Value) -> Option<(String, String)> {
 }
 
 fn agy_native(value: &Value) -> Option<Credential> {
-    if value.get("auth_method").and_then(Value::as_str) != Some("consumer") {
+    if !agy_consumer(value) {
         return None;
     }
     let token = value.get("token")?.as_object()?;
@@ -394,6 +394,7 @@ fn agy_candidate(
         "email": email,
         "plan": plan.and_then(|v| safe_text(v, 80)),
         "_provider": "antigravity",
+        "_location": location,
         "_credential": credential.to_private_value()
     })
 }
@@ -557,11 +558,7 @@ fn saved_profiles(ccs_dir: &Path, tracker: &mut ReadTracker) -> Vec<Value> {
 
 fn discover_antigravity(home: &Path, tracker: &mut ReadTracker) -> Vec<Value> {
     let mut result = Vec::new();
-    match strict_read(
-        home,
-        Path::new(".gemini/antigravity-cli/antigravity-oauth-token"),
-        16_384,
-    ) {
+    match strict_read(home, Path::new(AGY_NATIVE), 16_384) {
         Ok(raw) => match decode_strict_json_object(&raw) {
             Some(value) => {
                 if let (Some(cred), Some(ident)) = (agy_native(&value), agy_hint(&value)) {
@@ -689,50 +686,62 @@ fn discover_wallet(
     }
 }
 
+const AGY_NATIVE: &str = ".gemini/antigravity-cli/antigravity-oauth-token";
+
 pub(crate) fn antigravity_native_is_of(
     home: &Path,
     email: &str,
     identity: &str,
 ) -> Result<bool, ()> {
-    let raw = match strict_read(
-        home,
-        Path::new(".gemini/antigravity-cli/antigravity-oauth-token"),
-        16_384,
-    ) {
+    let raw = match strict_read(home, Path::new(AGY_NATIVE), 16_384) {
         Ok(raw) => raw,
         Err(StrictErr::Missing) => return Ok(false),
         Err(StrictErr::Failed) => return Err(()),
     };
     let value = decode_strict_json_object(&raw).ok_or(())?;
-    Ok(match agy_hint(&value) {
-        Some((_, key)) => key == identity,
-        None => value["id_token_email"]
-            .as_str()
-            .is_some_and(|named| named.eq_ignore_ascii_case(email)),
-    })
+    Ok(agy_consumer(&value)
+        && match agy_hint(&value) {
+            Some((_, key)) => key == identity,
+            None => value["id_token_email"]
+                .as_str()
+                .is_some_and(|named| named.eq_ignore_ascii_case(email)),
+        })
 }
 
-/// The order in which the Antigravity logins of one account on one computer are preferred: T3's
-/// own login, then a saved profile copy, then what else was found there. The reading shows the
-/// first of them and a new sign-in replaces that same one.
-pub fn antigravity_login_order(candidate: &Value) -> (u8, String) {
-    let selected = |wanted: fn(&str) -> bool| {
-        candidate["selectors"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-            .any(wanted)
-    };
-    let rank = if selected(|selector| selector == "t3") {
-        0
-    } else if selected(|selector| selector.starts_with("antigravity-profile:")) {
-        1
-    } else {
-        2
-    };
-    let locator = candidate["locator"].as_str().unwrap_or_default().to_owned();
-    (rank, locator)
+fn agy_consumer(value: &Value) -> bool {
+    value.get("auth_method").and_then(Value::as_str) == Some("consumer")
+}
+
+/// The logins of one account among the Antigravity `candidates` of one computer, the one the
+/// account's row reads first: T3's own login, then a saved profile copy, then what else was found
+/// there. The usage reading walks them in this order and a new sign-in replaces the first.
+pub fn antigravity_logins_of<'a>(candidates: &'a [Value], identity: &str) -> Vec<&'a Value> {
+    let mut found: Vec<&Value> = candidates
+        .iter()
+        .filter(|candidate| {
+            candidate["identity"]["kind"] == IDENTITY_KIND
+                && candidate["identity"]["key"] == identity
+        })
+        .collect();
+    found.sort_by_key(|candidate| {
+        let selected = |wanted: fn(&str) -> bool| {
+            candidate["selectors"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .any(wanted)
+        };
+        let rank = if selected(|selector| selector == "t3") {
+            0
+        } else if selected(|selector| selector.starts_with("antigravity-profile:")) {
+            1
+        } else {
+            2
+        };
+        (rank, candidate["locator"].as_str().unwrap_or_default())
+    });
+    found
 }
 
 /// Read-only local credential inventory for Antigravity and OpenCode console wallet.

@@ -283,14 +283,16 @@ impl Journal {
         json!({ "job": restarted_placeholder(job_id, now_ms) })
     }
 
-    /// `list`: the running jobs.
+    /// `list`: the running jobs, and the ended ones the journal still holds.
     pub fn list(&self, now_ms: i64) -> Value {
-        let jobs: Vec<Value> = self
-            .running(now_ms)
-            .into_iter()
-            .map(|entry| entry.job)
-            .collect();
-        json!({ "jobs": jobs })
+        self.recover(now_ms);
+        self.prune(now_ms);
+        let (ended, running): (Vec<Entry>, Vec<Entry>) =
+            self.entries().into_iter().partition(Entry::finished);
+        let jobs = |entries: Vec<Entry>| -> Vec<Value> {
+            entries.into_iter().map(|entry| entry.job).collect()
+        };
+        json!({ "jobs": jobs(running), "ended": jobs(ended) })
     }
 
     /// Set the cancel flag the owning session polls. The owner's journal writes hold the

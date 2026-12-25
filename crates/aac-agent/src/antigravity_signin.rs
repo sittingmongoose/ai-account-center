@@ -1,7 +1,8 @@
 use crate::{
     antigravity_profile,
     failover_special::{
-        SpecialEnv, antigravity_native_is_of, antigravity_registry,
+        SpecialEnv, antigravity_logins_of, antigravity_native_is_of, antigravity_registry,
+        inventory_with,
         t3::{self, Account},
     },
 };
@@ -141,11 +142,6 @@ impl SignIn {
         let Some(agy) = agy else {
             return Ok(refused(ErrorCode::AgyMissing));
         };
-        if let Some(identity) = &self.identity
-            && t3::folders_of(&self.home, "", identity).is_none()
-        {
-            return Ok(refused(ErrorCode::AgyLoginsUnreadable));
-        }
         let staging = profile_staging::prepare_signin(
             &self.ccs,
             SignInTool::Antigravity,
@@ -203,14 +199,15 @@ impl SignIn {
             "verifiedAt": account.verified_at,
             "source": "provider-userinfo",
         });
-        let live_updated = match &self.identity {
-            None => true,
-            Some(_) => {
+        let not_renewed = match &self.identity {
+            None => None,
+            Some(wanted) => {
+                let reading = self.reading(env, wanted).await;
                 let signin = self.clone();
                 let credential = credential.clone().into_bytes();
                 let identity = identity.clone();
                 tokio::task::spawn_blocking(move || {
-                    signin.replace(&account, &identity, &staged, &credential)
+                    signin.replace(&reading, &account, &identity, &staged, &credential)
                 })
                 .await
                 .map_err(|_| ErrorCode::WriteFailed)??
@@ -222,51 +219,90 @@ impl SignIn {
             "subject": identity["subject"],
             "verifiedAt": identity["verifiedAt"],
             "credential": STANDARD.encode(credential),
-            "liveUpdated": live_updated,
+            "notRenewed": not_renewed.map(ErrorCode::word),
         }))
+    }
+
+    async fn reading(&self, env: &SpecialEnv<'_>, identity: &str) -> Reading {
+        crate::failover_special::prepare("antigravity", &self.home, env).await;
+        let found = inventory_with("antigravity", &self.home, "ubuntu", Some(&self.ccs), env);
+        Reading {
+            login: antigravity_logins_of(&found.candidates, identity)
+                .first()
+                .and_then(|login| login["_location"].as_str())
+                .map(str::to_owned),
+            incomplete: found.read_failures > 0,
+        }
     }
 
     fn replace(
         &self,
+        reading: &Reading,
         account: &Account,
         identity: &Value,
         staged: &[u8],
         credential: &[u8],
-    ) -> Result<bool, ErrorCode> {
-        let folders = t3::folders_of(&self.home, &account.email, &account.identity)
-            .ok_or(ErrorCode::AgyLoginsUnreadable)?;
-        let native = antigravity_native_is_of(&self.home, &account.email, &account.identity)
-            .map_err(|()| ErrorCode::AgyLoginsUnreadable)?;
-        let saved = if folders.is_empty() {
-            saved_profile(&self.ccs, &account.identity)
-                .map_err(|()| ErrorCode::AgyLoginsUnreadable)?
-        } else {
-            None
+    ) -> Result<Option<ErrorCode>, ErrorCode> {
+        let unreadable = ErrorCode::AgyLoginsUnreadable;
+        let row = reading.login.as_deref();
+        let folder = match row {
+            Some(location) => location
+                .strip_prefix("t3:")
+                .map(|folder| t3::login_folder(&self.home, folder)),
+            None => t3::unconfirmed_folder_of(&self.home, &account.email, &account.identity),
         };
-        let mut replaced = false;
-        if let Some(folder) = folders.first() {
+        let saved = match row {
+            Some(location) => location.starts_with("saved:"),
+            None => {
+                folder.is_none()
+                    && saved_profile(&self.ccs, &account.identity)
+                        .map_err(|()| unreadable)?
+                        .is_some()
+            }
+        };
+        let native = antigravity_native_is_of(&self.home, &account.email, &account.identity);
+        if row.is_none() && folder.is_none() && !saved && native != Ok(true) && reading.incomplete {
+            return Err(unreadable);
+        }
+        let mut renewed = None;
+        if let Some(folder) = &folder {
             replace_token(folder, &account.email, staged)?;
             account.remember(&self.home);
-            replaced = true;
-        } else if saved.is_some() {
+            renewed = Some("t3:");
+        } else if saved {
             renew_saved(&self.ccs, &account.identity, identity, credential)?;
-            replaced = true;
+            renewed = Some("saved:");
         }
-        if native
-            && let Err(code) = replace_token(&self.home.join(NATIVE_FOLDER), &account.email, staged)
-        {
-            return if replaced { Ok(false) } else { Err(code) };
+        let mut agy_left = false;
+        if native == Ok(true) {
+            match replace_token(&self.home.join(NATIVE_FOLDER), &account.email, staged) {
+                Ok(()) if row == Some("native") => renewed = Some("native"),
+                Ok(()) => {}
+                Err(code) if renewed.is_none() => return Err(code),
+                Err(_) => agy_left = true,
+            }
         }
-        Ok(true)
+        let row_left = row.is_some_and(|row| !renewed.is_some_and(|kind| row.starts_with(kind)));
+        Ok(if row_left {
+            Some(ErrorCode::OtherLoginKept)
+        } else {
+            agy_left.then_some(ErrorCode::AgyOwnLoginNotUpdated)
+        })
     }
+}
+
+struct Reading {
+    login: Option<String>,
+    incomplete: bool,
 }
 
 fn replace_token(folder: &Path, email: &str, staged: &[u8]) -> Result<(), ErrorCode> {
     let still_of_the_account = |current: &[u8]| {
         serde_json::from_slice::<Value>(current).is_ok_and(|current| {
-            current["id_token_email"]
-                .as_str()
-                .is_none_or(|named| named.eq_ignore_ascii_case(email))
+            current["auth_method"] == "consumer"
+                && current["id_token_email"]
+                    .as_str()
+                    .is_none_or(|named| named.eq_ignore_ascii_case(email))
         })
     };
     match profile_writes::replace_login(folder, TOKEN_NAME, &[], |current| {
@@ -523,7 +559,7 @@ mod tests {
         let answer = world.signed_in("new-access", Some(&identity())).await;
 
         assert_eq!(answer["status"], "ok", "{answer}");
-        assert_eq!(answer["liveUpdated"], true);
+        assert_eq!(answer["notRenewed"], Value::Null);
         assert_eq!(answer["email"], "person@example.com");
         assert_eq!(text(&mine), login("Person@Example.com", "new-access"));
         assert_eq!(
@@ -680,17 +716,21 @@ mod tests {
 
         let answer = world.signed_in("new-access", Some(&identity())).await;
 
-        assert_eq!(answer["liveUpdated"], true, "{answer}");
+        assert_eq!(answer["notRenewed"], Value::Null, "{answer}");
         assert_eq!(text(&native), login("Person@Example.com", "new-access"));
 
         let elsewhere = world.home.join("elsewhere");
         private(&elsewhere, login("Person@Example.com", "linked").as_bytes());
         let prepared = world.ask("prepare", Some(&identity())).await;
         assert!(World::run_the_sign_in(&prepared, "good"));
+        fs::remove_file(&native).unwrap();
         fs::remove_file(&mine).unwrap();
         std::os::unix::fs::symlink(&elsewhere, &mine).unwrap();
         let answer = world.ask("install", Some(&identity())).await;
-        assert_eq!(answer["status"], "refused", "{answer}");
+        assert_eq!(
+            answer,
+            json!({"status": "refused", "code": "agy_logins_unreadable"})
+        );
         assert_eq!(text(&elsewhere), login("Person@Example.com", "linked"));
         assert_eq!(world.staged_homes(), 0);
     }
@@ -703,5 +743,241 @@ mod tests {
 
         assert_eq!(answer, json!({"status": "refused", "code": "agy_missing"}));
         assert_eq!(world.staged_homes(), 0);
+    }
+
+    fn of_kind(email: &str, access: &str, refresh: &str, method: &str) -> String {
+        json!({"auth_method": method, "id_token_email": email, "token": {
+            "access_token": access, "refresh_token": refresh,
+            "token_type": "Bearer", "expiry": "2026-12-30T00:00:00Z", "expires_in": 3599}})
+        .to_string()
+    }
+
+    fn reading_order(name: &str) -> String {
+        sha256_hex(format!("antigravity:t3:{}", sha256_hex(name)))
+    }
+
+    fn two_folders() -> (&'static str, &'static str) {
+        let mut names = ["alpha", "bravo", "charlie", "delta"];
+        names.sort_by_key(|name| reading_order(name));
+        (names[0], names[1])
+    }
+
+    impl World {
+        async fn row_reads(&self) -> Option<String> {
+            let env = SpecialEnv {
+                identity: Some(&Google),
+                ..SpecialEnv::default()
+            };
+            let signin = SignIn {
+                job: JOB.to_owned(),
+                account: "a".repeat(64),
+                identity: Some(identity()),
+                home: self.home.clone(),
+                ccs: self.ccs.clone(),
+            };
+            signin.reading(&env, &identity()).await.login
+        }
+
+        fn omp_login(&self) {
+            let database = self.home.join(".omp/agent/agent.db");
+            folder(database.parent().unwrap(), 0o700);
+            let connection = rusqlite::Connection::open(&database).unwrap();
+            connection
+                .execute(
+                    "CREATE TABLE auth_credentials(provider TEXT, credential_type TEXT, \
+                     data TEXT, disabled_cause TEXT)",
+                    [],
+                )
+                .unwrap();
+            let data = json!({"access": "omp-access", "refresh": "omp-refresh",
+                "email": "person@example.com", "subject": "1234"});
+            connection
+                .execute(
+                    "INSERT INTO auth_credentials VALUES('google-antigravity', 'oauth', ?1, NULL)",
+                    [data.to_string()],
+                )
+                .unwrap();
+            drop(connection);
+            fs::set_permissions(&database, fs::Permissions::from_mode(0o600)).unwrap();
+        }
+    }
+
+    async fn replaced_of_two(confirmed_sorts_first: bool) {
+        let world = World::new();
+        let (first, second) = two_folders();
+        let (confirmed, unconfirmed) = if confirmed_sorts_first {
+            (first, second)
+        } else {
+            (second, first)
+        };
+        let shown = world.t3_login(confirmed, "Person@Example.com", "new-access");
+        private(
+            &shown,
+            of_kind(
+                "Person@Example.com",
+                "new-access",
+                "held-by-the-row",
+                "consumer",
+            )
+            .as_bytes(),
+        );
+        let other = world.t3_login(unconfirmed, "Person@Example.com", "unknown-to-google");
+        let row = Some(format!("t3:{}", sha256_hex(confirmed)));
+        assert_eq!(world.row_reads().await, row);
+
+        let answer = world.signed_in("new-access", Some(&identity())).await;
+
+        assert_eq!(answer["notRenewed"], Value::Null, "{answer}");
+        assert_eq!(text(&shown), login("Person@Example.com", "new-access"));
+        assert_eq!(
+            text(&other),
+            login("Person@Example.com", "unknown-to-google")
+        );
+        assert_eq!(world.row_reads().await, row);
+    }
+
+    #[tokio::test]
+    async fn the_login_the_row_reads_is_replaced_though_another_folder_sorts_first() {
+        replaced_of_two(false).await;
+    }
+
+    #[tokio::test]
+    async fn the_login_the_row_reads_is_replaced_when_it_sorts_first() {
+        replaced_of_two(true).await;
+    }
+
+    async fn agys_own_after_a_sign_in(method: &str) -> String {
+        let world = World::new();
+        world.t3_login("one", "Person@Example.com", "old-access");
+        let native = world.native_login("Person@Example.com", "old-native");
+        private(
+            &native,
+            of_kind("Person@Example.com", "old-native", "kept", method).as_bytes(),
+        );
+
+        let answer = world.signed_in("new-access", Some(&identity())).await;
+
+        assert_eq!(answer["notRenewed"], Value::Null, "{answer}");
+        text(&native)
+    }
+
+    #[tokio::test]
+    async fn a_login_of_another_kind_is_never_overwritten() {
+        assert_eq!(
+            agys_own_after_a_sign_in("gcp").await,
+            of_kind("Person@Example.com", "old-native", "kept", "gcp")
+        );
+    }
+
+    #[tokio::test]
+    async fn a_consumer_login_of_agys_own_is_renewed() {
+        assert_eq!(
+            agys_own_after_a_sign_in("consumer").await,
+            login("Person@Example.com", "new-access")
+        );
+    }
+
+    #[tokio::test]
+    async fn a_t3_login_of_another_kind_is_never_overwritten() {
+        let world = World::new();
+        let other = world.t3_login("one", "Person@Example.com", "old-access");
+        let kept = of_kind("Person@Example.com", "old-access", "kept", "gcp");
+        private(&other, kept.as_bytes());
+
+        let answer = world.signed_in("new-access", Some(&identity())).await;
+
+        assert_eq!(answer["status"], "ok", "{answer}");
+        assert_eq!(text(&other), kept);
+    }
+
+    async fn signed_in_beside(broken: bool, mine: bool) -> (Value, Option<String>) {
+        let world = World::new();
+        let held = mine.then(|| world.t3_login("one", "Person@Example.com", "old-access"));
+        let beside = world
+            .home
+            .join(HOMES)
+            .join(sha256_hex("elsewhere"))
+            .join("antigravity-acp");
+        folder(&beside, 0o700);
+        if broken {
+            private(&beside.join(TOKEN_NAME), b"");
+        }
+        let answer = world.signed_in("new-access", Some(&identity())).await;
+        (answer, held.map(|held| text(&held)))
+    }
+
+    #[tokio::test]
+    async fn another_folders_broken_login_does_not_refuse_the_sign_in() {
+        let (answer, held) = signed_in_beside(true, true).await;
+
+        assert_eq!(answer["status"], "ok", "{answer}");
+        assert_eq!(held, Some(login("Person@Example.com", "new-access")));
+    }
+
+    #[tokio::test]
+    async fn a_broken_login_refuses_when_none_of_the_account_is_found() {
+        let (answer, _) = signed_in_beside(true, false).await;
+
+        assert_eq!(
+            answer,
+            json!({"status": "refused", "code": "agy_logins_unreadable"})
+        );
+    }
+
+    #[tokio::test]
+    async fn a_computer_without_a_login_of_the_account_takes_the_sign_in() {
+        let (answer, _) = signed_in_beside(false, false).await;
+
+        assert_eq!(answer["status"], "ok", "{answer}");
+        assert_eq!(answer["notRenewed"], Value::Null);
+    }
+
+    #[tokio::test]
+    async fn agys_own_login_left_behind_is_said_after_the_rows_login_was_renewed() {
+        let world = World::new();
+        let mine = world.t3_login("one", "Person@Example.com", "old-access");
+        let native = world.native_login("Person@Example.com", "old-native");
+        let locked = native.parent().unwrap();
+        fs::set_permissions(locked, fs::Permissions::from_mode(0o500)).unwrap();
+
+        let answer = world.signed_in("new-access", Some(&identity())).await;
+
+        fs::set_permissions(locked, fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(
+            answer["notRenewed"], "agy_own_login_not_updated",
+            "{answer}"
+        );
+        assert_eq!(text(&mine), login("Person@Example.com", "new-access"));
+        assert_eq!(text(&native), login("Person@Example.com", "old-native"));
+    }
+
+    #[tokio::test]
+    async fn a_row_read_from_another_tools_login_is_not_reported_as_renewed() {
+        let world = World::new();
+        world.omp_login();
+        let database = fs::read(world.home.join(".omp/agent/agent.db")).unwrap();
+        let row = world.row_reads().await.unwrap();
+        assert!(row.starts_with("omp:"), "{row}");
+
+        let answer = world.signed_in("new-access", Some(&identity())).await;
+
+        assert_eq!(answer["status"], "ok", "{answer}");
+        assert_eq!(answer["notRenewed"], "other_login_kept");
+        assert_eq!(
+            fs::read(world.home.join(".omp/agent/agent.db")).unwrap(),
+            database
+        );
+    }
+
+    #[tokio::test]
+    async fn another_tools_login_beside_the_rows_t3_login_changes_nothing_in_the_answer() {
+        let world = World::new();
+        world.omp_login();
+        let mine = world.t3_login("one", "Person@Example.com", "new-access");
+
+        let answer = world.signed_in("new-access", Some(&identity())).await;
+
+        assert_eq!(answer["notRenewed"], Value::Null, "{answer}");
+        assert_eq!(text(&mine), login("Person@Example.com", "new-access"));
     }
 }

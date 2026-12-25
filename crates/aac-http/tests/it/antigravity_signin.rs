@@ -358,11 +358,11 @@ async fn antigravity_cancel_does_not_hide_that_agys_own_login_was_not_updated() 
     let job = world.job(&id, &["succeeded", "cancelled", "failed"]).await;
 
     fs::set_permissions(&native, fs::Permissions::from_mode(0o700)).unwrap();
-    assert_eq!(job["error"]["code"], "live_login_not_updated", "{job}");
+    assert_eq!(job["error"]["code"], "agy_own_login_not_updated", "{job}");
     assert_eq!(
         job["error"]["message"],
-        "The new sign-in was saved to its profile, but the live login on the VM could not be \
-         updated. Sign in again."
+        "The account is signed in again in AAC, but agy's own login on the VM could not be \
+         updated and still holds the old sign-in."
     );
     assert_eq!(world.saved_copy().0, 2);
 }
@@ -398,4 +398,23 @@ async fn antigravity_cancel_does_not_hide_that_the_install_answer_was_lost() {
     let job = world.job(&id, &["succeeded", "cancelled", "failed"]).await;
 
     assert_eq!(job["error"]["code"], "install_unconfirmed", "{job}");
+}
+
+#[tokio::test]
+async fn antigravity_a_sign_in_cut_off_by_a_restart_is_discarded_when_the_dashboard_starts() {
+    let mut world = World::open(LoginOn::AnotherComputer).await;
+    world.google_answers_for(AGY_EMAIL, "new");
+    let _ended = end_of_the_program_holding(&world.login_home.join("alive"));
+    let unsent = world.stop_before_sending(r#""action":"install""#);
+    let id = world.antigravity_waiting_for_the_code().await;
+    world.paste(&id, "good-code").await;
+    unsent.arrived().await;
+    assert_eq!(world.staged_antigravity_homes(), 1);
+
+    world.stop_the_dashboard().await;
+    unsent.lose().await;
+    world.start_the_dashboard().await;
+
+    world.staged_login_discarded().await;
+    assert_eq!(world.staged_antigravity_homes(), 0);
 }
