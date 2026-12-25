@@ -5082,6 +5082,9 @@ mod tests {
         assert_eq!(reply["failureCode"], "inactive_subscription", "{reply}");
         assert_eq!(reply["sample"], Value::Null, "{reply}");
 
+        let mut reply = reply;
+        reply["version"] = json!(1);
+        reply["action"] = json!("collect");
         let state = Arc::new(Mutex::new(Refused {
             now: 1_791_979_200_000.0,
             reply: Some(reply),
