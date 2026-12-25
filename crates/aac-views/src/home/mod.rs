@@ -387,7 +387,7 @@ fn age_or_status(cx: &Ctx, account: Acc) -> R<String> {
         return cx.relative(sampled_at(account)?);
     }
     Ok(joined(&[
-        windows::status_word(account)?.into(),
+        windows::status_word(account)?,
         cx.relative(str_field(account.get("sampledAt"))?)?,
     ]))
 }
@@ -610,7 +610,7 @@ fn claude_section(
             plan: plan.into(),
             meta: joined(&[plan_label(plan, None)?, middle, signed.clone(), renewal]),
             status: if signed.is_empty() {
-                windows::status_word(account)?.into()
+                windows::status_word(account)?
             } else {
                 signed
             },
@@ -801,7 +801,7 @@ fn codex_section(cx: &Ctx, accounts: &[Acc]) -> R<SectionView> {
                 cx.host_label(account)?,
                 age_or_status(cx, account)?,
             ]),
-            status: windows::status_word(account)?.into(),
+            status: windows::status_word(account)?,
             note: text(account.get("message")).into(),
             platform: kept_account(cx, account, memo::AccountPart::Platform, || {
                 cx.host_label(account)
@@ -993,7 +993,7 @@ fn antigravity_section(
             meta: joined(&[cx.host_label(account)?, age_or_status(cx, account)?]),
             status: match bound {
                 Some(b) if !b.status.is_empty() => b.status.clone(),
-                _ => windows::status_word(account)?.into(),
+                _ => windows::status_word(account)?,
             },
             note: match bound {
                 Some(b) if !b.note.is_empty() => b.note.clone(),
