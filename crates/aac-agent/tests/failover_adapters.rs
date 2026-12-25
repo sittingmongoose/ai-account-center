@@ -1390,6 +1390,63 @@ fn jwt_compact(payload: Value) -> String {
 }
 
 #[test]
+fn the_same_account_through_t3_a_saved_copy_and_agy_is_one_account() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().canonicalize().unwrap();
+    let ccs = home.join(".ccs");
+    let (_registry, _record) = write_saved_agy_profile(&ccs, "saved", EMAIL, SUBJECT, 1);
+    let login = agy_native_json(
+        "fixture-private-access",
+        "2099-01-01T00:00:00Z",
+        &fake_jwt(EMAIL, SUBJECT, "signature"),
+    )
+    .to_string();
+    let folder = "a".repeat(64);
+    write_private(
+        &home,
+        &format!(
+            ".t3/userdata/providers/antigravity/{folder}/antigravity-acp/antigravity-oauth-token"
+        ),
+        login.as_bytes(),
+    );
+    write_private(
+        &home,
+        ".gemini/antigravity-cli/antigravity-oauth-token",
+        login.as_bytes(),
+    );
+    confirm_agy_own_login(
+        &home,
+        "fixture-private-access",
+        "fixture-private-refresh",
+        EMAIL,
+        SUBJECT,
+    );
+
+    let found = special::inventory("antigravity", &home, "ubuntu", Some(&ccs));
+
+    assert_eq!(
+        found.candidates.len(),
+        3,
+        "through T3, a saved copy and agy itself: {:#?}",
+        found.candidates
+    );
+    let expected = agy_identity_key(EMAIL, SUBJECT);
+    let keys: std::collections::BTreeSet<&str> = found
+        .candidates
+        .iter()
+        .filter_map(|row| row["identity"]["key"].as_str())
+        .collect();
+    assert_eq!(
+        keys.len(),
+        1,
+        "one account, not three: {:#?}",
+        found.candidates
+    );
+    assert_eq!(keys.into_iter().next(), Some(expected.as_str()));
+    assert_eq!(found.read_failures, 0, "{found:?}");
+}
+
+#[test]
 #[cfg_attr(windows, ignore = "the Muse console capsule store is Unix-only")]
 fn provider_golden_digests_all_eight_providers() {
     let dir = tempfile::tempdir().unwrap();
