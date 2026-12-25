@@ -16,10 +16,10 @@ pub enum NextStep {
     ReplaceKey,
 }
 
-/// The step an account's row asks for: a badge (a refused credential's word) wins over the status,
+/// The step an account's row asks for: the badge of a refused credential wins over the status,
 /// because a status of `needs_sign_in` cannot say whether the key or the sign-in is the problem.
 pub fn next_step(status: &str, badge: &str) -> NextStep {
-    if !badge.is_empty() {
+    if badge == NEW_KEY_BADGE {
         NextStep::ReplaceKey
     } else if status == "needs_sign_in" {
         NextStep::SignIn
