@@ -1206,7 +1206,7 @@ exit 1
 
         #[tokio::test(flavor = "multi_thread")]
         async fn a_sign_in_cancelled_before_its_turn_is_ended_at_once_and_never_prepares() {
-            let mut door = FrontDoor::open();
+            let door = FrontDoor::open();
             let package = door.package.path().to_owned();
             let turn = door.jobs.turn("codex").await.expect("the provider turn");
             let id = door.start_flow(door.codex_instance_flow()).await;
