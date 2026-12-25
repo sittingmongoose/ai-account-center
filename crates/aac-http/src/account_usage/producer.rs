@@ -2455,9 +2455,12 @@ mod tests {
         let dir = tempfile::tempdir().expect("fixture root");
         let top = dir.path().canonicalize().expect("canonical root");
         let [root, home, xdg] = ["ccs", "home", "xdg"].map(|name| top.join(name));
-        let instance = home.join(".codex-t3/work");
+        let shadow =
+            aac_test_support::t3_shadow_name(&home, false, |bytes| aac_core::sha256_hex(bytes));
+        let instance = home.join(".codex-t3").join(&shadow);
+        let shared = home.join(".codex");
         let bin = home.join(".local/bin");
-        for folder in [&root, &home, &xdg, &instance, &bin] {
+        for folder in [&root, &home, &xdg, &instance, &shared, &bin] {
             fs::create_dir_all(folder).expect("fixture folder");
             set_mode(folder, 0o700);
         }
@@ -2491,12 +2494,12 @@ mod tests {
             login(now + 5 * DAY_MS, now - DAY_MS).as_bytes(),
         );
         private_bytes(&issued, login(now + DAY_MS, now).as_bytes());
+        let shared_login =
+            login(now + 30 * DAY_MS, now - DAY_MS).replace("invented", "invented-shared");
+        private_bytes(&shared.join("auth.json"), shared_login.as_bytes());
         private_bytes(
             &home.join(".t3/userdata/settings.json"),
-            json!({"providerInstances": {"codex_0": {"driver": "codex", "displayName": EMAIL,
-                "config": {"homePath": instance}}}})
-            .to_string()
-            .as_bytes(),
+            aac_test_support::t3_codex_settings(&[(&shadow, EMAIL)]).as_bytes(),
         );
         private_bytes(
             &root.join("logins-step3.json"),
@@ -2567,6 +2570,9 @@ for line in sys.stdin:
         producer.dashboard_computer_fixture = Some(None);
         let asked = agent.clone();
         let (readable, saved) = (new_access.clone(), instance.join("auth.json"));
+        let instance_row = aac_core::sha256_hex(
+            serde_json::to_vec(&json!(["codex", saved.to_string_lossy()])).expect("locator"),
+        );
         let renewals = Arc::new(std::sync::Mutex::new(Vec::new()));
         let heard = renewals.clone();
         producer.ask_fixture = Some(Arc::new(move |_, host, verb, args| {
@@ -2578,7 +2584,9 @@ for line in sys.stdin:
                     Ok(answer)
                 }
                 ("ubuntu", "failover-collect")
-                    if fs::read_to_string(&saved).is_ok_and(|text| text.contains(&readable)) =>
+                    if args["candidate"]["locator"] == *instance_row
+                        && fs::read_to_string(&saved)
+                            .is_ok_and(|text| text.contains(&readable)) =>
                 {
                     outage_collect(args, None, 30.0, &stamp(now))
                 }
@@ -2648,6 +2656,10 @@ for line in sys.stdin:
         assert_eq!(started(), "refuse\nrenew\n", "{}", started());
         let kept = fs::read_to_string(instance.join("auth.json")).expect("login");
         assert!(!kept.contains(&new_access), "the new login was renewed");
+        assert_eq!(
+            fs::read_to_string(shared.join("auth.json")).expect("shared login"),
+            shared_login
+        );
     }
 
     pub(super) fn collection_owners() -> Owners {

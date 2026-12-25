@@ -173,6 +173,26 @@ impl Computer {
         panic!("no instance name sorts after the default login");
     }
 
+    fn t3_settings(&self, named: &[(&str, &str)]) {
+        for (shadow, _) in named {
+            folder(&self.instance(shadow));
+        }
+        file(
+            &self.home.join(".t3/userdata/settings.json"),
+            &aac_test_support::t3_codex_settings(named),
+        );
+    }
+
+    fn shadow_name(&self, sorts_before_the_shared_home: bool) -> String {
+        aac_test_support::t3_shadow_name(&self.home, sorts_before_the_shared_home, |bytes| {
+            aac_core::sha256_hex(bytes)
+        })
+    }
+
+    fn read_default(&self) -> String {
+        std::fs::read_to_string(self.default_login()).unwrap()
+    }
+
     fn agent(&self, verb: &str, args: Value) -> Value {
         let request = json!({"protocol":1,"verb":verb,"id":"test","deadlineMs":30000,"args":args});
         let mut child = self
@@ -549,6 +569,73 @@ fn a_signed_out_instance_named_for_the_account_comes_before_the_computers_own_lo
         assert_eq!(
             std::fs::read_to_string(computer.default_login()).unwrap() == issued,
             !takes_the_login,
+            "{label}"
+        );
+    }
+}
+
+#[test]
+fn on_t3s_settings_the_shadow_home_is_claimed_and_signed_in_in_both_hash_orders() {
+    for shadow_sorts_first in [true, false] {
+        let computer = Computer::new();
+        file(&computer.default_login(), &login("work", "own"));
+        let shadow = computer.shadow_name(shadow_sorts_first);
+        computer.t3_settings(&[(&shadow, "work@example.test")]);
+        computer.sign_in_instance(&shadow, &login("work", "shadow"));
+        let inventory = computer.inventory();
+        let locators: Vec<&str> = inventory["logins"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|entry| entry["locator"].as_str().unwrap())
+            .collect();
+        assert_eq!(locators.len(), 2, "{inventory}");
+        assert_eq!(locators[0] < locators[1], shadow_sorts_first, "{inventory}");
+
+        let claimed = aac_agent::codex_tool_login(
+            &computer.home,
+            &computer.home.join(".ccs"),
+            &computer.pin("work"),
+        );
+        let aac_agent::ToolLogin::Found(claimed) = claimed else {
+            panic!("{claimed:?}");
+        };
+        assert_eq!(claimed.folder, computer.instance(&shadow));
+
+        let issued = login("work", "new");
+        file(&computer.home.join("issued.json"), &issued);
+        assert!(computer.run_cli(computer.prepared("work", JOB)));
+        assert_eq!(computer.step("install", "work", JOB)["status"], "ok");
+
+        assert_eq!(computer.read_instance(&shadow).unwrap(), issued);
+        assert_eq!(computer.read_default(), login("work", "own"));
+    }
+}
+
+#[test]
+fn a_signed_out_shadow_home_takes_the_login_and_the_shared_home_stays() {
+    for (label, takes_the_login) in [("work@example.test", true), ("team@example.test", false)] {
+        let computer = Computer::new();
+        file(&computer.default_login(), &login("work", "own"));
+        computer.t3_settings(&[("gmail", label)]);
+        let issued = login("work", "new");
+        file(&computer.home.join("issued.json"), &issued);
+
+        assert!(computer.run_cli(computer.prepared("work", JOB)));
+        assert_eq!(computer.step("install", "work", JOB)["status"], "ok");
+
+        assert_eq!(
+            computer.read_instance("gmail"),
+            takes_the_login.then(|| issued.clone()),
+            "{label}"
+        );
+        assert_eq!(
+            computer.read_default(),
+            if takes_the_login {
+                login("work", "own")
+            } else {
+                issued
+            },
             "{label}"
         );
     }

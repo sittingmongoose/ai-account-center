@@ -590,6 +590,63 @@ for line in sys.stdin:
     }
 
     #[cfg(target_os = "linux")]
+    fn on_t3s_settings(half: &mut Half) -> std::path::PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let shadow = aac_test_support::t3_shadow_name(&half.home, false, |bytes| {
+            aac_core::sha256_hex(bytes)
+        });
+        let folder = half.home.join(".codex-t3").join(&shadow);
+        std::fs::rename(half.home.join(".codex-t3/work"), &folder).expect("shadow home");
+        half.auth = folder.join("auth.json");
+        let shared = half.home.join(".codex/auth.json");
+        let settings = half.home.join(".t3/userdata/settings.json");
+        let login = login_at(now() + 30 * DAY_MS)
+            .replace("SYNTHETIC-NEVER-EXPOSE-REFRESH", "SYNTHETIC-SHARED-REFRESH");
+        let instances = aac_test_support::t3_codex_settings(&[(&shadow, EMAIL)]);
+        for (file, text) in [(&shared, login), (&settings, instances)] {
+            let folder = file.parent().expect("folder");
+            std::fs::create_dir_all(folder).expect("folder");
+            std::fs::set_permissions(folder, std::fs::Permissions::from_mode(0o700))
+                .expect("folder mode");
+            std::fs::write(file, text).expect("fixture file");
+            std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o600))
+                .expect("file mode");
+        }
+        shared
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn on_t3s_settings_a_refused_reading_renews_the_shadow_home() {
+        let mut half = Half::new(now() + 5 * DAY_MS, false);
+        let shared = on_t3s_settings(&mut half);
+        let shared_before = std::fs::read_to_string(&shared).expect("shared login");
+        let mut producer = half.producer();
+        producer.ask_fixture = Some(half.answers(false, &[]));
+        let pin = pin(&half.identity);
+        let listing = producer.instance_inventory("codex", "ubuntu", None).await;
+        let login = codex_instances::own_login(&listing, &pin)
+            .expect("the login the dashboard reads")
+            .clone();
+        assert_eq!(
+            login["locator"],
+            listing.as_ref().expect("inventory")["logins"][0]["locator"]
+        );
+
+        let renewed = producer
+            .codex_login_reply(&primary(), listing.as_ref(), &login, &pin, now())
+            .await;
+
+        assert_eq!(renewed.reply.1, None, "{:?}", renewed.reply);
+        assert_ne!(half.renewed(), half.before);
+        assert_eq!(
+            std::fs::read_to_string(&shared).expect("shared login"),
+            shared_before
+        );
+        assert_eq!(half.launched(), 1);
+    }
+
+    #[cfg(target_os = "linux")]
     fn sample(platform: &str) -> Value {
         json!({
             "provider": "codex",

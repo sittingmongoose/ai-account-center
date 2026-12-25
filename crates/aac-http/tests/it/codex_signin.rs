@@ -164,6 +164,7 @@ struct World {
     _dashboard: Child,
     _scope: tempfile::TempDir,
     login_home: PathBuf,
+    instance: PathBuf,
     discarded: fs::File,
     events: WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>,
     client: Client,
@@ -240,14 +241,27 @@ impl World {
             .open(&discarded)
             .unwrap();
         private(&login_home.join("issued.json"), &login("new"));
-        let instance = login_home.join(".codex-t3/work");
+        let (instance, settings) = match login_on {
+            LoginOn::TheDashboardsComputer => {
+                let instance = login_home.join(".codex-t3/work");
+                let settings = json!({"providerInstances": {"codex_0": {"driver": "codex",
+                    "displayName": EMAIL, "config": {"homePath": instance}}}})
+                .to_string();
+                (instance, settings)
+            }
+            LoginOn::AnotherComputer => {
+                let shadow = aac_test_support::t3_shadow_name(&login_home, false, |bytes| {
+                    aac_core::sha256_hex(bytes)
+                });
+                private(&login_home.join(".codex/auth.json"), &login("shared"));
+                (
+                    login_home.join(".codex-t3").join(&shadow),
+                    aac_test_support::t3_codex_settings(&[(&shadow, EMAIL)]),
+                )
+            }
+        };
         private(&instance.join("auth.json"), &login("old"));
-        private(
-            &login_home.join(".t3/userdata/settings.json"),
-            &json!({"providerInstances": {"codex_0": {"driver": "codex", "displayName": EMAIL,
-                "config": {"homePath": instance}}}})
-            .to_string(),
-        );
+        private(&login_home.join(".t3/userdata/settings.json"), &settings);
 
         let identity = aac_core::sha256_hex(
             serde_json::to_vec(&json!(["codex", [ACCOUNT, null, null, null, EMAIL]])).unwrap(),
@@ -381,6 +395,7 @@ impl World {
         Self {
             _scope: scope,
             login_home,
+            instance,
             discarded: discarded_held,
             events,
             client,
@@ -467,7 +482,11 @@ impl World {
     }
 
     fn instance_login(&self) -> String {
-        fs::read_to_string(self.login_home.join(".codex-t3/work/auth.json")).unwrap()
+        fs::read_to_string(self.instance.join("auth.json")).unwrap()
+    }
+
+    fn shared_home_login(&self) -> Option<String> {
+        fs::read_to_string(self.login_home.join(".codex/auth.json")).ok()
     }
 
     fn staged_homes(&self) -> usize {
@@ -488,6 +507,10 @@ async fn signs_in_from_the_button(login_on: LoginOn) {
 
     assert_eq!(job["result"]["email"], EMAIL, "{job}");
     assert_eq!(world.instance_login(), login("new"));
+    assert_eq!(
+        world.shared_home_login(),
+        (login_on == LoginOn::AnotherComputer).then(|| login("shared"))
+    );
     assert_eq!(world.staged_homes(), 0);
     within("the program's end", ended).await.unwrap();
 }
