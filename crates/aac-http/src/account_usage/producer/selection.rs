@@ -20,11 +20,9 @@ fn bound_selectors(sources: &[Source], source: &Source) -> Vec<String> {
         .iter()
         .filter(|other| *other != source && other.provider == source.provider)
         .filter_map(|other| match &other.credential {
-            Credential::AacKey { key_id } if !sources::is_discovered_key_record(other) => {
-                Some(format!("aac-key:{key_id}"))
-            }
-            Credential::AntigravityProfile { profile_id } => {
-                Some(format!("antigravity-profile:{profile_id}"))
+            Credential::AacKey { .. } if sources::is_discovered_key_record(other) => None,
+            Credential::AacKey { .. } | Credential::AntigravityProfile { .. } => {
+                Some(super::failover::selector_of(&other.credential))
             }
             _ => None,
         })
@@ -324,6 +322,7 @@ impl Producer {
                 out.push((source.clone(), None));
                 continue;
             };
+            let own = super::failover::selector_of(&source.credential);
             let target = super::failover::additional_target(&self.root, source, legacy);
             let failover = self.failover();
             let memory = discovery_memory_key(&failover.key(&target));
@@ -368,7 +367,7 @@ impl Producer {
                         unread: discovered
                             .unread
                             .into_iter()
-                            .filter(|gap| gap != &source.selector)
+                            .filter(|gap| gap != &own)
                             .collect(),
                     };
                     let known = |selector: &str| {
