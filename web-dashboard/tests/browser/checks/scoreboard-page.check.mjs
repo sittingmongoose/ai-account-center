@@ -543,10 +543,12 @@ export const tests = {
 			if (f.name === 'iphone' || f.name === 'duo-landscape') await t.shot(`scoreboard-unscored-${f.name}`, `runs not scored on ${f.name} (${f.w}x${f.h}): the list open under the line`);
 			const line = await t.page.locator('.sb-unscored summary').boundingBox();
 			await t.page.click('.sb-unscored summary');
+			const hovers = await t.page.evaluate(() => matchMedia('(hover: hover)').matches);
+			const tapped = hovers ? null : await listState(t);
 			const away = await awayFromTheLine(t);
 			await t.page.mouse.move(away[0], away[1]);
 			await t.until(`${f.name}: the closed list is not drawn under the pointer`, () => getComputedStyle(document.querySelector('.sbu-list')).display === 'none', null, { timeout: 3000 });
-			const closed = await listState(t);
+			const closed = tapped ?? (await listState(t));
 			await t.check(`${f.name}: another tap closes it`, !closed.open && !closed.shown, JSON.stringify(closed));
 			const gated = await t.page.evaluate(() => {
 				for (const sheet of document.styleSheets) {
