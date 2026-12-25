@@ -64,8 +64,7 @@
       "OpenOptions:e6d65134ba46b91b325e5b696fd73d8771790bc306aa1b972f12acc31655c19e",
       "custom_flags:62d1840f1e69725d7d26a97d54fa77c9a4aa57d1c58e232c096867554b3c7717",
       "custom_flags:a8508556c9bec5b821e012205d18e9e1a5cb0e94f3e652bd13685c0e41d490f7",
-      "custom_flags:f8cd5a2dc8311594135d92f3d1c76b92b4eec16b77ed56bc6f6d7fe82e5c7f94",
-      "fs::read_to_string:4da59e10ed500b97ecb8caadfcc1225e37633338e3fdfde4a59fce34bf5da7c1"
+      "custom_flags:f8cd5a2dc8311594135d92f3d1c76b92b4eec16b77ed56bc6f6d7fe82e5c7f94"
     ]
   },
   "crates/aac-http/src/claude_open/manifest.rs": {
