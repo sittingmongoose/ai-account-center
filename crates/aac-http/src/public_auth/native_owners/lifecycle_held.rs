@@ -145,7 +145,7 @@ impl Held {
 
 pub(super) fn computer_name(named: Option<&str>) -> String {
     named
-        .or_else(crate::dashboard_host::this_computer)
+        .or(crate::dashboard_host::this_computer())
         .map_or_else(
             || "that computer".to_owned(),
             |name| {

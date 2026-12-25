@@ -12,7 +12,7 @@ use aac_files::antigravity_store::{
     read_masked_credential, runtime_health, sha256_hex,
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use serde_json::json;
+use serde_json::{Value, json};
 use std::fs;
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -295,7 +295,7 @@ fn native_credential_worker_protocol_round_trip() {
         "credentialBase64": STANDARD.encode(&raw_b),
         "expectedFingerprint": sha256_hex(&raw_a),
     });
-    let installed: serde_json::Value = serde_json::from_slice(
+    let installed: Value = serde_json::from_slice(
         &execute_native_bytes(&serde_json::to_vec(&install_req).unwrap(), &store, now_ms).unwrap(),
     )
     .unwrap();
