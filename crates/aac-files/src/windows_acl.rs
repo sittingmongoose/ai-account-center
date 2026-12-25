@@ -10,7 +10,7 @@ use std::{
         io::{AsRawHandle, FromRawHandle, OwnedHandle},
     },
     path::Path,
-    ptr::{addr_of, null_mut},
+    ptr::{addr_of, addr_of_mut, null_mut},
 };
 use windows_sys::{
     Wdk::{
@@ -22,8 +22,9 @@ use windows_sys::{
     },
     Win32::{
         Foundation::{
-            ERROR_SUCCESS, GENERIC_WRITE, INVALID_HANDLE_VALUE, LocalFree, OBJ_CASE_INSENSITIVE,
-            RtlNtStatusToDosError, UNICODE_STRING,
+            ERROR_SHARING_VIOLATION, ERROR_SUCCESS, GENERIC_ALL, GENERIC_WRITE, HLOCAL,
+            INVALID_HANDLE_VALUE, LocalFree, OBJ_CASE_INSENSITIVE, RtlNtStatusToDosError,
+            UNICODE_STRING,
         },
         Security::{
             ACCESS_ALLOWED_ACE, ACE_HEADER, ACL, ACL_REVISION, AddAccessAllowedAce,
@@ -34,15 +35,19 @@ use windows_sys::{
             OBJECT_INHERIT_ACE, OWNER_SECURITY_INFORMATION, PSID, SE_DACL_PROTECTED,
             SECURITY_ATTRIBUTES, SECURITY_DESCRIPTOR, SECURITY_MAX_SID_SIZE,
             SetSecurityDescriptorControl, SetSecurityDescriptorDacl, SetSecurityDescriptorOwner,
-            TOKEN_QUERY, TOKEN_USER, TokenUser, WinBuiltinAdministratorsSid, WinLocalSystemSid,
+            TOKEN_QUERY, TOKEN_USER, TokenUser, WinBuiltinAdministratorsSid,
+            WinCreatorOwnerRightsSid, WinLocalSystemSid,
         },
         Storage::FileSystem::{
             CREATE_NEW, CreateFileW, DELETE, FILE_ADD_FILE, FILE_ADD_SUBDIRECTORY, FILE_ALL_ACCESS,
-            FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_REPARSE_POINT,
-            FILE_DISPOSITION_INFO, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
-            FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES,
-            FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TRAVERSE,
-            FileDispositionInfo, SYNCHRONIZE, SetFileInformationByHandle,
+            FILE_APPEND_DATA, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL,
+            FILE_ATTRIBUTE_REPARSE_POINT, FILE_DELETE_CHILD, FILE_DISPOSITION_INFO,
+            FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_READ,
+            FILE_GENERIC_WRITE, FILE_ID_INFO, FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES,
+            FILE_RENAME_INFO, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TRAVERSE,
+            FILE_WRITE_ATTRIBUTES, FILE_WRITE_DATA, FILE_WRITE_EA, FileDispositionInfo, FileIdInfo,
+            FileRenameInfo, GetFileInformationByHandleEx, OPEN_EXISTING, READ_CONTROL, SYNCHRONIZE,
+            SetFileInformationByHandle, WRITE_DAC, WRITE_OWNER,
         },
         System::{
             IO::IO_STATUS_BLOCK,
@@ -60,6 +65,25 @@ const DIR_ACCESS: u32 = FILE_LIST_DIRECTORY
     | FILE_TRAVERSE
     | FILE_READ_ATTRIBUTES
     | SYNCHRONIZE;
+
+const DIRECTORY_CHANGE_ACCESS: u32 = FILE_WRITE_DATA
+    | FILE_APPEND_DATA
+    | FILE_WRITE_EA
+    | FILE_WRITE_ATTRIBUTES
+    | FILE_DELETE_CHILD
+    | DELETE
+    | WRITE_DAC
+    | WRITE_OWNER
+    | GENERIC_WRITE
+    | GENERIC_ALL;
+
+struct SecurityDescriptor(HLOCAL);
+
+impl Drop for SecurityDescriptor {
+    fn drop(&mut self) {
+        unsafe { LocalFree(self.0) };
+    }
+}
 
 fn with_user_sid<T>(use_sid: impl FnOnce(PSID) -> T) -> io::Result<T> {
     let mut token = null_mut();
@@ -94,6 +118,74 @@ pub(crate) enum Grantees {
 
 pub(crate) fn admit_owner_only(file: &File) -> Result<(), Read> {
     admit_grantees(file, Grantees::OwnerOnly)
+}
+
+unsafe fn admit_directory_descriptor(user: PSID, owner: PSID, acl: *const ACL) -> Result<(), Read> {
+    unsafe {
+        if user.is_null() || owner.is_null() || acl.is_null() {
+            return Err(Read::BadMode);
+        }
+        let owner_admitted = EqualSid(user, owner) != 0
+            || IsWellKnownSid(owner, WinBuiltinAdministratorsSid) != 0
+            || IsWellKnownSid(owner, WinLocalSystemSid) != 0;
+        if !owner_admitted {
+            return Err(Read::Foreign);
+        }
+        for index in 0..u32::from((*acl).AceCount) {
+            let mut entry = null_mut();
+            if GetAce(acl, index, &mut entry) == 0 || entry.is_null() {
+                return Err(Read::BadMode);
+            }
+            match u32::from((*entry.cast::<ACE_HEADER>()).AceType) {
+                ACCESS_DENIED_ACE_TYPE => {}
+                ACCESS_ALLOWED_ACE_TYPE => {
+                    let ace = entry.cast::<ACCESS_ALLOWED_ACE>();
+                    if (*ace).Mask & DIRECTORY_CHANGE_ACCESS == 0 {
+                        continue;
+                    }
+                    let grantee: PSID = addr_of!((*ace).SidStart).cast_mut().cast();
+                    let allowed = EqualSid(grantee, user) != 0
+                        || IsWellKnownSid(grantee, WinLocalSystemSid) != 0
+                        || IsWellKnownSid(grantee, WinBuiltinAdministratorsSid) != 0
+                        || IsWellKnownSid(grantee, WinCreatorOwnerRightsSid) != 0;
+                    if !allowed {
+                        return Err(Read::BadMode);
+                    }
+                }
+                _ => return Err(Read::BadMode),
+            }
+        }
+        Ok(())
+    }
+}
+
+pub(crate) fn admit_private_directory(file: &File) -> Result<(), Read> {
+    let mut owner = null_mut();
+    let mut acl = null_mut();
+    let mut descriptor = null_mut();
+    unsafe {
+        let status = GetSecurityInfo(
+            file.as_raw_handle(),
+            SE_FILE_OBJECT,
+            OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
+            &mut owner,
+            null_mut(),
+            &mut acl,
+            null_mut(),
+            &mut descriptor,
+        );
+        if status != ERROR_SUCCESS {
+            return Err(Read::Unreadable(
+                io::Error::from_raw_os_error(status as i32).kind(),
+            ));
+        }
+        let _descriptor = SecurityDescriptor(descriptor);
+        if owner.is_null() || acl.is_null() {
+            return Err(Read::BadMode);
+        }
+        with_user_sid(|user| admit_directory_descriptor(user, owner, acl))
+            .map_err(|err| Read::Unreadable(err.kind()))?
+    }
 }
 
 unsafe fn admit_descriptor(
@@ -139,13 +231,6 @@ unsafe fn admit_descriptor(
 }
 
 pub(crate) fn admit_grantees(file: &File, grantees: Grantees) -> Result<(), Read> {
-    struct Descriptor(windows_sys::Win32::Foundation::HLOCAL);
-    impl Drop for Descriptor {
-        fn drop(&mut self) {
-            unsafe { LocalFree(self.0) };
-        }
-    }
-
     let mut owner = null_mut();
     let mut acl = null_mut();
     let mut descriptor = null_mut();
@@ -165,7 +250,7 @@ pub(crate) fn admit_grantees(file: &File, grantees: Grantees) -> Result<(), Read
                 io::Error::from_raw_os_error(status as i32).kind(),
             ));
         }
-        let _descriptor = Descriptor(descriptor);
+        let _descriptor = SecurityDescriptor(descriptor);
         if owner.is_null() || acl.is_null() {
             return Err(Read::BadMode);
         }
@@ -340,10 +425,10 @@ pub(crate) fn long_spelling(path: &Path) -> Option<std::path::PathBuf> {
     }
 }
 
-pub(crate) fn open_dir(path: &Path) -> io::Result<File> {
+fn open_dir_access(path: &Path, access: u32) -> io::Result<File> {
     use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
     let file = fs::OpenOptions::new()
-        .access_mode(DIR_ACCESS)
+        .access_mode(access)
         .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
         .open(path)?;
     let meta = file.metadata()?;
@@ -351,6 +436,21 @@ pub(crate) fn open_dir(path: &Path) -> io::Result<File> {
         return Err(io::Error::other("provider file write refused"));
     }
     Ok(file)
+}
+
+pub(crate) fn open_dir(path: &Path) -> io::Result<File> {
+    open_dir_access(path, DIR_ACCESS)
+}
+
+fn open_dir_acl(path: &Path) -> io::Result<File> {
+    open_dir_access(path, DIR_ACCESS | READ_CONTROL)
+}
+
+/// Check that a writer directory cannot be changed by other users.
+pub fn admit_private_directory_path(path: &Path) -> io::Result<()> {
+    let file = open_dir_access(path, FILE_READ_ATTRIBUTES | READ_CONTROL)?;
+    admit_private_directory(&file)
+        .map_err(|error| io::Error::new(io::ErrorKind::PermissionDenied, format!("{error:?}")))
 }
 
 pub(crate) fn open_dir_at(dir: &File, name: &std::ffi::OsStr) -> io::Result<File> {
@@ -420,6 +520,154 @@ pub(crate) fn create_owner_only_file_at(dir: &File, name: &std::ffi::OsStr) -> i
         FILE_NON_DIRECTORY_FILE | FILE_OPEN_REPARSE_POINT | FILE_SYNCHRONOUS_IO_NONALERT,
         false,
     )
+}
+
+fn encode_path(path: &Path) -> io::Result<Vec<u16>> {
+    let mut wide: Vec<u16> = path.as_os_str().encode_wide().collect();
+    if wide.is_empty() || wide.contains(&0) {
+        return Err(io::Error::from(io::ErrorKind::InvalidInput));
+    }
+    wide.push(0);
+    Ok(wide)
+}
+
+/// An exclusive live handle claim on one directory, able to rename that directory by handle.
+pub struct DirectoryClaim(File);
+
+impl DirectoryClaim {
+    fn acquire_handle(directory: &Path, exclusive: bool) -> io::Result<File> {
+        let wide = encode_path(directory)?;
+        let access = if exclusive {
+            DELETE | FILE_READ_ATTRIBUTES
+        } else {
+            FILE_READ_ATTRIBUTES
+        };
+        let share =
+            FILE_SHARE_READ | FILE_SHARE_WRITE | if exclusive { 0 } else { FILE_SHARE_DELETE };
+        let handle = unsafe {
+            CreateFileW(
+                wide.as_ptr(),
+                access,
+                share,
+                null_mut(),
+                OPEN_EXISTING,
+                FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+                null_mut(),
+            )
+        };
+        if handle == INVALID_HANDLE_VALUE {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(unsafe { File::from_raw_handle(handle) })
+    }
+
+    /// Claim `directory` exclusively, denying delete access to later opens while this handle lives.
+    pub fn acquire(directory: &Path) -> io::Result<Self> {
+        Self::acquire_handle(directory, true).map(Self)
+    }
+
+    fn identity(file: &File) -> io::Result<(u64, [u8; 16])> {
+        let mut identity = FILE_ID_INFO::default();
+        if unsafe {
+            GetFileInformationByHandleEx(
+                file.as_raw_handle(),
+                FileIdInfo,
+                addr_of_mut!(identity).cast(),
+                size_of::<FILE_ID_INFO>() as u32,
+            )
+        } == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        if identity.FileId.Identifier.iter().all(|byte| *byte == 0) {
+            return Err(io::Error::other("Writer directory has no file identity"));
+        }
+        Ok((identity.VolumeSerialNumber, identity.FileId.Identifier))
+    }
+
+    /// Verify that this handle still names `directory` and remains its only delete-capable claim.
+    pub fn check(&self, directory: &Path) -> io::Result<()> {
+        let private = open_dir_acl(directory)?;
+        if let Err(error) = admit_private_directory(&private) {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                format!("{error:?}"),
+            ));
+        }
+        drop(private);
+        let observed = Self::acquire_handle(directory, false)?;
+        if Self::identity(&self.0)? != Self::identity(&observed)? {
+            return Err(io::Error::other("Writer directory changed"));
+        }
+        drop(observed);
+        match Self::acquire_handle(directory, true) {
+            Err(error) if error.raw_os_error() == Some(ERROR_SHARING_VIOLATION as i32) => Ok(()),
+            Err(error) => Err(error),
+            Ok(_) => Err(io::Error::other("Directory claim is not exclusive")),
+        }
+    }
+
+    /// Rename the claimed directory from `source` to `destination` without replacing `destination`.
+    pub fn rename(&self, source: &Path, destination: &Path) -> io::Result<()> {
+        self.check(source)?;
+        rename_handle(&self.0, destination)?;
+        self.check(destination)
+    }
+}
+
+fn rename_handle(handle: &File, destination: &Path) -> io::Result<()> {
+    let wide: Vec<u16> = destination.as_os_str().encode_wide().collect();
+    if wide.is_empty() || wide.contains(&0) {
+        return Err(io::Error::from(io::ErrorKind::InvalidInput));
+    }
+    let byte_len = wide.len().saturating_mul(2);
+    let allocation = size_of::<FILE_RENAME_INFO>().saturating_add(byte_len);
+    let units = allocation.div_ceil(size_of::<usize>());
+    let mut raw = vec![0usize; units];
+    let mut info = FILE_RENAME_INFO::default();
+    info.Anonymous.Flags = 0;
+    info.RootDirectory = null_mut();
+    info.FileNameLength = u32::try_from(byte_len).map_err(|_| io::ErrorKind::InvalidInput)?;
+    let base = raw.as_mut_ptr().cast::<u8>();
+    unsafe {
+        std::ptr::write(base.cast::<FILE_RENAME_INFO>(), info);
+        let name = base.add(std::mem::offset_of!(FILE_RENAME_INFO, FileName));
+        for (index, unit) in wide.iter().enumerate() {
+            let bytes = unit.to_le_bytes();
+            *name.add(index * 2) = bytes[0];
+            *name.add(index * 2 + 1) = bytes[1];
+        }
+        if SetFileInformationByHandle(
+            handle.as_raw_handle(),
+            FileRenameInfo,
+            base.cast(),
+            u32::try_from(allocation).map_err(|_| io::ErrorKind::InvalidInput)?,
+        ) == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn rename_no_replace(source: &Path, destination: &Path) -> io::Result<()> {
+    let wide = encode_path(source)?;
+    let handle = unsafe {
+        CreateFileW(
+            wide.as_ptr(),
+            DELETE,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            null_mut(),
+            OPEN_EXISTING,
+            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+            null_mut(),
+        )
+    };
+    if handle == INVALID_HANDLE_VALUE {
+        return Err(io::Error::last_os_error());
+    }
+    let handle = unsafe { File::from_raw_handle(handle) };
+    rename_handle(&handle, destination)
 }
 
 pub(crate) fn mark_delete_on_close(file: &File) -> io::Result<()> {
@@ -648,6 +896,101 @@ mod tests {
             "ran Administrators-owned settings round trip with enabled BUILTIN\\Administrators owner group"
         );
         Ok(true)
+    }
+
+    #[test]
+    fn writer_directory_acl_cases_match_shared_table() {
+        let table: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../scripts/agent-usage/writer-directory-acl-cases.json"
+        ))
+        .expect("shared writer directory ACL table");
+        let holders = &table["holders"];
+        let mut failures = Vec::new();
+        with_user_sid(|user| {
+            for (group, expected_ok) in [("valid", true), ("refused", false)] {
+                for case in table[group].as_array().expect("case list") {
+                    let result = evaluate_directory_case(case, holders, user);
+                    if result.is_ok() != expected_ok {
+                        failures.push(format!(
+                            "{} {}: {:?}",
+                            group,
+                            case["name"].as_str().unwrap_or("?"),
+                            result
+                        ));
+                    }
+                }
+            }
+        })
+        .expect("current user SID");
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+    }
+
+    fn directory_token_sid(
+        token: &str,
+        holders: &serde_json::Value,
+        user: PSID,
+    ) -> (PSID, Option<HLOCAL>) {
+        use windows_sys::Win32::Security::Authorization::ConvertStringSidToSidW;
+        if token == "self" {
+            return (user, None);
+        }
+        let text = holders[token].as_str().expect("known holder token");
+        let wide: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
+        let mut sid: PSID = null_mut();
+        let ok = unsafe { ConvertStringSidToSidW(wide.as_ptr(), &mut sid) };
+        assert_ne!(ok, 0, "ConvertStringSidToSidW {text}");
+        (sid, Some(sid as HLOCAL))
+    }
+
+    fn evaluate_directory_case(
+        case: &serde_json::Value,
+        holders: &serde_json::Value,
+        user: PSID,
+    ) -> Result<(), Read> {
+        let owner_token = case["owner"].as_str().expect("owner");
+        let (owner, owner_owned) = directory_token_sid(owner_token, holders, user);
+        let mut freed = Vec::new();
+        if let Some(ptr) = owner_owned {
+            freed.push(ptr);
+        }
+        let result = if !case["dacl"].as_bool().expect("dacl flag") {
+            unsafe { admit_directory_descriptor(user, owner, std::ptr::null()) }
+        } else {
+            let entries = case["entries"].as_array().expect("entries");
+            let size = size_of::<ACL>()
+                + entries.len()
+                    * (size_of::<ACCESS_ALLOWED_ACE>() + SECURITY_MAX_SID_SIZE as usize);
+            let mut buffer = vec![0usize; size.div_ceil(size_of::<usize>())];
+            let acl = buffer.as_mut_ptr().cast::<ACL>();
+            assert_ne!(
+                unsafe { InitializeAcl(acl, size as u32, ACL_REVISION) },
+                0,
+                "InitializeAcl"
+            );
+            for (index, entry) in entries.iter().enumerate() {
+                let grantee_token = entry["grantee"].as_str().expect("grantee");
+                let (grantee, grantee_owned) = directory_token_sid(grantee_token, holders, user);
+                if let Some(ptr) = grantee_owned {
+                    freed.push(ptr);
+                }
+                let flags = entry["flags"].as_u64().expect("flags") as u32;
+                let mask = entry["mask"].as_u64().expect("mask") as u32;
+                let kind = entry["type"].as_str().expect("type");
+                assert!(kind == "allow" || kind == "unknown", "entry kind {kind}");
+                let added =
+                    unsafe { AddAccessAllowedAceEx(acl, ACL_REVISION, flags, mask, grantee) };
+                assert_ne!(added, 0, "AddAccessAllowedAceEx");
+                if index == 0 && kind == "unknown" {
+                    let first = unsafe { (acl as *mut u8).add(size_of::<ACL>()) };
+                    unsafe { *first = 9 };
+                }
+            }
+            unsafe { admit_directory_descriptor(user, owner, acl) }
+        };
+        for ptr in freed {
+            unsafe { LocalFree(ptr) };
+        }
+        result
     }
 
     #[test]
