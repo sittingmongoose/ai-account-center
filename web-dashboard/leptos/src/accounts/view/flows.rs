@@ -1888,6 +1888,7 @@ mod tests {
             "agy_logins_unreadable",
             "saved_copy_not_updated",
             "live_login_not_updated",
+            "sign_in_unconfirmed",
         ] {
             let job = json!({"provider":"codex","state":"failed",
                 "error":{"code":code,"message":format!("sentence for {code}")}});

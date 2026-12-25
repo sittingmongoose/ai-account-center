@@ -131,6 +131,7 @@ struct State {
     primary_sign_in: Vec<String>,
     primary_failure: Option<String>,
     refused_credential: Option<String>,
+    refused_expired: bool,
     observed_plan: Option<String>,
     observed_plan_at: Option<String>,
     observed_plan_peer: Option<contract::MuseUsagePeer>,
@@ -448,6 +449,7 @@ impl FailoverCoordinator {
                 && is_credential_word(refused)
             {
                 state.refused_credential = Some(refused.to_owned());
+                state.refused_expired = obj.get("refusedCredentialExpired") == Some(&json!(true));
             }
             let identity = parse_identity(obj.get("identity").unwrap_or(&Value::Null));
             let identity_matches_target = identity.as_ref().is_some_and(|id| {
@@ -577,6 +579,9 @@ impl FailoverCoordinator {
         });
         if let Some(refused) = &state.refused_credential {
             value["refusedCredential"] = json!(refused);
+            if state.refused_expired {
+                value["refusedCredentialExpired"] = json!(true);
+            }
         }
         let bytes = js_json::write(&value);
         if bytes.len() > 256 * 1024 {
@@ -1565,6 +1570,7 @@ impl FailoverCoordinator {
             if template.get("status").and_then(Value::as_str) == Some("ok") {
                 state.primary_failure = None;
                 state.refused_credential = None;
+                state.refused_expired = false;
                 if primaries[0].0.platform == "mac" || primaries[0].0.platform == "windows" {
                     state
                         .primary_sign_in
@@ -1757,6 +1763,8 @@ impl FailoverCoordinator {
                 .and_then(Value::as_str)
                 .filter(|word| is_credential_word(word))
                 .map(str::to_owned);
+            state.refused_expired = state.refused_credential.is_some()
+                && response.get("refusedCredentialExpired") == Some(&json!(true));
         }
         if target.provider == "claude"
             && primary_source
@@ -2169,8 +2177,11 @@ impl FailoverCoordinator {
         let message_for = |code: &str| -> Option<&'static str> {
             match code {
                 "needs_sign_in" => Some(
-                    aac_core::usage_words::refusal_sentence(refused.unwrap_or_default())
-                        .unwrap_or("Sign in again on the configured source to refresh usage."),
+                    aac_core::usage_words::row_refusal_sentence(
+                        refused.unwrap_or_default(),
+                        state.refused_expired,
+                    )
+                    .unwrap_or("Sign in again on the configured source to refresh usage."),
                 ),
                 "no_browser_cookie" => {
                     Some("Connect a browser quota session for the configured account.")
@@ -2225,6 +2236,9 @@ impl FailoverCoordinator {
                     "unavailable"
                 });
                 account["message"] = json!(message);
+                if requires_sign_in {
+                    account["badge"] = json!(aac_core::usage_words::refusal_badge(refused));
+                }
                 if status == "cached" {
                     let sampled = account.get("sampledAt").cloned().unwrap_or(Value::Null);
                     let windows: Vec<Value> = account
@@ -5069,6 +5083,7 @@ mod tests {
 
         let replay = PlanReplay(aac_agent::failover_additional::CollectionError {
             credential_rejected: words.credential_rejected,
+            credential_expired: false,
             status: words.status,
             message: words.message,
             failure_code: words.failure_code,

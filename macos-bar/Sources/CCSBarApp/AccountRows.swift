@@ -134,7 +134,7 @@ struct AccountRow: View {
       return Text("\(needed) · \(email)")
     }
     if account.status == "needs_sign_in" {
-      let needed = Text(verbatim: account.badgeWord).foregroundColor(palette.warnText).fontWeight(.semibold)
+      let needed = Text(verbatim: "Sign-in needed").foregroundColor(palette.warnText).fontWeight(.semibold)
       let detail = [account.emailLine ?? "", account.provenanceLabel].filter { !$0.isEmpty }
       return detail.isEmpty ? needed : Text("\(needed) · \(detail.joined(separator: " · "))")
     }

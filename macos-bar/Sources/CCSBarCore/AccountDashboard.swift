@@ -95,11 +95,6 @@ public struct DashboardAccount: Decodable, Identifiable, Sendable {
   public let quotaMethod: String?
   public var usesAgyQuota: Bool { provider == "antigravity" && quotaMethod == "agy-usage" }
   public let status: String
-  public let badge: String?
-  public var badgeWord: String {
-    guard let badge, !badge.isEmpty else { return TrayFormat.statusWord(status) }
-    return badge
-  }
   public let message: String?
   public let fetchedAt: String?
   public let sampledAt: String?
@@ -110,7 +105,7 @@ public struct DashboardAccount: Decodable, Identifiable, Sendable {
   public let signInNeeded: LenientStringList?
 
   private enum CodingKeys: String, CodingKey {
-    case id, provider, providerLabel, label, email, plan, platform, host, hostLabel, source, status, badge, message
+    case id, provider, providerLabel, label, email, plan, platform, host, hostLabel, source, status, message
     case fetchedAt, sampledAt, isActive, windows, capabilities, trayHidden, signInNeeded
     case planClass, quotaMethod
   }
@@ -130,7 +125,6 @@ public struct DashboardAccount: Decodable, Identifiable, Sendable {
     source = try container.decode(String.self, forKey: .source)
     quotaMethod = (try? container.decodeIfPresent(String.self, forKey: .quotaMethod)) ?? nil
     status = try container.decode(String.self, forKey: .status)
-    badge = (try? container.decodeIfPresent(String.self, forKey: .badge)) ?? nil
     message = try container.decodeIfPresent(String.self, forKey: .message)
     fetchedAt = try container.decodeIfPresent(String.self, forKey: .fetchedAt)
     sampledAt = try container.decodeIfPresent(String.self, forKey: .sampledAt)

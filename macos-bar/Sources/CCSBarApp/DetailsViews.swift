@@ -105,7 +105,7 @@ struct AccountDetailsBody: View {
     if let sampled = AccountFormatting.date(account.sampledAt ?? account.fetchedAt) {
       parts.append("sampled \(TrayFormat.relative(sampled))")
     }
-    if account.status != "ok" { parts.append(account.badgeWord) }
+    if account.status != "ok" { parts.append(TrayFormat.statusWord(account.status)) }
     return parts.joined(separator: " · ")
   }
 }

@@ -73,6 +73,7 @@ pub(crate) fn cookie(credential: &Credential) -> Result<String, CollectionError>
     else {
         return Err(CollectionError {
             credential_rejected: false,
+            credential_expired: false,
             status: "needs_sign_in",
             message: "The saved Cursor account has no usable session identity.",
             failure_code: None,
@@ -83,6 +84,7 @@ pub(crate) fn cookie(credential: &Credential) -> Result<String, CollectionError>
     if user_id.is_empty() || user_id.bytes().any(|b| b < 32) {
         return Err(CollectionError {
             credential_rejected: false,
+            credential_expired: false,
             status: "needs_sign_in",
             message: "The saved Cursor account has no usable session identity.",
             failure_code: None,
@@ -345,6 +347,7 @@ async fn get_json(
         PlanHttpBody::Json(v) => Ok(v),
         PlanHttpBody::Text(_) => Err(CollectionError {
             credential_rejected: false,
+            credential_expired: false,
             status: "error",
             message: "The usage service is unavailable or returned an invalid response.",
             failure_code: None,
@@ -365,6 +368,7 @@ pub(crate) async fn collect(
     let Some(plan) = stripe.get("membershipType").and_then(membership) else {
         return Err(CollectionError {
             credential_rejected: false,
+            credential_expired: false,
             status: "unavailable",
             message: "Cursor did not report a recognized subscription identity.",
             failure_code: Some("invalid_response"),
@@ -390,6 +394,7 @@ pub(crate) async fn collect(
         if info.get("isMerged") != Some(&Value::Bool(true)) {
             return Err(CollectionError {
                 credential_rejected: false,
+                credential_expired: false,
                 status: "unavailable",
                 message: "Cursor returned an unsupported subscription type.",
                 failure_code: Some("invalid_response"),
@@ -403,6 +408,7 @@ pub(crate) async fn collect(
         if windows.is_empty() {
             return Err(CollectionError {
                 credential_rejected: false,
+                credential_expired: false,
                 status: "unavailable",
                 message: "Cursor did not report its shared usage percentage.",
                 failure_code: Some("invalid_response"),
@@ -426,6 +432,7 @@ pub(crate) async fn collect(
                         result["windows"] = json!([]);
                         return Err(CollectionError {
                             credential_rejected: false,
+                            credential_expired: false,
                             status: "unavailable",
                             message: "Cursor returned inconsistent subscription metadata.",
                             failure_code: Some("invalid_response"),
@@ -482,6 +489,7 @@ pub(crate) async fn collect(
         result["plan"] = Value::Null;
         return Err(CollectionError {
             credential_rejected: false,
+            credential_expired: false,
             status: "unavailable",
             message: "The saved account identity could not be verified.",
             failure_code: Some("account_mismatch"),

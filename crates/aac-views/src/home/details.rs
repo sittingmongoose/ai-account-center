@@ -212,12 +212,16 @@ pub fn reset_rows_of(account: Acc, windows: &[Win]) -> R<Vec<ResetRow>> {
     Ok(rows)
 }
 
-const READING_WORDS: [(&str, &str); 5] = [
+const READING_WORDS: [(&str, &str); 6] = [
     ("Live", "Read from the provider at the last refresh."),
     ("Cached", "This is the last successful reading."),
     (
         "Sign-in needed",
         "Sign in again so AAC can read this account.",
+    ),
+    (
+        "New key needed",
+        "Make a new key and replace the one AAC saves so it can read this account.",
     ),
     ("Refresh failed", "The last refresh failed."),
     ("Unavailable", "AAC has no reading for this account."),
@@ -287,7 +291,7 @@ pub fn reading_group(cx: &Ctx, account: Acc, profile: &str) -> R<FactGroup> {
         rest: {
             let message = text(account.get("message"));
             if message.is_empty() {
-                lookup(&READING_WORDS, status)?.unwrap_or("").into()
+                lookup(&READING_WORDS, &status)?.unwrap_or("").into()
             } else {
                 message.into()
             }

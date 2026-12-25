@@ -19,6 +19,13 @@ fn status_words(status: &str) -> &'static str {
     }
 }
 
+fn badge_words(badge: &str) -> Option<&'static str> {
+    match badge {
+        "New key needed" => Some("needs a new key"),
+        _ => None,
+    }
+}
+
 fn cache_reason_words(reason: &str) -> &'static str {
     match reason {
         "read_failed" => "last provider read failed or was skipped",
@@ -604,10 +611,11 @@ pub fn render_snapshot_markdown(snapshot: &Value, sign_in_now: i64) -> String {
             format!(" ({})", who.join(", "))
         };
         let status = member(account, "status").as_str().unwrap_or("");
+        let words = badge_words(member(account, "badge").as_str().unwrap_or(""))
+            .unwrap_or_else(|| status_words(status));
         lines.push(format!(
-            "- **{label}**{who_text}, {}: {}, {age}",
-            facts.join(", "),
-            status_words(status)
+            "- **{label}**{who_text}, {}: {words}, {age}",
+            facts.join(", ")
         ));
         if status == "cached" {
             let reason = member(account, "cacheReason")
