@@ -554,11 +554,11 @@ mod tests {
             "work",
             false,
             &cached,
-            Some("renewal-failed"),
+            Some("renewed-refused"),
             None,
             Some(&other),
         );
-        let plain = last_good_row("work", false, &cached, Some("renewal-failed"), None, None);
+        let plain = last_good_row("work", false, &cached, Some("renewed-refused"), None, None);
 
         assert_eq!(kept["otherHome"], other);
         assert_eq!(
