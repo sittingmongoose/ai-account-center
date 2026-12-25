@@ -5111,4 +5111,83 @@ mod tests {
             "one sentence, wherever it is produced"
         );
     }
+
+    fn rev1_collect_reply(code: &str, word: Option<&str>) -> Value {
+        let mut reply =
+            json!({"version":1,"action":"collect","sample":Value::Null,"failureCode":code});
+        if let Some(word) = word {
+            reply["refusedCredential"] = json!(word);
+        }
+        reply
+    }
+
+    #[tokio::test]
+    async fn rev1_c_the_words_follow_each_next_answer_and_survive_a_restart() {
+        const KEY: &str = "The provider no longer accepts this key; add a new key in Settings.";
+        const LOGIN: &str = "Sign in again on the configured source to refresh usage.";
+        const ENDED: &str = "The configured account subscription is inactive.";
+        let dir = tempfile::tempdir().expect("account root");
+        let state = Arc::new(Mutex::new(Refused {
+            now: 1_791_979_200_000.0,
+            reply: None,
+        }));
+        let fresh = || {
+            FailoverCoordinator::new(Arc::new(Refusing(Arc::clone(&state))), collection_owners())
+        };
+        let coordinator = fresh();
+        let target = peek_target(dir.path().to_owned());
+        let template = json!({
+            "id": "opencode-go:acct:2e034ec2", "provider": "opencode-go",
+            "providerLabel": "OpenCode Go", "label": "Key 2e034ec2",
+            "platform": "ubuntu", "status": "unavailable", "email": Value::Null,
+            "windows": []
+        });
+        let next = |reply: Option<Value>| {
+            let mut held = state.lock().unwrap_or_else(|e| e.into_inner());
+            held.now += 3_600_000.0;
+            held.reply = reply;
+        };
+        let row = coordinator.collect(&target, &template).await;
+        println!("1 {row}");
+        assert_eq!(row["status"], "ok", "{row}");
+        next(Some(rev1_collect_reply("inactive_subscription", None)));
+        let row = coordinator.collect(&target, &template).await;
+        println!("2 {row}");
+        assert_eq!(row["status"], "unavailable", "{row}");
+        assert_eq!(row["message"], ENDED, "{row}");
+        assert_eq!(row["windows"][0]["status"], "cached", "{row}");
+        next(None);
+        let row = coordinator.collect(&target, &template).await;
+        println!("3 {row}");
+        assert_eq!(row["status"], "ok", "{row}");
+        assert_eq!(row["message"], Value::Null, "{row}");
+        next(Some(rev1_collect_reply("provider_error", None)));
+        let row = coordinator.collect(&target, &template).await;
+        println!("4 {row}");
+        assert_eq!(row["status"], "cached", "{row}");
+        assert_ne!(row["message"], ENDED, "{row}");
+        next(Some(rev1_collect_reply(
+            "needs_sign_in",
+            Some("settings_key"),
+        )));
+        let row = coordinator.collect(&target, &template).await;
+        println!("5 {row}");
+        assert_eq!(row["message"], KEY, "{row}");
+        let restarted = fresh();
+        let row = restarted.collect(&target, &template).await;
+        println!("6 {row}");
+        assert_eq!(row["message"], KEY, "after a restart: {row}");
+        next(None);
+        let row = restarted.collect(&target, &template).await;
+        println!("7 {row}");
+        assert_eq!(row["status"], "ok", "{row}");
+        assert_eq!(row["message"], Value::Null, "{row}");
+        next(Some(rev1_collect_reply("needs_sign_in", None)));
+        let row = restarted.collect(&target, &template).await;
+        println!("8 {row}");
+        assert_eq!(
+            row["message"], LOGIN,
+            "an older agent after a newer one: {row}"
+        );
+    }
 }

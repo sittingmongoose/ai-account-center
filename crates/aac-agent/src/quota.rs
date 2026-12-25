@@ -1755,3 +1755,123 @@ mod stand_in_tests {
         );
     }
 }
+
+#[cfg(test)]
+mod rev1_quota_body {
+    use super::*;
+    use std::io::{Read as _, Write as _};
+
+    #[derive(Clone, Copy)]
+    enum Body {
+        Whole,
+        Huge,
+        BrokenOff,
+        Stalled,
+    }
+
+    fn serve(status: &'static str, extra: &'static str, body: Body) -> String {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            let Ok((mut socket, _)) = listener.accept() else {
+                return;
+            };
+            let mut request = [0u8; 4096];
+            let _ = socket.read(&mut request);
+            let length = match body {
+                Body::Whole => 2,
+                Body::Huge => 2 * 1024 * 1024,
+                Body::BrokenOff | Body::Stalled => 100,
+            };
+            let head = format!(
+                "HTTP/1.1 {status}\r\n{extra}Content-Length: {length}\r\nConnection: close\r\n\r\n"
+            );
+            let _ = socket.write_all(head.as_bytes());
+            match body {
+                Body::Whole => {
+                    let _ = socket.write_all(b"{}");
+                }
+                Body::Huge => {
+                    let _ = socket.write_all(&vec![b'x'; 2 * 1024 * 1024]);
+                }
+                Body::BrokenOff => {
+                    let _ = socket.write_all(b"{\"err");
+                }
+                Body::Stalled => {
+                    let _ = socket.write_all(b"{\"err");
+                    let _ = socket.flush();
+                    std::thread::sleep(std::time::Duration::from_secs(9));
+                }
+            }
+            let _ = socket.flush();
+        });
+        format!("http://{address}/usage")
+    }
+
+    fn run<F: std::future::Future>(future: F) -> F::Output {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(future)
+    }
+
+    fn ask(status: &'static str, extra: &'static str, body: Body) -> Value {
+        let client = Client {
+            client: reqwest::Client::new(),
+            deadline: Instant::now() + Duration::from_secs(7),
+            endpoint: Some(serve(status, extra, body)),
+        };
+        let started = Instant::now();
+        let answer = run(fetch_body(
+            &client,
+            "https://opencode.ai/zen/go/v1/usage",
+            &[],
+            0,
+            None,
+        ));
+        println!("elapsed {:?}", started.elapsed());
+        answer.expect_err("refused")
+    }
+
+    fn rejected(body: Body) {
+        let error = ask("401 Unauthorized", "", body);
+        assert_eq!(
+            error["message"],
+            "The saved credential was rejected by the usage service."
+        );
+    }
+
+    fn limited(body: Body) {
+        let error = ask("429 Too Many Requests", "Retry-After: 120\r\n", body);
+        assert_eq!(
+            error["message"],
+            "The usage service asked to slow down; try again later."
+        );
+    }
+
+    #[test]
+    fn rev1_b1_quota_401_with_a_broken_off_body_is_still_refused() {
+        rejected(Body::BrokenOff);
+    }
+    #[test]
+    fn rev1_b1_quota_401_with_a_stalled_body_is_still_refused() {
+        rejected(Body::Stalled);
+    }
+    #[test]
+    fn rev1_b1_quota_429_with_a_broken_off_body_still_asks_to_slow_down() {
+        limited(Body::BrokenOff);
+    }
+    #[test]
+    fn rev1_b2_quota_401_with_a_whole_body_is_refused() {
+        rejected(Body::Whole);
+    }
+    #[test]
+    fn rev1_b2_quota_401_with_a_huge_body_is_refused() {
+        rejected(Body::Huge);
+    }
+    #[test]
+    fn rev1_b2_quota_429_with_a_whole_body_asks_to_slow_down() {
+        limited(Body::Whole);
+    }
+}

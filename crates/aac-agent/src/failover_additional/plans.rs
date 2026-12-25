@@ -2197,3 +2197,118 @@ pub(crate) fn env_var_names(provider: ProviderId) -> &'static [&'static str] {
         _ => &[],
     }
 }
+
+#[cfg(test)]
+mod rev1_plan_body {
+    use super::*;
+    use std::io::{Read as _, Write as _};
+
+    #[derive(Clone, Copy)]
+    enum Body {
+        Whole,
+        Huge,
+        BrokenOff,
+        Stalled,
+    }
+
+    fn serve(status: &'static str, extra: &'static str, body: Body) -> String {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            let Ok((mut socket, _)) = listener.accept() else {
+                return;
+            };
+            let mut request = [0u8; 4096];
+            let _ = socket.read(&mut request);
+            let length = match body {
+                Body::Whole => 2,
+                Body::Huge => 2 * 1024 * 1024,
+                Body::BrokenOff | Body::Stalled => 100,
+            };
+            let head = format!(
+                "HTTP/1.1 {status}\r\n{extra}Content-Length: {length}\r\nConnection: close\r\n\r\n"
+            );
+            let _ = socket.write_all(head.as_bytes());
+            match body {
+                Body::Whole => {
+                    let _ = socket.write_all(b"{}");
+                }
+                Body::Huge => {
+                    let _ = socket.write_all(&vec![b'x'; 2 * 1024 * 1024]);
+                }
+                Body::BrokenOff => {
+                    let _ = socket.write_all(b"{\"err");
+                }
+                Body::Stalled => {
+                    let _ = socket.write_all(b"{\"err");
+                    let _ = socket.flush();
+                    std::thread::sleep(std::time::Duration::from_secs(9));
+                }
+            }
+            let _ = socket.flush();
+        });
+        format!("http://{address}/usage")
+    }
+
+    fn run<F: std::future::Future>(future: F) -> F::Output {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(future)
+    }
+
+    fn ask(status: &'static str, extra: &'static str, body: Body) -> CollectionError {
+        let url = serve(status, extra, body);
+        let transport = ReqwestPlanTransport::new(7, None).unwrap();
+        let started = Instant::now();
+        let answer = run(transport.request(&url, &[], None, false));
+        println!("elapsed {:?}", started.elapsed());
+        answer.err().unwrap()
+    }
+
+    fn rejected(body: Body) {
+        let error = ask("401 Unauthorized", "", body);
+        assert_eq!(
+            error.status, "needs_sign_in",
+            "401 was reported as: {}",
+            error.message
+        );
+    }
+
+    fn limited(body: Body) {
+        let error = ask("429 Too Many Requests", "Retry-After: 120\r\n", body);
+        assert_eq!(
+            error.failure_code,
+            Some("rate_limited"),
+            "429 was reported as: {}",
+            error.message
+        );
+        assert_eq!(error.retry_after, Some(120.0));
+    }
+
+    #[test]
+    fn rev1_b1_plan_401_with_a_broken_off_body_is_still_refused() {
+        rejected(Body::BrokenOff);
+    }
+    #[test]
+    fn rev1_b1_plan_401_with_a_stalled_body_is_still_refused() {
+        rejected(Body::Stalled);
+    }
+    #[test]
+    fn rev1_b1_plan_429_with_a_broken_off_body_keeps_retry_after() {
+        limited(Body::BrokenOff);
+    }
+    #[test]
+    fn rev1_b2_plan_401_with_a_whole_body_is_refused() {
+        rejected(Body::Whole);
+    }
+    #[test]
+    fn rev1_b2_plan_401_with_a_huge_body_is_refused() {
+        rejected(Body::Huge);
+    }
+    #[test]
+    fn rev1_b2_plan_429_with_a_whole_body_keeps_retry_after() {
+        limited(Body::Whole);
+    }
+}

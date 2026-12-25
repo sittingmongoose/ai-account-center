@@ -979,3 +979,126 @@ mod diagnostics_tests {
         assert!(!out.to_string().contains("private-fixture"));
     }
 }
+
+#[cfg(test)]
+mod rev1_dispatch {
+    use super::*;
+    use crate::failover_additional::{
+        AdditionalAdapter, AdditionalEnv, CollectionError, PlanHttpBody, PlanTransport,
+        collect_with,
+    };
+    use std::future::Future;
+    use std::pin::Pin;
+
+    struct Replay(CollectionError);
+
+    impl PlanTransport for Replay {
+        fn request<'a>(
+            &'a self,
+            _url: &'a str,
+            _headers: &'a [(String, String)],
+            _body: Option<&'a [u8]>,
+            _text: bool,
+        ) -> Pin<Box<dyn Future<Output = Result<PlanHttpBody, CollectionError>> + Send + 'a>>
+        {
+            Box::pin(async move { Err(self.0.clone()) })
+        }
+    }
+
+    struct Real {
+        adapter: AdditionalAdapter,
+        answer: CollectionError,
+        collected: Value,
+    }
+
+    impl Adapter for Real {
+        fn inventory(&mut self, c: &Context) -> Result<Value, ()> {
+            self.adapter
+                .inventory_for(&c.provider, c.platform, &c.home, &c.ccs)
+        }
+        async fn collect(&mut self, candidate: &Value, c: &Context) -> Value {
+            let replay = Replay(self.answer.clone());
+            self.collected = collect_with(
+                candidate,
+                &c.home,
+                c.platform,
+                Some(&c.ccs),
+                &AdditionalEnv {
+                    plan_transport: Some(&replay),
+                    ..Default::default()
+                },
+            )
+            .await;
+            self.collected.clone()
+        }
+    }
+
+    async fn through_dispatch(answer: CollectionError) -> (Value, Value) {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = aac_test_support::tempfile::tempdir().unwrap();
+        let home = dir.path().canonicalize().unwrap();
+        let folder = home.join(".local/share/opencode");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(
+            folder.join("auth.json"),
+            json!({"opencode-go":{"type":"api","key":"sk-opencode-go-fixture-hhhhhhhh"}})
+                .to_string(),
+        )
+        .unwrap();
+        std::fs::set_permissions(
+            folder.join("auth.json"),
+            std::fs::Permissions::from_mode(0o600),
+        )
+        .unwrap();
+        let mut adapter = Real {
+            adapter: AdditionalAdapter::new(),
+            answer,
+            collected: Value::Null,
+        };
+        let base = json!({"version":1,"action":"inventory","provider":"opencode-go",
+            "homeDir":home.to_string_lossy(),"ccsDir":home.join(".ccs").to_string_lossy()});
+        let listed = execute(&base, &mut adapter, 1_791_979_200_000).await;
+        let mut collect = base.clone();
+        collect["action"] = json!("collect");
+        collect["candidate"] = listed["candidates"][0].clone();
+        let reply = execute(&collect, &mut adapter, 1_791_979_200_000).await;
+        (adapter.collected, reply)
+    }
+
+    fn refused() -> CollectionError {
+        CollectionError {
+            status: "needs_sign_in",
+            message: "The saved credential was rejected by the usage service.",
+            failure_code: None,
+            retry_after: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn rev1_a1_the_agent_reply_says_which_credential_was_refused() {
+        let (_, reply) = through_dispatch(refused()).await;
+        assert_eq!(reply["failureCode"], "needs_sign_in", "{reply}");
+        assert_eq!(
+            reply["refusedCredential"], "opencode_key",
+            "agent reply: {reply}"
+        );
+    }
+
+    #[tokio::test]
+    async fn rev1_a2_the_collector_itself_marks_the_key_and_dispatch_keeps_retry_after() {
+        let (collected, _) = through_dispatch(refused()).await;
+        assert_eq!(
+            collected["refusedCredential"], "opencode_key",
+            "collector: {collected}"
+        );
+        let (_, limited) = through_dispatch(CollectionError {
+            status: "error",
+            message: "The usage service asked to slow down; try again later.",
+            failure_code: Some("rate_limited"),
+            retry_after: Some(120.0),
+        })
+        .await;
+        assert_eq!(limited["failureCode"], "rate_limited", "{limited}");
+        assert_eq!(limited["retryAfterSeconds"], 120.0, "{limited}");
+    }
+}

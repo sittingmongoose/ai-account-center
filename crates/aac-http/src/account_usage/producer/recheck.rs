@@ -1240,4 +1240,129 @@ mod tests {
                 .is_empty()
         );
     }
+
+    struct NewKeyAdded {
+        refused: &'static str,
+    }
+
+    impl crate::account_usage::coordinator::FailoverDeps for NewKeyAdded {
+        fn transport<'a>(
+            &'a self,
+            _host: &'a crate::account_usage::coordinator::UsageHost,
+            request: &'a Value,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Value, ()>> + Send + 'a>>
+        {
+            Box::pin(async move {
+                let stored = |locator: &str, selector: &str, key: &str| {
+                    json!({
+                        "locator":locator.repeat(64), "selectors":[selector], "revision":"2".repeat(64),
+                        "identity":{"kind":"opencode-go-credential","key":key.repeat(64)}
+                    })
+                };
+                if request["action"] == "inventory" {
+                    return Ok(json!({"version":1,"action":"inventory","candidates":[
+                        stored("1", "discover", "a"), stored("7", "aac-key:dddddddd", "d")
+                    ]}));
+                }
+                if request["candidate"]["identity"]["key"] == self.refused.repeat(64) {
+                    return Ok(
+                        json!({"version":1,"action":"collect","candidate":request["candidate"],
+                        "sample":null,"failureCode":"needs_sign_in","refusedCredential":"opencode_key"}),
+                    );
+                }
+                let at = "2026-11-21T17:00:00.000Z";
+                Ok(json!({
+                    "version":1,"action":"collect","candidate":request["candidate"],"failureCode":null,
+                    "sample":{"status":"ok","sampledAt":at,"fetchedAt":at,
+                        "windows":[{"key":"weekly","label":"Weekly","usedPercent":5}]}
+                }))
+            })
+        }
+
+        fn hosts<'a>(
+            &'a self,
+        ) -> std::pin::Pin<
+            Box<
+                dyn std::future::Future<Output = Vec<crate::account_usage::coordinator::UsageHost>>
+                    + Send
+                    + 'a,
+            >,
+        > {
+            Box::pin(async { Vec::new() })
+        }
+
+        fn now(&self) -> f64 {
+            1_795_280_400_000.0
+        }
+    }
+
+    async fn rows_after_a_new_key(refused: &'static str) -> (Value, Value) {
+        let dir = tempfile::tempdir().expect("fixture root");
+        let root = fs::canonicalize(dir.path()).expect("canonical root");
+        set_mode(&root, 0o700);
+        let entry = |id: &str, credential: Value| {
+            json!({
+                "id":id,"provider":"opencode-go","platform":"ubuntu","sshHost":null,
+                "label":"OpenCode Go","credential":credential,"createdAt":null,"createdBy":null
+            })
+        };
+        registry(
+            &root,
+            json!([
+                entry("opencode-go:usage", json!({"kind":"discover"})),
+                entry(
+                    "opencode-go:acct:dddddddd",
+                    json!({"kind":"aac-key","keyId":"dddddddd"})
+                ),
+            ]),
+        );
+        let owners = Owners::defaults(aac_files::registry::rows().expect("bundled private files"));
+        let deps = std::sync::Arc::new(NewKeyAdded { refused });
+        let mut producer = Producer::new(root.clone(), owners.clone());
+        producer.failover = std::sync::Arc::new(
+            crate::account_usage::coordinator::FailoverCoordinator::new(deps, owners),
+        );
+        let ids = ["opencode-go:usage:aaaaaaaa", "opencode-go:acct:dddddddd"];
+        let cache = AccountUsageCache::default();
+        publish(
+            &cache,
+            ids.iter().map(|id| row(id, "opencode-go")).collect(),
+        );
+        let companions = CompanionInputs::default();
+        let mut answers = Vec::new();
+        for id in ids {
+            let answer = producer
+                .recheck(&cache, &companions, id)
+                .await
+                .expect("recheck")
+                .unwrap_or_else(|| panic!("{id} must resolve"));
+            println!(
+                "{id} -> status {} message {}",
+                answer["status"], answer["message"]
+            );
+            answers.push(answer);
+        }
+        (answers.remove(0), answers.remove(0))
+    }
+
+    const ADD_A_KEY: &str = "The provider no longer accepts this key; add a new key in Settings.";
+    const REPLACE_IN_OPENCODE: &str =
+        "The provider no longer accepts the key saved in OpenCode; replace it there.";
+
+    #[tokio::test]
+    async fn rev1_d1_a_key_added_in_settings_replaces_the_refused_found_key() {
+        let (found, added) = rows_after_a_new_key("a").await;
+        assert_eq!(added["status"], "ok", "{added}");
+        assert_eq!(
+            found["message"], REPLACE_IN_OPENCODE,
+            "a found key names the place it lives: {found}"
+        );
+    }
+
+    #[tokio::test]
+    async fn rev1_d2_a_refused_settings_key_asks_for_a_new_key_and_the_found_key_reads() {
+        let (found, added) = rows_after_a_new_key("d").await;
+        assert_eq!(found["status"], "ok", "{found}");
+        assert_eq!(added["message"], ADD_A_KEY, "{added}");
+    }
 }
