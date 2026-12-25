@@ -37,6 +37,11 @@ impl Turns {
         })
     }
 
+    #[cfg(test)]
+    pub(super) fn taken(&self) -> usize {
+        ADMITTED - self.admitted.available_permits()
+    }
+
     pub(super) fn try_take(&self) -> Option<Turn> {
         let admitted = self.admitted.clone().try_acquire_owned().ok()?;
         let permit = self.permits.clone().try_acquire_owned().ok()?;

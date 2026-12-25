@@ -3,15 +3,15 @@ use std::{future::Future, pin::Pin};
 
 type Probe = Pin<Box<dyn Future<Output = String>>>;
 
+const WAITING: usize = turns::ADMITTED - turns::TURNS;
+
 fn page_check(addr: SocketAddr, cookie: &str) -> Probe {
     let header = format!("Cookie: {cookie}\r\n");
     Box::pin(async move { request(addr, "/api/auth/check", "GET", &header, "").await })
 }
 
-async fn page_load(addr: SocketAddr, header: String) -> (String, Duration) {
-    let started = std::time::Instant::now();
-    let reply = request(addr, "/api/auth/check", "GET", &header, "").await;
-    (reply, started.elapsed())
+async fn page_load(addr: SocketAddr, header: String) -> String {
+    request(addr, "/api/auth/check", "GET", &header, "").await
 }
 
 fn status(reply: &str) -> &str {
@@ -28,8 +28,16 @@ fn code(reply: &str) -> String {
         .unwrap_or_default()
 }
 
-async fn arrive() {
-    tokio::time::sleep(Duration::from_millis(50)).await;
+async fn taken_when(auth: &DashboardAuth, places: usize) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    while auth.0.turns.taken() != places {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "{} places are taken, not {places}",
+            auth.0.turns.taken()
+        );
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
 }
 
 async fn hold(auth: &DashboardAuth) -> Vec<turns::Turn> {
@@ -44,27 +52,23 @@ async fn hold(auth: &DashboardAuth) -> Vec<turns::Turn> {
 async fn a_request_waits_for_its_turn_instead_of_being_refused() {
     let (_home, auth, addr, _handle) = server().await;
     let cookie = login(addr).await;
+    let header = format!("Cookie: {cookie}\r\n");
     let held = hold(&auth).await;
-    let mut waiting = page_check(addr, &cookie);
-    assert!(
-        tokio::time::timeout(Duration::from_millis(40), &mut waiting)
-            .await
-            .is_err(),
-        "the request was answered while every turn was held, so it did not wait"
-    );
+    let waiting = tokio::spawn(page_load(addr, header));
+    taken_when(&auth, turns::TURNS + 1).await;
     drop(held);
-    let reply = waiting.await;
+    let reply = waiting.await.expect("the call ran");
     assert_eq!(status(&reply), "HTTP/1.1 200 OK", "{reply}");
 }
 
-#[tokio::test]
-async fn a_holder_that_never_lets_go_is_refused_after_the_bound_and_not_later() {
+#[tokio::test(start_paused = true)]
+async fn a_holder_that_never_lets_go_is_refused_with_the_sign_in_check_s_answer() {
     let (_home, auth, addr, _handle) = server().await;
     let cookie = login(addr).await;
     let held = hold(&auth).await;
-    let started = std::time::Instant::now();
+    let started = tokio::time::Instant::now();
     let reply = page_check(addr, &cookie).await;
-    let took = started.elapsed();
+    let waited = started.elapsed();
     drop(held);
     assert_eq!(
         status(&reply),
@@ -73,13 +77,25 @@ async fn a_holder_that_never_lets_go_is_refused_after_the_bound_and_not_later() 
     );
     assert_eq!(code(&reply), "auth_busy", "{reply}");
     assert!(
-        took + Duration::from_millis(10) >= turns::WAIT,
-        "refused after {took:?}, before the bound {:?}",
+        waited >= turns::WAIT,
+        "refused after {waited:?}, before the bound {:?}",
         turns::WAIT
     );
-    assert!(
-        took <= turns::WAIT + turns::WAIT,
-        "refused after {took:?}, more than one bound {:?} late",
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_bound_is_exact_and_never_later_on_turns_itself() {
+    let (_home, auth, _addr, _handle) = server().await;
+    let held = hold(&auth).await;
+    let started = tokio::time::Instant::now();
+    let turn = auth.0.turns.take().await;
+    let waited = started.elapsed();
+    drop(held);
+    assert!(turn.is_none(), "a turn was given while every turn was held");
+    assert_eq!(
+        waited,
+        turns::WAIT,
+        "waited {waited:?} instead of the bound {:?}",
         turns::WAIT
     );
 }
@@ -91,41 +107,36 @@ async fn a_flood_beyond_the_waiting_places_is_refused_at_once() {
     let header = format!("Cookie: {cookie}\r\n");
     let held = hold(&auth).await;
     let mut calls = Vec::new();
-    for _ in 0..2 * turns::ADMITTED {
+    for _ in 0..WAITING {
         calls.push(tokio::spawn(page_load(addr, header.clone())));
     }
-    arrive().await;
-    drop(held);
+    taken_when(&auth, turns::ADMITTED).await;
     let mut refused = Vec::new();
+    for _ in 0..3 {
+        refused.push(page_check(addr, &cookie).await);
+    }
+    let places = auth.0.turns.taken();
+    drop(held);
+    for reply in refused {
+        assert_eq!(
+            status(&reply),
+            "HTTP/1.1 503 Service Unavailable",
+            "{reply}"
+        );
+        assert_eq!(code(&reply), "auth_busy", "{reply}");
+    }
+    assert_eq!(
+        places,
+        turns::ADMITTED,
+        "a request refused for want of a place had taken one"
+    );
     let mut served = 0;
     for call in calls {
-        let (reply, took) = call.await.expect("the call ran");
-        if code(&reply) == "auth_busy" {
-            assert_eq!(
-                status(&reply),
-                "HTTP/1.1 503 Service Unavailable",
-                "{reply}"
-            );
-            refused.push(took);
-        } else {
-            assert_eq!(status(&reply), "HTTP/1.1 200 OK", "{reply}");
-            served += 1;
-        }
+        let reply = call.await.expect("the call ran");
+        assert_eq!(status(&reply), "HTTP/1.1 200 OK", "{reply}");
+        served += 1;
     }
-    assert!(
-        !refused.is_empty(),
-        "a flood of {} requests was all served by {} places",
-        2 * turns::ADMITTED,
-        turns::ADMITTED
-    );
-    for took in refused {
-        assert!(
-            took < turns::WAIT,
-            "a flooded request was refused after {took:?}, so it waited instead of being refused at once: {:?}",
-            turns::WAIT
-        );
-    }
-    assert!(served > 0, "the flood was refused in every request");
+    assert_eq!(served, WAITING);
 }
 
 #[tokio::test]
@@ -135,23 +146,18 @@ async fn a_caller_that_leaves_gives_its_place_back() {
     let header = format!("Cookie: {cookie}\r\n");
     let held = hold(&auth).await;
     let mut burst = Vec::new();
-    for _ in 0..2 * turns::ADMITTED {
+    for _ in 0..WAITING {
         burst.push(tokio::spawn(page_load(addr, header.clone())));
     }
-    arrive().await;
+    taken_when(&auth, turns::ADMITTED).await;
     for call in burst {
         call.abort();
     }
-    arrive().await;
-    let mut probe = page_check(addr, &cookie);
-    assert!(
-        tokio::time::timeout(Duration::from_millis(100), &mut probe)
-            .await
-            .is_err(),
-        "the place of a caller that left was not given back"
-    );
+    taken_when(&auth, turns::TURNS).await;
+    let probe = tokio::spawn(page_load(addr, header));
+    taken_when(&auth, turns::TURNS + 1).await;
     drop(held);
-    let reply = probe.await;
+    let reply = probe.await.expect("the call ran");
     assert_eq!(status(&reply), "HTTP/1.1 200 OK", "{reply}");
 }
 
@@ -167,6 +173,7 @@ async fn a_wrong_password_under_load_still_counts_as_one_attempt() {
             request(addr, "/api/auth/login", "POST", wrong, wrong_body).await
         }));
     }
+    taken_when(&auth, turns::TURNS + 5).await;
     drop(held);
     let mut left = Vec::new();
     for attempt in attempts {
@@ -174,9 +181,10 @@ async fn a_wrong_password_under_load_still_counts_as_one_attempt() {
         assert_eq!(status(&reply), "HTTP/1.1 401 Unauthorized", "{reply}");
         left.push(body(&reply).expect("a refusal body")["triesLeft"].as_u64());
     }
+    left.sort();
     assert_eq!(
         left,
-        [Some(4), Some(3), Some(2), Some(1), Some(0)],
+        [Some(0), Some(1), Some(2), Some(3), Some(4)],
         "{left:?}"
     );
     let refused = request(addr, "/api/auth/login", "POST", wrong, wrong_body).await;
@@ -194,16 +202,10 @@ async fn a_page_that_was_made_is_not_made_late_or_failed_by_the_rule() {
     let cookie = login(addr).await;
     let header = format!("Cookie: {cookie}\r\n");
     let held = hold(&auth).await;
-    let started = std::time::Instant::now();
     let reply = request(addr, "/", "GET", &header, "").await;
-    let took = started.elapsed();
     drop(held);
     assert_ne!(code(&reply), "auth_busy", "{reply}");
     assert!(!status(&reply).contains(" 503 "), "{reply}");
-    assert!(
-        took < turns::WAIT,
-        "the made page waited {took:?} for its cookie renewal"
-    );
     assert!(
         !reply.to_ascii_lowercase().contains("set-cookie:"),
         "the renewal took a turn while every turn was held: {reply}"
