@@ -65,16 +65,16 @@ fn confirm_login(
 ) {
     let key = sha256_hex(format!("antigravity-t3:{place}:{refresh}").as_bytes());
     let access_digest = sha256_hex(format!("antigravity-t3-access:{access}").as_bytes());
-    let proofs = json!({
-        "version": 2,
-        "proofs": {
-            key: {
-                "email": email,
-                "subject": subject,
-                "access": access_digest,
-                "verifiedAt": "2026-01-01T00:00:00Z"
-            }
-        }
+    let mut proofs =
+        fs::read_to_string(root.join(".cache/ai-account-center/antigravity-t3-identities.json"))
+            .ok()
+            .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+            .unwrap_or_else(|| json!({"version": 2, "proofs": {}}));
+    proofs["proofs"][key] = json!({
+        "email": email,
+        "subject": subject,
+        "access": access_digest,
+        "verifiedAt": "2026-01-01T00:00:00Z"
     });
     write_private(
         root,
