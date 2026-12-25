@@ -137,18 +137,20 @@ itself. An account that exists only as that computer's own `agy` login is read
 too, and T3's own login, a saved copy and `agy` itself are one account, never
 three: the account is only read once Google confirms which one the login belongs
 to, and a login that cannot be confirmed is said so rather than guessed. Its
-reading is what the usage rows use, and a computer whose `agy` login is the only
-account read there already shows it as a row with what was read. Two accounts
-that way, or one beside a saved copy, do not each get a row of their own yet;
-Sign in again and Remove act on a saved copy. The page reads that computer's own
-Antigravity entry in the account list; when the list has no such entry, no row is
-made for that computer and nothing is added in its place. A login that `agy`
-says is signed out, that Google refuses with `invalid_grant`, or that Google
-says belongs to another account, is asked about again only after ten minutes or
-once its file has changed, so a dead one does not hold up the readings of that
-computer. A login that could not be answered at all, because `agy` hung, Google
-could not be reached or anything else went wrong, is asked about again at the
-next reading, and that reading can cost up to 8 s. Clicking
+reading is what the usage rows use. Every account it proves that no saved copy
+holds gets a row of its own, with the address Google confirmed, the computer and
+the numbers; an account a saved copy already holds never gets a second row, and
+when the list of saved copies cannot be read that row is left out rather than
+guessed. Such a row has no Sign in again and no Remove: Add on the page saves the
+account here, and from then on its saved row is the one to manage. The page reads
+that computer's own Antigravity entry in the account list; when the list has no
+such entry, no row is made for that computer and nothing is added in its place.
+A login that `agy` says is signed out, that Google refuses with `invalid_grant`,
+or that Google says belongs to another account, is asked about again only after
+ten minutes or once its file has changed, so a dead one does not hold up the
+readings of that computer. A login that could not be answered at all, because
+`agy` hung, Google could not be reached or anything else went wrong, is asked
+about again at the next reading, and that reading can cost up to 8 s. Clicking
 Sign in again while an earlier sign-in is still being cleaned up is accepted and
 waits behind that clean-up; two sign-ins of one account still never run at the same time, and the
 waiting one can be cancelled at once, before it starts anything. The panel shows
