@@ -589,24 +589,25 @@ pub(super) struct Sessions {
 
 impl Sessions {
     pub(super) fn open(files: &Files, secret: String) -> Self {
+        let at = now();
         let mut records = BTreeMap::new();
         if let Ok(Some(doc)) = files.read_json(SESSIONS, 4 * 1024 * 1024)
             && let Some(entries) = doc["sessions"].as_array().filter(|_| doc["version"] == 1)
         {
-            for value in entries.iter().take(SESSION_CAP) {
+            for value in entries {
                 let Ok(record) = serde_json::from_value::<Stored>(value.clone()) else {
                     continue;
                 };
-                if is_hex(&record.key, 64) && record.data.len() <= 8192 && record.expires > now() {
+                if is_hex(&record.key, 64) && record.data.len() <= 8192 {
                     records.entry(record.key.clone()).or_insert(record);
                 }
             }
         }
         Self {
-            records,
+            records: index(kept(records.into_values().collect(), at)),
             watchers: BTreeMap::new(),
             secret,
-            last_save: now(),
+            last_save: at,
         }
     }
 
@@ -670,17 +671,9 @@ impl Sessions {
         sessions: BTreeMap<String, Stored>,
         at: i64,
     ) -> Result<(), StoreError> {
-        let mut entries: Vec<_> = sessions
-            .into_values()
-            .filter(|record| record.expires > at)
-            .collect();
-        entries.sort_by_key(|entry| std::cmp::Reverse(entry.expires));
-        entries.truncate(SESSION_CAP);
+        let entries = kept(sessions.into_values().collect(), at);
         files.write_json(SESSIONS, &json!({"version":1,"sessions":entries}))?;
-        self.records = entries
-            .into_iter()
-            .map(|record| (record.key.clone(), record))
-            .collect();
+        self.records = index(entries);
         self.watchers
             .retain(|key, sender| self.records.contains_key(key) && sender.receiver_count() > 0);
         self.last_save = at;
@@ -810,6 +803,47 @@ pub(super) struct NewSession<'a> {
     pub(super) connection: &'a Connection,
     pub(super) days: i64,
     pub(super) at: i64,
+}
+
+fn kept(entries: Vec<Stored>, at: i64) -> Vec<Stored> {
+    let mut live: Vec<Stored> = entries
+        .into_iter()
+        .filter(|record| record.expires > at)
+        .collect();
+    if live.len() > SESSION_CAP {
+        let mut ranked: Vec<((bool, bool, i64), Stored)> = live
+            .into_iter()
+            .map(|record| (rank(&record, at), record))
+            .collect();
+        ranked.sort_by_key(|entry| entry.0);
+        let surplus = ranked.len() - SESSION_CAP;
+        ranked.drain(..surplus);
+        live = ranked.into_iter().map(|(_, record)| record).collect();
+    }
+    live.sort_by_key(|entry| std::cmp::Reverse(entry.expires));
+    live
+}
+
+fn rank(record: &Stored, at: i64) -> (bool, bool, i64) {
+    let (remembered, last_used) = match serde_json::from_str::<Session>(&record.data) {
+        Ok(session) => (
+            session.remembers(),
+            session
+                .cookie
+                .original_max_age
+                .or(session.idle_lifetime_ms)
+                .map_or(i64::MIN, |lifetime| record.expires.saturating_sub(lifetime)),
+        ),
+        Err(_) => (false, i64::MIN),
+    };
+    (last_used >= at, remembered, last_used)
+}
+
+fn index(entries: Vec<Stored>) -> BTreeMap<String, Stored> {
+    entries
+        .into_iter()
+        .map(|record| (record.key.clone(), record))
+        .collect()
 }
 
 fn insert(
