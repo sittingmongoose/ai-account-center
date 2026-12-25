@@ -136,10 +136,12 @@ there, else the Linux `ubuntu` computer, which can be the dashboard computer
 itself. The panel shows Google's sign-in page and you paste back the code Google
 gives you. The sign-in is staged in a private temporary home and put in place
 only after Google confirms which account it is. Sign in again refuses another
-account and changes nothing. For the same account it replaces that computer's T3
-login of the account, or its saved profile copy when T3 has none, and the
+account and changes nothing. For the same account it replaces the login the row
+reads on that computer (T3's own first, then a saved profile copy), and the
 computer's own `agy` login when that is the same account; the dashboard then
-saves its own copy. An added account is saved as a new profile. That computer
+saves its own copy. When the row reads a login that belongs to another tool on
+that computer, the panel says that tool keeps its old login until you sign in
+there. An added account is saved as a new profile. That computer
 needs `agy` and a current AAC agent, and the page says so when either is missing
 or the computer cannot be reached.
 
