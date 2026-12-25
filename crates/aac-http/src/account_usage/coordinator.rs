@@ -2938,6 +2938,117 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_login_agy_holds_alone_fills_the_row_its_source_gets() {
+        #[derive(Default)]
+        struct Fixture {
+            now: f64,
+            inventories: HashMap<String, Value>,
+            collects: HashMap<String, Value>,
+        }
+        struct Deps(Arc<Mutex<Fixture>>);
+        impl FailoverDeps for Deps {
+            fn transport<'a>(
+                &'a self,
+                _host: &'a UsageHost,
+                request: &'a Value,
+            ) -> Pin<Box<dyn Future<Output = Result<Value, ()>> + Send + 'a>> {
+                let state = Arc::clone(&self.0);
+                let request = request.clone();
+                Box::pin(async move {
+                    let s = state.lock().unwrap_or_else(|e| e.into_inner());
+                    let provider = request["provider"].as_str().unwrap_or("").to_owned();
+                    let mut reply = if request["action"] == "inventory" {
+                        s.inventories.get(&provider).cloned()
+                    } else {
+                        s.collects.get(&provider).cloned()
+                    };
+                    let reply = reply.get_or_insert_with(
+                        || json!({"version":1,"action":"inventory","candidates":[]}),
+                    );
+                    if request["action"] == "collect" && reply.get("candidate").is_none() {
+                        reply["candidate"] = request["candidate"].clone();
+                    }
+                    Ok(reply.clone())
+                })
+            }
+            fn hosts<'a>(&'a self) -> Pin<Box<dyn Future<Output = Vec<UsageHost>> + Send + 'a>> {
+                Box::pin(async { Vec::new() })
+            }
+            fn now(&self) -> f64 {
+                self.0.lock().unwrap_or_else(|e| e.into_inner()).now
+            }
+        }
+
+        let dir = tempfile::tempdir().expect("account root");
+        let start = 1_796_220_000_000_i64;
+        let at = aac_num::ecma::to_iso_string(start).expect("iso");
+        let state = Arc::new(Mutex::new(Fixture {
+            now: start as f64,
+            inventories: HashMap::from([(
+                "antigravity".to_owned(),
+                json!({"version":1,"action":"inventory","candidates":[{
+                    "locator": "1".repeat(64),
+                    "selectors": ["discover"],
+                    "revision": "2".repeat(64),
+                    "identity": {"kind": "antigravity-subject", "key": "a".repeat(64)},
+                    "email": "person@example.test"
+                }]}),
+            )]),
+            collects: HashMap::from([(
+                "antigravity".to_owned(),
+                json!({"version":1,"action":"collect","sample":{
+                    "status": "ok", "sampledAt": at, "fetchedAt": at,
+                    "windows": [{
+                        "key": "gemini-5h", "label": "5-Hour Limit Remaining",
+                        "usedPercent": 25.0, "remainingPercent": 75.0,
+                        "resetAt": at, "windowMinutes": 300
+                    }]
+                }}),
+            )]),
+        }));
+        let coordinator = FailoverCoordinator::new(Arc::new(Deps(state)), collection_owners());
+        let source = crate::account_usage::sources::Source {
+            id: "antigravity:usage".into(),
+            provider: "antigravity".into(),
+            platform: "ubuntu".into(),
+            ssh_host: None,
+            label: None,
+            email: None,
+            credential: crate::account_usage::sources::Credential::Discover,
+            created_at: None,
+            created_by: Some("migration".into()),
+            discovered_key: None,
+        };
+        let template =
+            crate::account_usage::rows::additional(&source, "ubuntu", "This computer", None);
+        let target = UsageFailoverTarget {
+            account_id: "antigravity:usage".into(),
+            provider: "antigravity".into(),
+            ccs_dir: dir.path().to_owned(),
+            binding: r#"["antigravity:usage","antigravity","ubuntu",null,{"kind":"discover"}]"#
+                .into(),
+            primary_sources: vec![PrimarySource {
+                host: UsageHost {
+                    host: "ubuntu".into(),
+                    platform: "ubuntu".into(),
+                    ssh_host: None,
+                },
+                selector: "discover".into(),
+                claude_profile: None,
+            }],
+            claude_desktop_cadence: false,
+            expected_email: None,
+            expected_identity: None,
+        };
+
+        let row = coordinator.collect(&target, &template).await;
+
+        assert_eq!(row["status"], "ok", "the row carries what was read");
+        assert_eq!(row["email"], "person@example.test");
+        assert_eq!(row["windows"][0]["remainingPercent"], 75.0);
+    }
+
+    #[tokio::test]
     async fn failed_inventory_preserves_cached_usage_and_reset_at_and_fails_over_to_peer() {
         type InventoryKey = (String, Option<String>, Option<String>);
         #[derive(Default)]
