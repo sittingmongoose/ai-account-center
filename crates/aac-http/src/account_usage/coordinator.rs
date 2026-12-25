@@ -4896,35 +4896,25 @@ mod tests {
         }
     }
 
-    fn refused_row_for(refused: Option<&str>) -> Value {
-        let mut failure = json!({"version":1,"action":"collect","sample":Value::Null,"failureCode":"needs_sign_in"});
-        if let Some(word) = refused {
-            failure["refusedCredential"] = json!(word);
-        }
-        failure
+    const REFUSED_KEY_REPLIES: &str =
+        include_str!("../../../../tests/fixtures/refused-key-replies.json");
+
+    fn refused_key_replies() -> Value {
+        serde_json::from_str(REFUSED_KEY_REPLIES).expect("the shared replies")
+    }
+
+    fn refused_key_reply(case: &str) -> Value {
+        refused_key_replies()[case].clone()
     }
 
     #[tokio::test]
-    async fn the_agents_word_for_a_refused_credential_says_what_helps_and_an_old_agent_keeps_yesterdays_sentence()
-     {
-        for (refused, expected) in [
-            (
-                Some("settings_key"),
-                "The provider no longer accepts this key; replace it in Settings.",
-            ),
-            (
-                Some("sign_in"),
-                "Sign in again on the configured source to refresh usage.",
-            ),
-            (
-                None,
-                "Sign in again on the configured source to refresh usage.",
-            ),
-        ] {
+    async fn rev2_the_shared_refused_key_replies_read_as_their_word_on_the_row() {
+        const LOGIN: &str = "Sign in again on the configured source to refresh usage.";
+        for (case, reply) in refused_key_replies().as_object().expect("cases").iter() {
             let dir = tempfile::tempdir().expect("account root");
             let state = Arc::new(Mutex::new(Refused {
                 now: 1_791_979_200_000.0,
-                reply: Some(refused_row_for(refused)),
+                reply: Some(reply.clone()),
             }));
             let coordinator = FailoverCoordinator::new(
                 Arc::new(Refusing(Arc::clone(&state))),
@@ -4938,8 +4928,12 @@ mod tests {
                 "windows": []
             });
             let row = coordinator.collect(&target, &template).await;
-            assert_eq!(row["status"], "needs_sign_in", "{row}");
-            assert_eq!(row["message"], expected, "{refused:?}");
+            let expected = reply["refusedCredential"]
+                .as_str()
+                .and_then(aac_core::usage_words::refusal_sentence)
+                .unwrap_or(LOGIN);
+            assert_eq!(row["status"], "needs_sign_in", "{case}: {row}");
+            assert_eq!(row["message"], expected, "{case}: {row}");
         }
     }
 
@@ -5113,13 +5107,8 @@ mod tests {
         );
     }
 
-    fn rev1_collect_reply(code: &str, word: Option<&str>) -> Value {
-        let mut reply =
-            json!({"version":1,"action":"collect","sample":Value::Null,"failureCode":code});
-        if let Some(word) = word {
-            reply["refusedCredential"] = json!(word);
-        }
-        reply
+    fn answer_with_code(code: &str) -> Value {
+        json!({"version":1,"action":"collect","sample":Value::Null,"failureCode":code})
     }
 
     #[tokio::test]
@@ -5151,7 +5140,7 @@ mod tests {
         let row = coordinator.collect(&target, &template).await;
         println!("1 {row}");
         assert_eq!(row["status"], "ok", "{row}");
-        next(Some(rev1_collect_reply("inactive_subscription", None)));
+        next(Some(answer_with_code("inactive_subscription")));
         let row = coordinator.collect(&target, &template).await;
         println!("2 {row}");
         assert_eq!(row["status"], "unavailable", "{row}");
@@ -5162,15 +5151,12 @@ mod tests {
         println!("3 {row}");
         assert_eq!(row["status"], "ok", "{row}");
         assert_eq!(row["message"], Value::Null, "{row}");
-        next(Some(rev1_collect_reply("provider_error", None)));
+        next(Some(answer_with_code("provider_error")));
         let row = coordinator.collect(&target, &template).await;
         println!("4 {row}");
         assert_eq!(row["status"], "cached", "{row}");
         assert_ne!(row["message"], ENDED, "{row}");
-        next(Some(rev1_collect_reply(
-            "needs_sign_in",
-            Some("settings_key"),
-        )));
+        next(Some(refused_key_reply("a_settings_key_refused_with_401")));
         let row = coordinator.collect(&target, &template).await;
         println!("5 {row}");
         assert_eq!(row["message"], KEY, "{row}");
@@ -5183,36 +5169,12 @@ mod tests {
         println!("7 {row}");
         assert_eq!(row["status"], "ok", "{row}");
         assert_eq!(row["message"], Value::Null, "{row}");
-        next(Some(rev1_collect_reply("needs_sign_in", None)));
+        next(Some(refused_key_reply("a_403_without_an_ended_plan")));
         let row = restarted.collect(&target, &template).await;
         println!("8 {row}");
         assert_eq!(
             row["message"], LOGIN,
             "an older agent after a newer one: {row}"
-        );
-    }
-
-    #[tokio::test]
-    async fn rev1_a4_a_403_without_an_ended_plan_keeps_todays_sentence() {
-        let dir = tempfile::tempdir().expect("account root");
-        let state = Arc::new(Mutex::new(Refused {
-            now: 1_791_979_200_000.0,
-            reply: Some(rev1_collect_reply("needs_sign_in", None)),
-        }));
-        let coordinator =
-            FailoverCoordinator::new(Arc::new(Refusing(Arc::clone(&state))), collection_owners());
-        let target = peek_target(dir.path().to_owned());
-        let template = json!({
-            "id": "opencode-go:acct:2e034ec2", "provider": "opencode-go",
-            "providerLabel": "OpenCode Go", "label": "Key 2e034ec2",
-            "platform": "ubuntu", "status": "unavailable", "email": Value::Null,
-            "windows": []
-        });
-        let row = coordinator.collect(&target, &template).await;
-        assert_eq!(row["status"], "needs_sign_in", "{row}");
-        assert_eq!(
-            row["message"], "Sign in again on the configured source to refresh usage.",
-            "a 403 borrows no key words: {row}"
         );
     }
 }

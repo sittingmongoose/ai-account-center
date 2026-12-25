@@ -1350,12 +1350,13 @@ mod tests {
         (answers.remove(0), answers.remove(0))
     }
 
-    const ADD_A_KEY: &str = "The provider no longer accepts this key; replace it in Settings.";
+    const REPLACE_IN_SETTINGS: &str =
+        "The provider no longer accepts this key; replace it in Settings.";
     const REPLACE_IN_OPENCODE: &str =
         "The provider no longer accepts the key saved in OpenCode; replace it there.";
 
     #[tokio::test]
-    async fn rev1_d1_a_key_added_in_settings_replaces_the_refused_found_key() {
+    async fn rev1_d1_the_added_key_reads_and_the_refused_found_key_still_names_opencode() {
         let (found, added) = rows_after_a_new_key("a").await;
         assert_eq!(added["status"], "ok", "{added}");
         assert_eq!(
@@ -1365,9 +1366,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn rev1_d2_a_refused_settings_key_asks_for_a_new_key_and_the_found_key_reads() {
+    async fn rev1_d2_the_refused_settings_key_says_replace_it_in_settings_and_the_found_key_reads()
+    {
         let (found, added) = rows_after_a_new_key("d").await;
         assert_eq!(found["status"], "ok", "{found}");
-        assert_eq!(added["message"], ADD_A_KEY, "{added}");
+        assert_eq!(added["message"], REPLACE_IN_SETTINGS, "{added}");
     }
 }
