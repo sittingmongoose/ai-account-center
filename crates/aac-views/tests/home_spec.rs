@@ -470,6 +470,44 @@ fn the_served_header_counts_only_the_cached_rows_home_shows() -> Result<(), Stri
 }
 
 #[test]
+fn a_refused_opencode_go_key_says_so_on_its_card() -> Result<(), String> {
+    let text = std::fs::read_to_string(spec_dir().join("cases.json")).map_err(|e| e.to_string())?;
+    let table: Table = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+    let mut case = table
+        .cases
+        .into_iter()
+        .find(|c| c.name == "cursor-plans#1")
+        .ok_or("cursor-plans#1 is missing")?;
+    let accounts = case.dashboard["accounts"]
+        .as_array_mut()
+        .ok_or("accounts")?;
+    let mut go = accounts[0].clone();
+    go["id"] = "opencode-go:acct:2e034ec2".into();
+    go["provider"] = "opencode-go".into();
+    go["providerLabel"] = "OpenCode Go".into();
+    go["label"] = "Key 2e034ec2".into();
+    go["email"] = serde_json::Value::Null;
+    go["status"] = "needs_sign_in".into();
+    go["message"] = "The provider no longer accepts this key; add a new key in Settings.".into();
+    go["windows"] = serde_json::json!([]);
+    accounts.push(go);
+    case.presentation["order"]["opencode-go:acct:2e034ec2"] = 1000_u64.into();
+    let view = serde_json::to_value(build(envelope_of(&case)?).map_err(|d| format!("{d:?}"))?)
+        .map_err(|e| e.to_string())?;
+    let card = view["cards"]
+        .as_array()
+        .ok_or("cards")?
+        .iter()
+        .find(|card| card["accountId"] == "opencode-go:acct:2e034ec2")
+        .ok_or("the key's card is missing")?;
+    assert_eq!(
+        card["note"],
+        "The provider no longer accepts this key; add a new key in Settings."
+    );
+    Ok(())
+}
+
+#[test]
 fn every_opencode_go_account_is_its_own_card() -> Result<(), String> {
     let text = std::fs::read_to_string(spec_dir().join("cases.json")).map_err(|e| e.to_string())?;
     let table: Table = serde_json::from_str(&text).map_err(|e| e.to_string())?;
