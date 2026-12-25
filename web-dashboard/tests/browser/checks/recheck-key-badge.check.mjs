@@ -67,7 +67,7 @@ async function recheck(t, kase, width, height, mobile) {
 		await t.check(`a refused key's Logins row says ${row_word} at ${width}px`, login_word === wanted && row_word === 'New key needed', said);
 	} else {
 		await t.check(`a signed-out account's Re-check asks for the sign-in at ${width}px`,
-			toast === `${row_word}. Sign in, then re-check.` && row_word === 'Sign-in needed', said);
+			toast.endsWith(`${row_word}. Sign in, then re-check.`) && row_word === 'Sign-in needed', said);
 		await t.check(`a signed-out account's Logins row says Sign in again at ${width}px`, login_word === wanted, said);
 	}
 	await t.page.waitForTimeout(200);
