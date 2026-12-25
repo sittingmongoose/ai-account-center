@@ -1273,21 +1273,7 @@ exit 1
         }
 
         #[tokio::test(flavor = "multi_thread")]
-        async fn a_cancel_as_muses_own_tool_finishes_is_not_reported_as_cancelled() {
-            let mut door = FrontDoor::open();
-            std::fs::write(door.package.path().join("succeeds-anyway"), "").unwrap();
-            let flow = door.muse_flow().await;
-            let id = door.start_flow(flow).await;
-            assert_eq!(door.next(&id).await, ("waiting".into(), None));
-
-            let answer = door.cancel(&id).await;
-
-            assert_eq!(state(&answer), ("failed", Some("write_failed")));
-        }
-
-        #[tokio::test(flavor = "multi_thread")]
-        async fn a_muse_login_that_replaced_the_login_but_cannot_be_confirmed_says_what_the_tool_holds()
-         {
+        async fn a_cancel_as_muses_own_tool_finishes_says_what_the_tool_holds() {
             let mut door = FrontDoor::open();
             std::fs::write(door.package.path().join("succeeds-anyway"), "").unwrap();
             let flow = door.muse_flow().await;
@@ -1302,7 +1288,7 @@ exit 1
                 "{message}"
             );
             assert!(
-                message.contains("has replaced the login on Mac"),
+                message.contains("has replaced the login on fixture-mac.invalid"),
                 "the tool holds the new login: {message}"
             );
             assert!(
