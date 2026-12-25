@@ -87,7 +87,7 @@ pub fn row_status(
     let word = if !sign_in.is_empty() {
         format!("Sign-in needed on {sign_in}")
     } else if expired_with_cache {
-        format!("{badge_word} \u{b7} cached")
+        "Needs sign-in \u{b7} cached".into()
     } else if !normal {
         badge_word.into()
     } else if stale {
