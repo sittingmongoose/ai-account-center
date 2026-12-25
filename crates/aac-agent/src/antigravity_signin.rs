@@ -351,3 +351,318 @@ fn renew_saved(
         .antigravity_prune(ccs, &id, &fingerprint, previous.as_deref());
     Ok(())
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+    use crate::failover_special::IdentityTransport;
+    use std::{
+        fs,
+        future::Future,
+        io::Write,
+        os::unix::fs::PermissionsExt,
+        pin::Pin,
+        process::{Command, Stdio},
+    };
+
+    const HOMES: &str = ".t3/userdata/providers/antigravity";
+    const JOB: &str = "0123456789abcdef0123456789abcdef";
+
+    struct Google;
+
+    impl IdentityTransport for Google {
+        fn userinfo<'a>(
+            &'a self,
+            access_token: &'a str,
+        ) -> Pin<Box<dyn Future<Output = Option<Value>> + Send + 'a>> {
+            let answer = match access_token {
+                "new-access" => Some(("1234", "Person@Example.com")),
+                "other-access" => Some(("9999", "other@example.com")),
+                _ => None,
+            }
+            .map(|(sub, email)| json!({"sub": sub, "email": email, "email_verified": true}));
+            Box::pin(async move { answer })
+        }
+    }
+
+    fn identity() -> String {
+        sha256_hex(json!(["antigravity", "person@example.com", "1234"]).to_string())
+    }
+
+    fn login(email: &str, access: &str) -> String {
+        json!({"auth_method": "consumer", "id_token_email": email, "token": {
+            "access_token": access, "refresh_token": format!("refresh of {access}"),
+            "token_type": "Bearer", "expiry": "2026-12-30T00:00:00Z", "expires_in": 3599}})
+        .to_string()
+    }
+
+    fn folder(path: &Path, mode: u32) {
+        fs::create_dir_all(path).unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    fn private(path: &Path, text: &[u8]) {
+        folder(path.parent().unwrap(), 0o700);
+        fs::write(path, text).unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
+    }
+
+    struct World {
+        _scope: tempfile::TempDir,
+        home: PathBuf,
+        ccs: PathBuf,
+    }
+
+    impl World {
+        fn new() -> Self {
+            let scope = tempfile::tempdir().unwrap();
+            let home = scope.path().canonicalize().unwrap();
+            folder(&home, 0o700);
+            let ccs = home.join(".ccs");
+            folder(&ccs, 0o700);
+            Self {
+                _scope: scope,
+                home,
+                ccs,
+            }
+        }
+
+        fn install_agy(&self, access: &str) {
+            let issued = self.home.join("issued.json");
+            private(&issued, login("Person@Example.com", access).as_bytes());
+            let agy = self.home.join(".local/bin/agy");
+            folder(agy.parent().unwrap(), 0o755);
+            let script = format!(
+                "#!/bin/sh\n[ \"$1 $2\" = 'login --no-browser' ] || exit 2\n\
+                 printf '%s\\n' 'https://accounts.google.com/o/oauth2/auth?fixture=1'\n\
+                 read -r code\n[ \"$code\" = good ] || exit 1\numask 077\n\
+                 mkdir -p \"$HOME/.gemini/antigravity-cli\"\n\
+                 cat '{}' >\"$HOME/{STAGED_TOKEN}\"\n",
+                issued.display()
+            );
+            aac_test_support::write_executable(&agy, script, 0o700).unwrap();
+        }
+
+        fn t3_login(&self, name: &str, email: &str, access: &str) -> PathBuf {
+            let file = self
+                .home
+                .join(HOMES)
+                .join(sha256_hex(name))
+                .join("antigravity-acp")
+                .join(TOKEN_NAME);
+            private(&file, login(email, access).as_bytes());
+            file
+        }
+
+        fn native_login(&self, email: &str, access: &str) -> PathBuf {
+            let file = self.home.join(NATIVE_FOLDER).join(TOKEN_NAME);
+            private(&file, login(email, access).as_bytes());
+            file
+        }
+
+        async fn ask(&self, action: &str, identity: Option<&str>) -> Value {
+            let mut args = json!({"action": action, "jobId": JOB, "account": "a".repeat(64),
+                "homeDir": self.home, "ccsDir": self.ccs});
+            if let Some(identity) = identity {
+                args["identity"] = json!(identity);
+            }
+            let env = SpecialEnv {
+                identity: Some(&Google),
+                ..SpecialEnv::default()
+            };
+            run_with(&args, &env).await.unwrap()
+        }
+
+        fn run_the_sign_in(prepared: &Value, code: &str) -> bool {
+            let argv: Vec<String> = serde_json::from_value(prepared["argv"].clone()).unwrap();
+            let mut child = Command::new(&argv[0])
+                .args(&argv[1..])
+                .env("PATH", "/usr/bin:/bin")
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .spawn()
+                .unwrap();
+            writeln!(child.stdin.take().unwrap(), "{code}").unwrap();
+            child.wait().unwrap().success()
+        }
+
+        async fn signed_in(&self, access: &str, identity: Option<&str>) -> Value {
+            self.install_agy(access);
+            let prepared = self.ask("prepare", identity).await;
+            assert_eq!(prepared["status"], "ok", "{prepared}");
+            assert!(Self::run_the_sign_in(&prepared, "good"));
+            self.ask("install", identity).await
+        }
+
+        fn staged_homes(&self) -> usize {
+            fs::read_dir(self.ccs.join("agy-signin")).map_or(0, |entries| entries.count())
+        }
+    }
+
+    fn text(path: &Path) -> String {
+        fs::read_to_string(path).unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_sign_in_replaces_the_t3_login_of_the_same_account_and_nothing_else() {
+        let world = World::new();
+        let mine = world.t3_login("one", "Person@Example.com", "old-access");
+        let theirs = world.t3_login("two", "other@example.com", "their-access");
+        let native = world.native_login("other@example.com", "native-access");
+
+        let answer = world.signed_in("new-access", Some(&identity())).await;
+
+        assert_eq!(answer["status"], "ok", "{answer}");
+        assert_eq!(answer["liveUpdated"], true);
+        assert_eq!(answer["email"], "person@example.com");
+        assert_eq!(text(&mine), login("Person@Example.com", "new-access"));
+        assert_eq!(
+            fs::metadata(&mine).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        assert_eq!(text(&theirs), login("other@example.com", "their-access"));
+        assert_eq!(text(&native), login("other@example.com", "native-access"));
+        let sent = STANDARD
+            .decode(answer["credential"].as_str().unwrap())
+            .unwrap();
+        aac_files::antigravity_store::parse_credential(&sent).unwrap();
+        assert!(
+            String::from_utf8(sent)
+                .unwrap()
+                .contains("refresh of new-access")
+        );
+        assert_eq!(world.staged_homes(), 0);
+    }
+
+    #[tokio::test]
+    async fn another_account_is_refused_and_every_login_stays_byte_for_byte() {
+        let world = World::new();
+        let mine = world.t3_login("one", "Person@Example.com", "old-access");
+        let native = world.native_login("Person@Example.com", "old-native");
+
+        let answer = world.signed_in("other-access", Some(&identity())).await;
+
+        assert_eq!(
+            answer,
+            json!({"status": "refused", "code": "identity_mismatch"})
+        );
+        assert_eq!(text(&mine), login("Person@Example.com", "old-access"));
+        assert_eq!(text(&native), login("Person@Example.com", "old-native"));
+        assert_eq!(world.staged_homes(), 0);
+    }
+
+    #[tokio::test]
+    async fn a_login_google_does_not_confirm_is_not_installed() {
+        let world = World::new();
+        let mine = world.t3_login("one", "Person@Example.com", "old-access");
+
+        let answer = world.signed_in("unknown-access", Some(&identity())).await;
+
+        assert_eq!(
+            answer,
+            json!({"status": "refused", "code": "account_unconfirmed"})
+        );
+        assert_eq!(text(&mine), login("Person@Example.com", "old-access"));
+        assert_eq!(world.staged_homes(), 0);
+    }
+
+    #[tokio::test]
+    async fn a_wrong_code_leaves_no_staged_home() {
+        let world = World::new();
+        let mine = world.t3_login("one", "Person@Example.com", "old-access");
+        world.install_agy("new-access");
+        let prepared = world.ask("prepare", Some(&identity())).await;
+        assert_eq!(world.staged_homes(), 1);
+
+        assert!(!World::run_the_sign_in(&prepared, "bad"));
+
+        assert_eq!(world.staged_homes(), 0);
+        let answer = world.ask("install", Some(&identity())).await;
+        assert_eq!(
+            answer,
+            json!({"status": "refused", "code": "unexpected_output"})
+        );
+        assert_eq!(text(&mine), login("Person@Example.com", "old-access"));
+    }
+
+    #[tokio::test]
+    async fn a_new_account_changes_no_login_on_the_computer() {
+        let world = World::new();
+        let mine = world.t3_login("one", "Person@Example.com", "old-access");
+
+        let answer = world.signed_in("new-access", None).await;
+
+        assert_eq!(answer["status"], "ok", "{answer}");
+        assert_eq!(text(&mine), login("Person@Example.com", "old-access"));
+        assert_eq!(world.staged_homes(), 0);
+    }
+
+    #[tokio::test]
+    async fn without_a_t3_login_the_saved_copy_is_renewed() {
+        let world = World::new();
+        let old = b"old saved copy";
+        let fingerprint = sha256_hex(old);
+        let instance = world.ccs.join("antigravity-instances/alpha/ubuntu");
+        private(&instance.join(format!("credential-{fingerprint}.bin")), old);
+        private(
+            &world
+                .ccs
+                .join("antigravity-profiles/registry-000000000001.json"),
+            json!({"version": 1, "revision": 1, "active": null, "transaction": null,
+                "profiles": [{"id": "alpha", "email": "person@example.com",
+                    "identityKey": identity(), "credential": {"fingerprint": fingerprint}}]})
+            .to_string()
+            .as_bytes(),
+        );
+
+        let answer = world.signed_in("new-access", Some(&identity())).await;
+
+        assert_eq!(answer["status"], "ok", "{answer}");
+        let saved = antigravity_registry(&world.ccs).unwrap().unwrap();
+        assert_eq!(saved["revision"], 2);
+        let renewed = saved["profiles"][0]["credential"]["fingerprint"]
+            .as_str()
+            .unwrap();
+        let copy = fs::read(instance.join(format!("credential-{renewed}.bin"))).unwrap();
+        assert!(
+            String::from_utf8(copy)
+                .unwrap()
+                .contains("refresh of new-access")
+        );
+        assert_eq!(world.staged_homes(), 0);
+    }
+
+    #[tokio::test]
+    async fn the_live_login_of_the_same_account_is_renewed_but_never_through_a_link() {
+        let world = World::new();
+        let mine = world.t3_login("one", "Person@Example.com", "old-access");
+        let native = world.native_login("Person@Example.com", "old-native");
+
+        let answer = world.signed_in("new-access", Some(&identity())).await;
+
+        assert_eq!(answer["liveUpdated"], true, "{answer}");
+        assert_eq!(text(&native), login("Person@Example.com", "new-access"));
+
+        let elsewhere = world.home.join("elsewhere");
+        private(&elsewhere, login("Person@Example.com", "linked").as_bytes());
+        let prepared = world.ask("prepare", Some(&identity())).await;
+        assert!(World::run_the_sign_in(&prepared, "good"));
+        fs::remove_file(&mine).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, &mine).unwrap();
+        let answer = world.ask("install", Some(&identity())).await;
+        assert_eq!(answer["status"], "refused", "{answer}");
+        assert_eq!(text(&elsewhere), login("Person@Example.com", "linked"));
+        assert_eq!(world.staged_homes(), 0);
+    }
+
+    #[tokio::test]
+    async fn a_computer_without_agy_is_said_before_anything_is_staged() {
+        let world = World::new();
+
+        let answer = world.ask("prepare", Some(&identity())).await;
+
+        assert_eq!(answer, json!({"status": "refused", "code": "agy_missing"}));
+        assert_eq!(world.staged_homes(), 0);
+    }
+}

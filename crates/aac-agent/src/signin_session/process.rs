@@ -457,35 +457,6 @@ pub fn spawn(_command: &Command) -> Handle {
     }
 }
 
-pub(crate) fn unspawned_handle(
-    events: mpsc::UnboundedReceiver<ProcessEvent>,
-    input: mpsc::UnboundedSender<String>,
-) -> Handle {
-    Handle {
-        events,
-        input,
-        killer: Arc::new(NoChild),
-        killed: AtomicBool::new(false),
-        pid: None,
-    }
-}
-
-#[cfg(unix)]
-pub(crate) fn spawned_handle(
-    events: mpsc::UnboundedReceiver<ProcessEvent>,
-    input: mpsc::UnboundedSender<String>,
-    killer: Arc<dyn Killer>,
-    pid: Option<u32>,
-) -> Handle {
-    Handle {
-        events,
-        input,
-        killer,
-        killed: AtomicBool::new(false),
-        pid,
-    }
-}
-
 struct NoChild;
 impl Killer for NoChild {
     fn kill(&self) {}
@@ -504,34 +475,6 @@ impl Killer for RelayPipes {
     }
 
     fn force(&self) {}
-}
-
-#[cfg(unix)]
-pub(crate) struct GroupKiller {
-    pub(crate) pid: u32,
-    pub(crate) exited: Arc<AtomicBool>,
-    pub(crate) stopping: Arc<AtomicBool>,
-}
-
-#[cfg(unix)]
-impl GroupKiller {
-    fn signal(&self, signal: nix::sys::signal::Signal) {
-        if !self.exited.load(Ordering::SeqCst) {
-            signal_group(self.pid, signal);
-        }
-    }
-}
-
-#[cfg(unix)]
-impl Killer for GroupKiller {
-    fn kill(&self) {
-        self.stopping.store(true, Ordering::SeqCst);
-        self.signal(nix::sys::signal::Signal::SIGTERM);
-    }
-
-    fn force(&self) {
-        self.signal(nix::sys::signal::Signal::SIGKILL);
-    }
 }
 
 /// Signal a process group by id (the journal's cancel and stray-cleanup path).
