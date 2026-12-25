@@ -3253,16 +3253,60 @@ for line in sys.stdin:
     }
 
     #[tokio::test]
-    async fn no_listed_account_and_no_remembered_one_gives_no_row() {
+    async fn a_tool_that_lists_no_account_keeps_its_source_row() {
         let rows = antigravity_rows(
             Vec::new(),
             vec![antigravity_source("antigravity:usage", None)],
         )
         .await;
 
+        let found = discovered_rows(&rows);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0]["id"], "antigravity:usage");
+    }
+
+    #[tokio::test]
+    async fn a_copy_list_that_could_not_be_read_gives_no_source_row() {
+        let dir = one_this_computer();
+        let asks = agy_asks(Value::Null, Value::Null);
+        let rows = agy_pass(
+            dir.path(),
+            &asks,
+            vec![antigravity_source("antigravity:usage", None)],
+            AGY_NOW as i64,
+        )
+        .await;
+
         assert!(
             discovered_rows(&rows).is_empty(),
-            "a row with no account behind it is no row"
+            "nothing was listed and nothing remembered, so the source names no one"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_saved_copy_that_holds_the_only_account_leaves_the_source_row_out() {
+        let rows = antigravity_rows(
+            vec![agy_account(
+                "b",
+                "saved@example.test",
+                &["antigravity-profile:work"],
+            )],
+            vec![
+                antigravity_source("antigravity:usage", None),
+                antigravity_source("antigravity:profile:work", Some("work")),
+            ],
+        )
+        .await;
+
+        let ids: Vec<&str> = rows
+            .iter()
+            .filter(|row| row["provider"] == "antigravity")
+            .filter_map(|row| row["id"].as_str())
+            .collect();
+        assert_eq!(
+            ids,
+            ["antigravity:profile:work"],
+            "the copy is the only account this computer holds"
         );
     }
 

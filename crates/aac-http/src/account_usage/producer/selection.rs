@@ -1,6 +1,6 @@
 use super::{Producer, source_host};
 use crate::account_usage::contract::parse_identity;
-use crate::account_usage::coordinator::{Discovered, UsageHost, UsageIdentity};
+use crate::account_usage::coordinator::{Discovered, FoundAccount, UsageHost, UsageIdentity};
 use crate::account_usage::{
     cursor::Command,
     provider_caches, rows,
@@ -15,17 +15,41 @@ struct Keyed {
     row: Value,
 }
 
+/// The selector an entry the person saved is listed under, or None when the entry is not
+/// one: a key of the registry, a copy of an Antigravity profile. An entry discovery made
+/// for itself is not saved, so it never counts.
+fn saved_selector(source: &Source) -> Option<String> {
+    match &source.credential {
+        Credential::AacKey { .. } if sources::is_discovered_key_record(source) => None,
+        Credential::AacKey { .. } | Credential::AntigravityProfile { .. } => {
+            Some(super::failover::selector_of(&source.credential))
+        }
+        _ => None,
+    }
+}
+
+/// An Antigravity reading reports the computer's own login as unread when it could not
+/// confirm who holds it. That login is no account the registry can list, so its gap must
+/// not withhold the rows of the accounts that were listed. No other reader means an
+/// account by its own gap: theirs names a store, and a store that could not be read may
+/// hold any account.
+fn own_login_is_no_account(kind: &str, gap: &str, own: &str) -> bool {
+    kind == "antigravity-subject" && gap == own
+}
+
+/// An Antigravity row names an account only when the tool that holds the login listed it:
+/// no file of ours says which account a reading belongs to. A source that lists nothing
+/// still says something is missing, so its row stays, except when the tool could not be
+/// asked at all or a saved copy already holds what the source would name.
+fn listed_only_by_its_tool(kind: &str) -> bool {
+    kind == "antigravity-subject"
+}
+
 fn bound_selectors(sources: &[Source], source: &Source) -> Vec<String> {
     sources
         .iter()
         .filter(|other| *other != source && other.provider == source.provider)
-        .filter_map(|other| match &other.credential {
-            Credential::AacKey { .. } if sources::is_discovered_key_record(other) => None,
-            Credential::AacKey { .. } | Credential::AntigravityProfile { .. } => {
-                Some(super::failover::selector_of(&other.credential))
-            }
-            _ => None,
-        })
+        .filter_map(saved_selector)
         .collect()
 }
 
@@ -55,13 +79,13 @@ fn bound_hosts(sources: &[Source], source: &Source) -> Vec<UsageHost> {
 fn settle_unread(
     discovered: Discovered,
     known: impl Fn(&str) -> Option<UsageIdentity>,
-) -> Option<Vec<(UsageIdentity, bool)>> {
+) -> Option<Vec<FoundAccount>> {
     let mut found = discovered.found;
     for selector in &discovered.unread {
         let identity = known(selector)?;
-        for (stored, bound) in &mut found {
-            if *stored == identity {
-                *bound = true;
+        for account in &mut found {
+            if account.identity == identity {
+                account.bound = true;
             }
         }
     }
@@ -75,16 +99,16 @@ fn discovery_memory_key(target_key: &str) -> String {
     ])))
 }
 
-fn discovery_record(
-    key: &str,
-    found: &[(UsageIdentity, bool)],
-    hosts: &[UsageHost],
-    at: i64,
-) -> Value {
+fn discovery_record(key: &str, found: &[FoundAccount], hosts: &[UsageHost], at: i64) -> Value {
     let saved = if found.len() <= MAX_REMEMBERED {
         json!({
             "at":at,
-            "found":found.iter().map(|(identity, bound)| json!({"identity":identity.value(),"bound":bound})).collect::<Vec<_>>(),
+            "found":found.iter().map(|account| json!({
+                "identity":account.identity.value(),
+                "bound":account.bound,
+                "selector":account.selector,
+                "email":account.email
+            })).collect::<Vec<_>>(),
             "hosts":hosts.iter().map(UsageHost::value).collect::<Vec<_>>()
         })
     } else {
@@ -93,24 +117,51 @@ fn discovery_record(
     json!({"version":1,"key":key,"identity":null,"primary":null,"saved":saved,"nextAttempt":0})
 }
 
-fn rebind(
-    found: Vec<(UsageIdentity, bool)>,
-    manual: &[Option<UsageIdentity>],
-) -> Vec<(UsageIdentity, bool)> {
+fn rebind(found: Vec<FoundAccount>, manual: &[Option<UsageIdentity>]) -> Vec<FoundAccount> {
     let unread = manual.iter().any(Option::is_none);
     found
         .into_iter()
-        .map(|(identity, stored)| {
-            let bound = manual.iter().flatten().any(|known| *known == identity);
-            let kept = stored && unread;
-            (identity, bound || kept)
+        .map(|account| {
+            let bound = manual
+                .iter()
+                .flatten()
+                .any(|known| *known == account.identity);
+            let kept = account.bound && unread;
+            FoundAccount {
+                bound: bound || kept,
+                ..account
+            }
         })
         .collect()
 }
 
-type Remembered = (Vec<(UsageIdentity, bool)>, Vec<UsageHost>);
+type Remembered = (Vec<FoundAccount>, Vec<UsageHost>);
 
 const MAX_REMEMBERED: usize = 128;
+
+fn remembered_selector(selector: &str) -> Option<String> {
+    (!selector.is_empty()
+        && selector.len() <= 128
+        && selector
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-_:/".contains(&b)))
+    .then(|| selector.to_owned())
+}
+
+/// The account a record written before selectors and addresses were kept reads as the
+/// account an unconfirmed login stands for: the discover selector and no address.
+fn remembered_account(row: &Value, identity: UsageIdentity, bound: bool) -> Option<FoundAccount> {
+    let selector = match row.get("selector") {
+        None | Some(Value::Null) => "discover".to_owned(),
+        Some(selector) => remembered_selector(selector.as_str()?)?,
+    };
+    Some(FoundAccount {
+        identity,
+        bound,
+        selector,
+        email: rows::email(&row["email"]),
+    })
+}
 
 fn discovered_kind(source: &Source) -> Option<&'static str> {
     match (&source.credential, source.provider.as_str()) {
@@ -134,13 +185,14 @@ fn remembered_discovery(
         .iter()
         .map(|row| {
             let identity = parse_identity(&row["identity"]).filter(|id| id.kind == kind)?;
-            Some((identity, row["bound"].as_bool()?))
+            remembered_account(row, identity, row["bound"].as_bool()?)
         })
         .collect::<Option<Vec<_>>>()?;
-    let unique = found
-        .iter()
-        .enumerate()
-        .all(|(index, (identity, _))| found[..index].iter().all(|(seen, _)| seen != identity));
+    let unique = found.iter().enumerate().all(|(index, account)| {
+        found[..index]
+            .iter()
+            .all(|seen| seen.identity != account.identity)
+    });
     let hosts = saved["hosts"]
         .as_array()
         .filter(|hosts| unique && hosts.len() == found.len())?
@@ -157,12 +209,23 @@ fn remembered_discovery(
 
 fn pinned_sources(
     source: &Source,
-    found: Option<Vec<(UsageIdentity, bool)>>,
+    kind: &str,
+    found: Option<Vec<FoundAccount>>,
+    unread: bool,
     hosts: &[UsageHost],
     entries: &[Source],
-) -> Vec<(Source, Option<UsageIdentity>)> {
+) -> Vec<(Source, Option<FoundAccount>)> {
+    let saved_copy = entries.iter().any(|entry| {
+        entry.id != source.id
+            && entry.provider == source.provider
+            && saved_selector(entry).is_some()
+    });
     let Some(found) = found.filter(|found| !found.is_empty()) else {
-        return vec![(source.clone(), None)];
+        return if listed_only_by_its_tool(kind) && (unread || saved_copy) {
+            Vec::new()
+        } else {
+            vec![(source.clone(), None)]
+        };
     };
     let key_entry = |digest: &str| {
         entries.iter().find(|entry| {
@@ -173,9 +236,14 @@ fn pinned_sources(
     found
         .into_iter()
         .enumerate()
-        .filter(|(_, (_, bound))| !bound)
-        .filter_map(|(index, (identity, _))| {
-            let digest = identity.key.get(..8).unwrap_or(&identity.key).to_owned();
+        .filter(|(_, account)| !account.bound)
+        .filter_map(|(index, account)| {
+            let digest = account
+                .identity
+                .key
+                .get(..8)
+                .unwrap_or(&account.identity.key)
+                .to_owned();
             let entry = key_entry(&digest);
             if entry.is_some_and(|entry| {
                 !sources::is_discovered_key_record(entry)
@@ -185,14 +253,24 @@ fn pinned_sources(
             }
             let mut pinned = source.clone();
             pinned.id = format!("{}:{digest}", source.id);
-            pinned.label = Some(format!("Key {digest}"));
             pinned.email = None;
+            if listed_only_by_its_tool(kind) {
+                pinned.label = Some(
+                    account
+                        .email
+                        .clone()
+                        .unwrap_or_else(|| "An Antigravity account, not read yet".to_owned()),
+                );
+            } else {
+                pinned.label = Some(format!("Key {digest}"));
+            }
             if let Some(host) = hosts.get(index) {
                 pinned.platform = host.platform.clone();
                 pinned.ssh_host = host.ssh_host.clone();
             }
-            if let Some(metadata) =
-                entry.and_then(|entry| sources::discovered_key_metadata(entry).map(|_| entry))
+            if !listed_only_by_its_tool(kind)
+                && let Some(metadata) =
+                    entry.and_then(|entry| sources::discovered_key_metadata(entry).map(|_| entry))
             {
                 pinned.label = metadata
                     .label
@@ -200,7 +278,7 @@ fn pinned_sources(
                     .or_else(|| Some(format!("Key {digest}")));
                 pinned.email = metadata.email.clone();
             }
-            Some((pinned, Some(identity)))
+            Some((pinned, Some(account)))
         })
         .collect()
 }
@@ -255,11 +333,11 @@ impl Producer {
         } else {
             sources.into_iter().map(|source| (source, None)).collect()
         };
-        let read: Vec<(Source, Option<UsageIdentity>, Value)> = stream::iter(sources)
+        let read: Vec<(Source, Option<FoundAccount>, Value)> = stream::iter(sources)
             .filter(|(source, _)| {
                 std::future::ready(!(antigravity_unread && source.provider == "antigravity"))
             })
-            .map(|(source, pin)| async move {
+            .map(|(source, account)| async move {
                 let row = if let Some((status, message)) = problem {
                     let (host, name) = source_host(&source.platform, source.ssh_host.as_deref());
                     let mut row = rows::additional(&source, &host, &name, None);
@@ -268,10 +346,10 @@ impl Producer {
                     rows::owner_email(&mut row, &source);
                     row
                 } else {
-                    self.pinned_row(&source, pin.as_ref(), legacy, now, force)
+                    self.pinned_row(&source, account.as_ref(), legacy, now, force)
                         .await
                 };
-                (source, pin, row)
+                (source, account, row)
             })
             .buffered(3)
             .collect()
@@ -280,10 +358,10 @@ impl Producer {
             let failover = self.failover();
             one_row_per_identity(
                 read.into_iter()
-                    .map(|(source, pin, row)| {
+                    .map(|(source, account, row)| {
                         let mut target =
                             super::failover::additional_target(&self.root, &source, legacy);
-                        target.expected_identity = pin;
+                        target.expected_identity = account.map(|account| account.identity);
                         Keyed {
                             provider: source.provider.clone(),
                             discovered: matches!(source.credential, Credential::Discover),
@@ -312,7 +390,7 @@ impl Producer {
         &self,
         sources: Vec<Source>,
         legacy: bool,
-    ) -> Vec<(Source, Option<UsageIdentity>)> {
+    ) -> Vec<(Source, Option<FoundAccount>)> {
         let mut out = Vec::with_capacity(sources.len());
         for source in &sources {
             if sources::is_discovered_key_record(source) {
@@ -327,7 +405,7 @@ impl Producer {
             let failover = self.failover();
             let memory = discovery_memory_key(&failover.key(&target));
             let started = super::now_at_least(0);
-            let (found, hosts) = match failover
+            let (found, hosts, unread) = match failover
                 .discovered_identities_with_hosts(
                     &target,
                     &bound_selectors(&sources, source),
@@ -342,8 +420,7 @@ impl Producer {
                         .filter(|other| {
                             *other != source
                                 && other.provider == source.provider
-                                && !sources::is_discovered_key_record(other)
-                                && matches!(other.credential, Credential::AacKey { .. })
+                                && saved_selector(other).is_some()
                         })
                         .map(|other| {
                             failover.reading_identity(&super::failover::additional_target(
@@ -357,8 +434,8 @@ impl Producer {
                         kind,
                         &configured,
                     ) {
-                        Some((found, hosts)) => (Some(rebind(found, &manual)), hosts),
-                        None => (None, Vec::new()),
+                        Some((found, hosts)) => (Some(rebind(found, &manual)), hosts, true),
+                        None => (None, Vec::new(), true),
                     }
                 }
                 Some((discovered, hosts)) => {
@@ -367,18 +444,14 @@ impl Producer {
                         unread: discovered
                             .unread
                             .into_iter()
-                            .filter(|gap| gap != &own)
+                            .filter(|gap| !own_login_is_no_account(kind, gap, &own))
                             .collect(),
                     };
                     let known = |selector: &str| {
                         sources
                             .iter()
-                            .find(|other| {
-                                *other != source
-                                    && other.provider == source.provider
-                                    && !sources::is_discovered_key_record(other)
-                                    && matches!(&other.credential, Credential::AacKey { key_id } if format!("aac-key:{key_id}") == selector)
-                            })
+                            .filter(|other| *other != source && other.provider == source.provider)
+                            .find(|other| saved_selector(other).as_deref() == Some(selector))
                             .and_then(|other| {
                                 failover.reading_identity(&super::failover::additional_target(
                                     &self.root, other, legacy,
@@ -389,13 +462,15 @@ impl Producer {
                         Some(found) => {
                             let record = discovery_record(&memory, &found, &hosts, started);
                             self.keep_observation(memory, record).await;
-                            (Some(found), hosts)
+                            (Some(found), hosts, false)
                         }
                         None => continue,
                     }
                 }
             };
-            out.extend(pinned_sources(source, found, &hosts, &sources));
+            out.extend(pinned_sources(
+                source, kind, found, unread, &hosts, &sources,
+            ));
         }
         out
     }
@@ -426,12 +501,12 @@ impl Producer {
     pub(super) async fn pinned_row(
         &self,
         source: &Source,
-        pin: Option<&UsageIdentity>,
+        account: Option<&FoundAccount>,
         legacy: bool,
         now: i64,
         force: bool,
     ) -> Value {
-        let mut row = self.read_row(source, pin, legacy, now, force).await;
+        let mut row = self.read_row(source, account, legacy, now, force).await;
         rows::owner_email(&mut row, source);
         row
     }
@@ -439,7 +514,7 @@ impl Producer {
     async fn read_row(
         &self,
         source: &Source,
-        pin: Option<&UsageIdentity>,
+        account: Option<&FoundAccount>,
         legacy: bool,
         now: i64,
         force: bool,
@@ -487,7 +562,10 @@ impl Producer {
             return template();
         }
         let mut target = super::failover::additional_target(&self.root, source, legacy);
-        target.expected_identity = pin.cloned();
+        target.expected_identity = account.map(|account| account.identity.clone());
+        if let (Some(account), Some(primary)) = (account, target.primary_sources.first_mut()) {
+            primary.selector = account.selector.clone();
+        }
         let mut row = self.failover().collect(&target, &template()).await;
         if source.provider == "opencode-go" {
             let wallet = super::web_sessions::collect_wallet(
@@ -625,8 +703,8 @@ impl Producer {
 #[cfg(test)]
 mod tests {
     use super::{
-        Discovered, Keyed, UsageIdentity, bound_selectors, one_row_per_identity, pinned_sources,
-        rebind, settle_unread,
+        Discovered, FoundAccount, Keyed, UsageIdentity, bound_selectors, one_row_per_identity,
+        own_login_is_no_account, pinned_sources, rebind, settle_unread,
     };
     use crate::account_usage::sources::{Credential, Source};
     use serde_json::json;
@@ -653,6 +731,15 @@ mod tests {
         }
     }
 
+    fn found(letter: &str, bound: bool) -> FoundAccount {
+        FoundAccount {
+            identity: identity(letter),
+            bound,
+            selector: "discover".to_owned(),
+            email: None,
+        }
+    }
+
     fn key(id: &str) -> Credential {
         Credential::AacKey {
             key_id: id.to_owned(),
@@ -661,27 +748,15 @@ mod tests {
 
     #[test]
     fn a_remembered_key_is_bound_by_the_entries_configured_now() {
-        let found = vec![
-            (identity("a"), true),
-            (identity("b"), false),
-            (identity("c"), true),
-        ];
+        let remembered = vec![found("a", true), found("b", false), found("c", true)];
         assert_eq!(
-            rebind(found.clone(), &[Some(identity("b"))]),
-            [
-                (identity("a"), false),
-                (identity("b"), true),
-                (identity("c"), false)
-            ],
+            rebind(remembered.clone(), &[Some(identity("b"))]),
+            [found("a", false), found("b", true), found("c", false)],
             "every configured entry was read, so only its key is bound"
         );
         assert_eq!(
-            rebind(found, &[Some(identity("b")), None]),
-            [
-                (identity("a"), true),
-                (identity("b"), true),
-                (identity("c"), true)
-            ],
+            rebind(remembered, &[Some(identity("b")), None]),
+            [found("a", true), found("b", true), found("c", true)],
             "an entry not read yet may still own a key bound before"
         );
     }
@@ -699,18 +774,19 @@ mod tests {
         );
         let pinned = pinned_sources(
             &sources[0],
-            Some(vec![
-                (identity("a"), true),
-                (identity("b"), true),
-                (identity("c"), false),
-            ]),
+            "opencode-go-credential",
+            Some(vec![found("a", true), found("b", true), found("c", false)]),
+            false,
             &[],
             &sources,
         );
         assert_eq!(pinned.len(), 1);
         assert_eq!(pinned[0].0.id, "opencode-go:usage:cccccccc");
         assert_eq!(pinned[0].0.label.as_deref(), Some("Key cccccccc"));
-        assert_eq!(pinned[0].1, Some(identity("c")));
+        assert_eq!(
+            pinned[0].1.as_ref().map(|account| account.identity.clone()),
+            Some(identity("c"))
+        );
         let rows = one_row_per_identity(
             [
                 (pinned[0].0.id.as_str(), true, "c"),
@@ -741,11 +817,13 @@ mod tests {
         let alone = source("opencode-go:usage", Credential::Discover);
         let pinned = pinned_sources(
             &alone,
+            "opencode-go-credential",
             Some(vec![
-                (identity("a"), false),
-                (identity("b"), false),
-                (identity("c"), false),
+                found("a", false),
+                found("b", false),
+                found("c", false),
             ]),
+            false,
             &[],
             std::slice::from_ref(&alone),
         );
@@ -766,18 +844,45 @@ mod tests {
         assert!(
             pinned_sources(
                 &entry,
-                Some(vec![(identity("a"), true)]),
+                "opencode-go-credential",
+                Some(vec![found("a", true)]),
+                false,
                 &[],
                 std::slice::from_ref(&entry)
             )
             .is_empty()
         );
-        for found in [None, Some(Vec::new())] {
-            let kept = pinned_sources(&entry, found, &[], std::slice::from_ref(&entry));
+        for remembered in [None, Some(Vec::new())] {
+            let kept = pinned_sources(
+                &entry,
+                "opencode-go-credential",
+                remembered,
+                false,
+                &[],
+                std::slice::from_ref(&entry),
+            );
             assert_eq!(kept.len(), 1);
             assert_eq!(kept[0].0, entry);
             assert_eq!(kept[0].1, None);
         }
+    }
+
+    #[test]
+    fn only_the_computers_own_antigravity_login_is_no_account() {
+        assert!(own_login_is_no_account(
+            "antigravity-subject",
+            "discover",
+            "discover"
+        ));
+        assert!(
+            !own_login_is_no_account("opencode-go-credential", "discover", "discover"),
+            "another reader's discover gap names a store, which may hold any account"
+        );
+        assert!(!own_login_is_no_account(
+            "antigravity-subject",
+            "antigravity-profile:work",
+            "discover"
+        ));
     }
 
     fn keyed(id: &str, provider: &str, discovered: bool, identity: Option<&str>) -> Keyed {
@@ -833,11 +938,7 @@ mod tests {
     #[test]
     fn an_unreadable_named_key_stands_in_with_its_last_identity_or_discovery_waits() {
         let discovered = || Discovered {
-            found: vec![
-                (identity("a"), false),
-                (identity("b"), true),
-                (identity("c"), false),
-            ],
+            found: vec![found("a", false), found("b", true), found("c", false)],
             unread: vec!["aac-key:2e034ec2".to_owned()],
         };
         let settled = settle_unread(discovered(), |selector| {
@@ -845,11 +946,17 @@ mod tests {
         })
         .expect("known identity");
         let entry = source("opencode-go:usage", Credential::Discover);
-        let ids: Vec<String> =
-            pinned_sources(&entry, Some(settled), &[], std::slice::from_ref(&entry))
-                .into_iter()
-                .map(|(s, _)| s.id)
-                .collect();
+        let ids: Vec<String> = pinned_sources(
+            &entry,
+            "opencode-go-credential",
+            Some(settled),
+            false,
+            &[],
+            std::slice::from_ref(&entry),
+        )
+        .into_iter()
+        .map(|(s, _)| s.id)
+        .collect();
         assert_eq!(ids, ["opencode-go:usage:cccccccc"]);
         assert_eq!(settle_unread(discovered(), |_| None), None);
     }
@@ -866,11 +973,13 @@ mod tests {
         let entries = [parent.clone(), metadata.clone(), hidden];
         let pinned = pinned_sources(
             &parent,
+            "opencode-go-credential",
             Some(vec![
-                (identity("a"), false),
-                (identity("b"), false),
-                (identity("c"), false),
+                found("a", false),
+                found("b", false),
+                found("c", false),
             ]),
+            false,
             &[],
             &entries,
         );
@@ -888,7 +997,9 @@ mod tests {
         let entries = [parent.clone(), adopted];
         let pinned = pinned_sources(
             &parent,
-            Some(vec![(identity("a"), false), (identity("b"), false)]),
+            "opencode-go-credential",
+            Some(vec![found("a", false), found("b", false)]),
+            false,
             &[],
             &entries,
         );

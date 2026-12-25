@@ -136,11 +136,25 @@ struct State {
     observed_plan_peer: Option<contract::MuseUsagePeer>,
 }
 
+/// One stored account a discover entry's stores hold.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FoundAccount {
+    /// The credential identity the listing proved.
+    pub identity: UsageIdentity,
+    /// Whether another entry of the registry names the same identity.
+    pub bound: bool,
+    /// One selector the account was listed under, never the discover entry's own
+    /// when the account carries another, so the account can be asked for again.
+    pub selector: String,
+    /// The address the listing confirmed, or None when the tool screened none.
+    pub email: Option<String>,
+}
+
 /// What a discover entry's stores hold (`discovered_identities`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Discovered {
-    /// Each stored identity once, in store order, and whether another entry names it.
-    pub found: Vec<(UsageIdentity, bool)>,
+    /// Each stored account once, in store order.
+    pub found: Vec<FoundAccount>,
     /// The named entries' selectors whose stores could not be read this time.
     pub unread: Vec<String>,
 }
@@ -1126,7 +1140,10 @@ impl FailoverCoordinator {
     /// in store order, each marked bound when a candidate carrying one of `bound` selectors (an
     /// account the registry already names, such as `aac-key:<id>`) holds the same identity
     /// (`discoveredIdentities`). `unread` lists the `bound` selectors whose stores could not be
-    /// read this time: their keys are unknown, so they are never treated as free. An inventory of
+    /// read this time: their keys are unknown, so they are never treated as free. Each found
+    /// account also carries one of the selectors it was listed under, other than the discover
+    /// entry's own where it has one, and the address its listing confirmed, so a row built for
+    /// it can be asked for again without asking for every account of the store. An inventory of
     /// local stores only: no provider is asked and no secret leaves the helper. None when the
     /// computer's stores could not be read at all.
     pub async fn discovered_identities(
@@ -1168,7 +1185,7 @@ impl FailoverCoordinator {
         }
         let mut unread: Vec<String> = Vec::new();
         let mut taken: Vec<UsageIdentity> = Vec::new();
-        let mut raw_found: Vec<(UsageIdentity, UsageHost)> = Vec::new();
+        let mut raw_found: Vec<(UsageIdentity, UsageHost, String, Option<String>)> = Vec::new();
         let collect_unread = |gaps: &[String], unread: &mut Vec<String>| {
             for selector in bound {
                 if selector_unread(selector, gaps) && !unread.contains(selector) {
@@ -1196,7 +1213,18 @@ impl FailoverCoordinator {
                     taken.push(candidate.identity.clone());
                 }
                 if candidate.selectors.contains(&source.selector) {
-                    raw_found.push((candidate.identity.clone(), host.clone()));
+                    let own = candidate
+                        .selectors
+                        .iter()
+                        .find(|selector| **selector != source.selector)
+                        .cloned()
+                        .unwrap_or_else(|| source.selector.clone());
+                    raw_found.push((
+                        candidate.identity.clone(),
+                        host.clone(),
+                        own,
+                        candidate.email.clone(),
+                    ));
                 }
             }
         }
@@ -1233,14 +1261,19 @@ impl FailoverCoordinator {
                 }
             }
         }
-        let mut found: Vec<(UsageIdentity, bool)> = Vec::new();
+        let mut found: Vec<FoundAccount> = Vec::new();
         let mut hosts: Vec<UsageHost> = Vec::new();
-        for (identity, host) in raw_found {
-            if found.iter().any(|(seen, _)| *seen == identity) {
+        for (identity, host, selector, email) in raw_found {
+            if found.iter().any(|seen| seen.identity == identity) {
                 continue;
             }
-            let is_bound = taken.contains(&identity);
-            found.push((identity, is_bound));
+            let bound = taken.contains(&identity);
+            found.push(FoundAccount {
+                identity,
+                bound,
+                selector,
+                email,
+            });
             hosts.push(host);
         }
         Some((Discovered { found, unread }, hosts))
