@@ -3276,26 +3276,19 @@ for line in sys.stdin:
         let expanded = agy_producer(dir.path(), &asks, AGY_NOW as i64)
             .expand_discovery(sources.clone(), false)
             .await;
-        eprintln!(
-            "DIAG expanded {:?}",
-            expanded
-                .iter()
-                .map(|(source, account)| (
-                    source.id.clone(),
-                    source.label.clone(),
-                    account.is_some()
-                ))
-                .collect::<Vec<_>>()
-        );
         let rows = agy_pass(dir.path(), &asks, sources, AGY_NOW as i64).await;
-        eprintln!(
-            "DIAG rows {}",
-            serde_json::to_string_pretty(&rows).unwrap_or_default()
-        );
         let seen = asks.lock().unwrap_or_else(|e| e.into_inner()).seen.clone();
-        eprintln!(
-            "DIAG seen {}",
-            serde_json::to_string_pretty(&seen).unwrap_or_default()
+        panic!(
+            "DIAG expanded {} rows {} seen {}",
+            serde_json::to_string(
+                &expanded
+                    .iter()
+                    .map(|(source, account)| (source.id.clone(), account.is_some()))
+                    .collect::<Vec<_>>()
+            )
+            .unwrap_or_default(),
+            serde_json::to_string(&rows).unwrap_or_default(),
+            serde_json::to_string(&seen).unwrap_or_default()
         );
     }
 
