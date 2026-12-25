@@ -141,6 +141,16 @@ impl Refusal {
     fn with_answer(self, answer: Option<String>) -> Self {
         Self { answer, ..self }
     }
+
+    /// The same answer without the credential: the identity, the reading or the key it refused is
+    /// not this pass's any more, but the row still says what answered.
+    fn without_credential(self) -> Self {
+        Self {
+            revision: String::new(),
+            credential: None,
+            ..self
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -496,7 +506,7 @@ impl FailoverCoordinator {
                     .is_none_or(|expected| same_identity(Some(expected), Some(id)))
             });
             if !identity_matches_target {
-                state.refusal = Refusal::default();
+                state.refusal = std::mem::take(&mut state.refusal).without_credential();
             }
             if identity_matches_target {
                 state.identity = identity;
@@ -1481,7 +1491,7 @@ impl FailoverCoordinator {
                     state.identity = target.expected_identity.clone();
                     state.primary = None;
                     state.saved = None;
-                    state.refusal = Refusal::default();
+                    state.refusal = std::mem::take(&mut state.refusal).without_credential();
                     state.observed_plan = None;
                     state.observed_plan_at = None;
                     state.observed_plan_peer = None;
@@ -1499,7 +1509,7 @@ impl FailoverCoordinator {
             {
                 state.identity = Some(candidate.identity.clone());
                 state.saved = None;
-                state.refusal = Refusal::default();
+                state.refusal = std::mem::take(&mut state.refusal).without_credential();
                 state.observed_plan = None;
                 state.observed_plan_at = None;
                 state.observed_plan_peer = None;
@@ -1514,7 +1524,7 @@ impl FailoverCoordinator {
             }
             state.primary = Some(candidate.clone());
             if state.refusal.credential.is_some() && state.refusal.revision != candidate.revision {
-                state.refusal = Refusal::default();
+                state.refusal = std::mem::take(&mut state.refusal).without_credential();
             }
             primaries.push((host, candidate));
             break;
@@ -1564,7 +1574,7 @@ impl FailoverCoordinator {
                 if !(configured_unreadable && different) {
                     if !same_identity(cached.as_ref(), Some(&candidate.identity)) {
                         state.saved = None;
-                        state.refusal = Refusal::default();
+                        state.refusal = std::mem::take(&mut state.refusal).without_credential();
                         state.observed_plan = None;
                         state.observed_plan_at = None;
                         state.observed_plan_peer = None;
@@ -1578,7 +1588,7 @@ impl FailoverCoordinator {
                 state.identity = None;
                 state.primary = None;
                 state.saved = None;
-                state.refusal = Refusal::default();
+                state.refusal = std::mem::take(&mut state.refusal).without_credential();
                 state.observed_plan = None;
                 state.observed_plan_at = None;
                 state.observed_plan_peer = None;
@@ -1589,7 +1599,7 @@ impl FailoverCoordinator {
         } else if let Some(identity) = signed_out_peer {
             if !same_identity(state.identity.as_ref(), Some(&identity)) {
                 state.saved = None;
-                state.refusal = Refusal::default();
+                state.refusal = std::mem::take(&mut state.refusal).without_credential();
                 state.observed_plan = None;
                 state.observed_plan_at = None;
                 state.observed_plan_peer = None;
@@ -1599,7 +1609,7 @@ impl FailoverCoordinator {
             state.identity = None;
             state.primary = None;
             state.saved = None;
-            state.refusal = Refusal::default();
+            state.refusal = std::mem::take(&mut state.refusal).without_credential();
             state.observed_plan = None;
             state.observed_plan_at = None;
             state.observed_plan_peer = None;
@@ -1869,7 +1879,7 @@ impl FailoverCoordinator {
             state.identity = target.expected_identity.clone();
             state.primary = None;
             state.saved = None;
-            state.refusal = Refusal::default();
+            state.refusal = std::mem::take(&mut state.refusal).without_credential();
             state.observed_plan = None;
             state.observed_plan_at = None;
             state.observed_plan_peer = None;
