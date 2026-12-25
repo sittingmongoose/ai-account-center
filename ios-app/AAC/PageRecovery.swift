@@ -8,7 +8,7 @@ struct PageRecovery<Network: Equatable> {
     private var networkKnown = false
     private var network: Network?
     private var triedNetwork: Network?
-    private var networkIsUntried: Bool { network != nil && network != triedNetwork }
+    private var networkIsUntried: Bool { network != triedNetwork }
 
     mutating func started() {
         loss = nil
