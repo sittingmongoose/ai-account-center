@@ -880,16 +880,18 @@ pub fn meter_view(cx: &Ctx, account: Acc, w: Option<&Win>, opts: MeterOpts) -> R
         source: {
             let compute = || {
                 let status = if failed {
-                    status_label(window_status)?
+                    status_label(window_status)?.to_owned()
                 } else if window_status == Some("cached") {
-                    "Cached window"
+                    "Cached window".to_owned()
                 } else {
-                    match status_word(account)? {
-                        "Live" if !has_value && !pending => "Unavailable",
-                        status => status,
+                    let badge = status_word(account)?;
+                    if badge == "Live" && !has_value && !pending {
+                        "Unavailable".to_owned()
+                    } else {
+                        badge
                     }
                 };
-                source_line(cx, account, status)
+                source_line(cx, account, &status)
             };
             if pending {
                 compute()?
@@ -928,9 +930,14 @@ pub fn empty_cell() -> MeterView {
     }
 }
 
-/// view-model.mjs `statusWord`.
-pub fn status_word(account: Acc) -> R<&'static str> {
-    status_label(str_field(account.get("status"))?)
+/// view-model.mjs `statusWord`, replaced by the row's own badge where it carries one.
+pub fn status_word(account: Acc) -> R<String> {
+    if let Some(badge) = str_field(account.get("badge"))?
+        && !badge.is_empty()
+    {
+        return Ok(badge.to_owned());
+    }
+    Ok(status_label(str_field(account.get("status"))?)?.to_owned())
 }
 
 fn status_label(status: Option<&str>) -> R<&'static str> {
@@ -1350,6 +1357,34 @@ mod tests {
     fn win_map(v: Value) -> serde_json::Map<String, Value> {
         let Value::Object(m) = v else { unreachable!() };
         m
+    }
+
+    #[test]
+    fn a_refused_keys_row_shows_the_badge_the_row_carries_and_a_sign_in_keeps_its_own() {
+        let word = |account: Value| {
+            let Value::Object(account) = account else {
+                unreachable!()
+            };
+            status_word(&account).expect("a word")
+        };
+        assert_eq!(
+            word(serde_json::json!({
+                "status": "needs_sign_in",
+                "badge": "New key needed",
+                "message": "The provider no longer accepts this key; replace it in Settings.",
+            })),
+            "New key needed"
+        );
+        assert_eq!(
+            word(serde_json::json!({"status": "needs_sign_in", "badge": "Sign-in needed"})),
+            "Sign-in needed"
+        );
+        assert_eq!(
+            word(serde_json::json!({"status": "needs_sign_in"})),
+            "Sign-in needed",
+            "an older dashboard row keeps today word"
+        );
+        assert_eq!(word(serde_json::json!({"status": "ok"})), "Live");
     }
 
     #[test]

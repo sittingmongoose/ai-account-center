@@ -289,6 +289,7 @@ fn valid_windows(windows: Vec<Value>) -> Result<Vec<Value>, CollectionError> {
     if result.is_empty() {
         return Err(CollectionError {
             credential_rejected: false,
+            credential_expired: false,
             status: "error",
             message: "The usage service returned no valid plan quota windows.",
             failure_code: None,
@@ -302,6 +303,7 @@ pub(crate) fn parse_go(payload: &Value) -> Result<(Option<String>, Vec<Value>), 
     let Some(usage) = payload.get("usage").and_then(Value::as_object) else {
         return Err(CollectionError {
             credential_rejected: false,
+            credential_expired: false,
             status: "error",
             message: "The usage service returned an invalid plan quota response.",
             failure_code: None,
@@ -317,6 +319,7 @@ pub(crate) fn parse_go(payload: &Value) -> Result<(Option<String>, Vec<Value>), 
         let Some(item) = usage.get(key).and_then(Value::as_object) else {
             return Err(CollectionError {
                 credential_rejected: false,
+                credential_expired: false,
                 status: "error",
                 message: "The usage service returned an incomplete plan quota response.",
                 failure_code: None,
@@ -330,6 +333,7 @@ pub(crate) fn parse_go(payload: &Value) -> Result<(Option<String>, Vec<Value>), 
         let Some(pct) = item.get("percent").and_then(api_number) else {
             return Err(CollectionError {
                 credential_rejected: false,
+                credential_expired: false,
                 status: "error",
                 message: "The usage service returned an incomplete plan quota response.",
                 failure_code: None,
@@ -339,6 +343,7 @@ pub(crate) fn parse_go(payload: &Value) -> Result<(Option<String>, Vec<Value>), 
         if !status_ok {
             return Err(CollectionError {
                 credential_rejected: false,
+                credential_expired: false,
                 status: "error",
                 message: "The usage service returned an incomplete plan quota response.",
                 failure_code: None,
@@ -373,6 +378,7 @@ pub(crate) fn parse_mistral(payload: &Value) -> Result<Vec<Value>, CollectionErr
         let Some(budget) = budget.as_object() else {
             return Err(CollectionError {
                 credential_rejected: false,
+                credential_expired: false,
                 status: "error",
                 message: "The usage service returned an invalid plan quota response.",
                 failure_code: None,
@@ -736,6 +742,7 @@ pub(crate) fn parse_zai(payload: &Value) -> Result<(Option<String>, Vec<Value>),
     if payload.get("success") == Some(&Value::Bool(false)) || bad_code {
         return Err(CollectionError {
             credential_rejected: false,
+            credential_expired: false,
             status: "error",
             message: "The usage service could not return this coding plan.",
             failure_code: None,
@@ -745,6 +752,7 @@ pub(crate) fn parse_zai(payload: &Value) -> Result<(Option<String>, Vec<Value>),
     let Some(data) = payload.get("data").and_then(Value::as_object) else {
         return Err(CollectionError {
             credential_rejected: false,
+            credential_expired: false,
             status: "error",
             message: "The usage service returned an invalid plan quota response.",
             failure_code: None,
@@ -754,6 +762,7 @@ pub(crate) fn parse_zai(payload: &Value) -> Result<(Option<String>, Vec<Value>),
     let Some(limits) = data.get("limits").and_then(Value::as_array) else {
         return Err(CollectionError {
             credential_rejected: false,
+            credential_expired: false,
             status: "error",
             message: "The usage service returned an invalid plan quota response.",
             failure_code: None,
@@ -851,6 +860,7 @@ pub(crate) fn parse_zai(payload: &Value) -> Result<(Option<String>, Vec<Value>),
                 {
                     return Err(CollectionError {
                         credential_rejected: false,
+                        credential_expired: false,
                         status: "error",
                         message: "The usage service returned an invalid plan quota response.",
                         failure_code: None,
@@ -902,6 +912,7 @@ pub(crate) fn parse_zai_reset_packs(
 ) -> Result<Vec<Value>, CollectionError> {
     let err = || CollectionError {
         credential_rejected: false,
+        credential_expired: false,
         status: "error",
         message: "Reset pack inventory could not be read.",
         failure_code: None,
@@ -994,6 +1005,7 @@ pub(crate) fn qwen_credential(secret: &str) -> Result<(String, &'static str), Co
     let Some(obj) = packed.as_ref().and_then(Value::as_object) else {
         return Err(CollectionError {
             credential_rejected: false,
+            credential_expired: false,
             status: "unavailable",
             message: "The saved Qwen API key has no console session; live token-plan usage requires its existing console cookie.",
             failure_code: None,
@@ -1007,6 +1019,7 @@ pub(crate) fn qwen_credential(secret: &str) -> Result<(String, &'static str), Co
     else {
         return Err(CollectionError {
             credential_rejected: false,
+            credential_expired: false,
             status: "unavailable",
             message: "The saved Qwen API key has no console session; live token-plan usage requires its existing console cookie.",
             failure_code: None,
@@ -1020,6 +1033,7 @@ pub(crate) fn qwen_credential(secret: &str) -> Result<(String, &'static str), Co
     {
         return Err(CollectionError {
             credential_rejected: false,
+            credential_expired: false,
             status: "unavailable",
             message: "The saved Qwen console session is invalid.",
             failure_code: None,
@@ -1030,6 +1044,7 @@ pub(crate) fn qwen_credential(secret: &str) -> Result<(String, &'static str), Co
         None => "https://token-plan.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1",
         Some(v) => v.as_str().ok_or(CollectionError {
             credential_rejected: false,
+            credential_expired: false,
             status: "unavailable",
             message: "The saved Qwen token-plan region is unsupported.",
             failure_code: None,
@@ -1042,6 +1057,7 @@ pub(crate) fn qwen_credential(secret: &str) -> Result<(String, &'static str), Co
         _ => {
             return Err(CollectionError {
                 credential_rejected: false,
+                credential_expired: false,
                 status: "unavailable",
                 message: "The saved Qwen token-plan region is unsupported.",
                 failure_code: None,
@@ -1058,6 +1074,7 @@ pub(crate) fn qwen_gateway_cookie(
 ) -> Result<String, CollectionError> {
     let packed: Value = serde_json::from_str(secret).map_err(|_| CollectionError {
         credential_rejected: false,
+        credential_expired: false,
         status: "unavailable",
         message: "The saved Qwen gateway session is invalid.",
         failure_code: None,
@@ -1067,6 +1084,7 @@ pub(crate) fn qwen_gateway_cookie(
         None => console_cookie,
         Some(v) => v.as_str().ok_or(CollectionError {
             credential_rejected: false,
+            credential_expired: false,
             status: "unavailable",
             message: "The saved Qwen gateway session is invalid.",
             failure_code: None,
@@ -1080,6 +1098,7 @@ pub(crate) fn qwen_gateway_cookie(
     {
         return Err(CollectionError {
             credential_rejected: false,
+            credential_expired: false,
             status: "unavailable",
             message: "The saved Qwen gateway session is invalid.",
             failure_code: None,
@@ -1136,6 +1155,7 @@ fn unwrap_qwen(payload: &Value, markers: &[&str]) -> Result<Value, CollectionErr
         {
             return Err(CollectionError {
                 credential_rejected: false,
+                credential_expired: false,
                 status: "needs_sign_in",
                 message: "The Qwen console session could not access token-plan usage.",
                 failure_code: None,
@@ -1162,6 +1182,7 @@ fn unwrap_qwen(payload: &Value, markers: &[&str]) -> Result<Value, CollectionErr
     }
     Err(CollectionError {
         credential_rejected: false,
+        credential_expired: false,
         status: "error",
         message: "The Qwen console returned no valid token-plan quota response.",
         failure_code: None,
@@ -1270,6 +1291,7 @@ pub(crate) async fn fetch_qwen(
     let Some(sec_token) = sec_token.filter(|s| !s.is_empty() && s.len() <= 16_384) else {
         return Err(CollectionError {
             credential_rejected: false,
+            credential_expired: false,
             status: "needs_sign_in",
             message: "The saved Qwen console session has expired or is incomplete.",
             failure_code: None,
@@ -1298,6 +1320,7 @@ pub(crate) async fn fetch_qwen(
             if decoded.contains('\r') || decoded.contains('\n') || decoded.contains('\0') {
                 return Err(CollectionError {
                     credential_rejected: false,
+                    credential_expired: false,
                     status: "unavailable",
                     message: "The saved Qwen console session is invalid.",
                     failure_code: None,
@@ -1340,6 +1363,7 @@ pub(crate) async fn fetch_qwen(
                 PlanHttpBody::Json(v) => Ok(v),
                 PlanHttpBody::Text(_) => Err(CollectionError {
                     credential_rejected: false,
+                    credential_expired: false,
                     status: "error",
                     message: "The usage service is unavailable or returned an invalid response.",
                     failure_code: None,
@@ -2081,6 +2105,7 @@ impl ReqwestPlanTransport {
             .build()
             .map_err(|_| CollectionError {
                 credential_rejected: false,
+                credential_expired: false,
                 status: "error",
                 message: "The usage service is unavailable or returned an invalid response.",
                 failure_code: None,
@@ -2107,6 +2132,7 @@ impl PlanTransport for ReqwestPlanTransport {
             if remaining.is_zero() {
                 return Err(CollectionError {
                     credential_rejected: false,
+                    credential_expired: false,
                     status: "error",
                     message: "The usage service timed out.",
                     failure_code: None,
@@ -2127,6 +2153,7 @@ impl PlanTransport for ReqwestPlanTransport {
             }
             let mut resp = req.send().await.map_err(|_| CollectionError {
                 credential_rejected: false,
+                credential_expired: false,
                 status: "error",
                 message: "The usage service is unavailable or returned an invalid response.",
                 failure_code: None,
@@ -2139,13 +2166,14 @@ impl PlanTransport for ReqwestPlanTransport {
                 .and_then(|h| h.to_str().ok())
                 .map(str::to_owned);
             let mut raw = Vec::new();
-            if status == 403 || (200..=299).contains(&status) {
+            if matches!(status, 401 | 403) || (200..=299).contains(&status) {
                 loop {
                     match resp.chunk().await {
                         Ok(Some(chunk)) => {
                             if Instant::now() >= self.deadline {
                                 return Err(CollectionError {
                                     credential_rejected: false,
+                                    credential_expired: false,
                                     status: "error",
                                     message: "The usage service timed out.",
                                     failure_code: None,
@@ -2159,10 +2187,11 @@ impl PlanTransport for ReqwestPlanTransport {
                             }
                         }
                         Ok(None) => break,
-                        Err(_) if status == 403 => break,
+                        Err(_) if matches!(status, 401 | 403) => break,
                         Err(_) => {
                             return Err(CollectionError {
                                 credential_rejected: false,
+                                credential_expired: false,
                                 status: "error",
                                 message: "The usage service is unavailable or returned an invalid response.",
                                 failure_code: None,
@@ -2175,6 +2204,7 @@ impl PlanTransport for ReqwestPlanTransport {
             if let Some(refusal) = crate::quota::refusal(url, status, &raw) {
                 return Err(CollectionError {
                     credential_rejected: refusal.credential_rejected,
+                    credential_expired: refusal.expired,
                     status: refusal.status,
                     message: refusal.message,
                     failure_code: refusal.failure_code,
@@ -2186,6 +2216,7 @@ impl PlanTransport for ReqwestPlanTransport {
             if raw.len() > MAX_BYTES {
                 return Err(CollectionError {
                     credential_rejected: false,
+                    credential_expired: false,
                     status: "error",
                     message: "The usage service returned an oversized response.",
                     failure_code: None,
@@ -2195,6 +2226,7 @@ impl PlanTransport for ReqwestPlanTransport {
             if text {
                 let s = String::from_utf8(raw).map_err(|_| CollectionError {
                     credential_rejected: false,
+                    credential_expired: false,
                     status: "error",
                     message: "The usage service is unavailable or returned an invalid response.",
                     failure_code: None,
@@ -2204,6 +2236,7 @@ impl PlanTransport for ReqwestPlanTransport {
             }
             let val: Value = serde_json::from_slice(&raw).map_err(|_| CollectionError {
                 credential_rejected: false,
+                credential_expired: false,
                 status: "error",
                 message: "The usage service is unavailable or returned an invalid response.",
                 failure_code: None,
@@ -2212,6 +2245,7 @@ impl PlanTransport for ReqwestPlanTransport {
             if !val.is_object() {
                 return Err(CollectionError {
                     credential_rejected: false,
+                    credential_expired: false,
                     status: "error",
                     message: "The usage service is unavailable or returned an invalid response.",
                     failure_code: None,
@@ -2252,10 +2286,13 @@ mod rev1_plan_body {
     #[derive(Clone, Copy)]
     enum Body {
         Whole,
+        Expired,
         Huge,
         BrokenOff,
         Stalled,
     }
+
+    const EXPIRED: &[u8] = br#"{"error":{"code":"api_key_expired","message":"API key expired."}}"#;
 
     fn serve(status: &'static str, extra: &'static str, body: Body) -> String {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -2268,6 +2305,7 @@ mod rev1_plan_body {
             let _ = socket.read(&mut request);
             let length = match body {
                 Body::Whole => 2,
+                Body::Expired => EXPIRED.len(),
                 Body::Huge => 2 * 1024 * 1024,
                 Body::BrokenOff | Body::Stalled => 100,
             };
@@ -2278,6 +2316,9 @@ mod rev1_plan_body {
             match body {
                 Body::Whole => {
                     let _ = socket.write_all(b"{}");
+                }
+                Body::Expired => {
+                    let _ = socket.write_all(EXPIRED);
                 }
                 Body::Huge => {
                     let _ = socket.write_all(&vec![b'x'; 2 * 1024 * 1024]);
@@ -2320,6 +2361,11 @@ mod rev1_plan_body {
             "401 was reported as: {}",
             error.message
         );
+        assert!(
+            !error.credential_expired,
+            "only the named code says the key expired: {}",
+            error.message
+        );
     }
 
     fn limited(body: Body) {
@@ -2352,6 +2398,14 @@ mod rev1_plan_body {
     #[test]
     fn rev1_b2_plan_401_with_a_huge_body_is_refused() {
         rejected(Body::Huge);
+    }
+    #[test]
+    fn a_401_that_names_the_expired_key_says_so_and_a_plain_one_does_not() {
+        let expired = ask("401 Unauthorized", "", Body::Expired);
+        assert_eq!(expired.status, "needs_sign_in", "{}", expired.message);
+        assert!(expired.credential_rejected, "{}", expired.message);
+        assert!(expired.credential_expired, "{}", expired.message);
+        rejected(Body::Whole);
     }
     #[test]
     fn rev1_b2_plan_429_with_a_whole_body_keeps_retry_after() {

@@ -78,12 +78,18 @@ pub fn row_status(
             .get("windows")
             .and_then(Value::as_array)
             .is_some_and(|windows| !windows.is_empty());
+    let badge = text(account, "badge");
+    let badge_word = if badge.is_empty() {
+        words::status_word(status)
+    } else {
+        badge
+    };
     let word = if !sign_in.is_empty() {
         format!("Sign-in needed on {sign_in}")
     } else if expired_with_cache {
         "Needs sign-in \u{b7} cached".into()
     } else if !normal {
-        words::status_word(status).into()
+        badge_word.into()
     } else if stale {
         "Stale".into()
     } else {
@@ -1067,6 +1073,26 @@ mod tests {
             zone: "America/New_York".into(),
             ..Ctx::default()
         }
+    }
+
+    #[test]
+    fn a_refused_keys_row_says_the_badge_the_row_carries_and_a_sign_in_keeps_its_own() {
+        let key = json!({
+            "id": "opencode-go:acct:aaaaaaaa", "provider": "opencode-go",
+            "status": "needs_sign_in", "badge": "New key needed",
+            "message": "The provider no longer accepts the key saved in OpenCode; replace it there."
+        });
+        let (word, _, _, _) = row_status("opencode-go", &key, None, &clock(1_763_121_600_000.0));
+        assert_eq!(word, "New key needed");
+        let sign_in = json!({ "status": "needs_sign_in", "badge": "Sign-in needed" });
+        let (word, _, _, _) = row_status("codex", &sign_in, None, &clock(1_763_121_600_000.0));
+        assert_eq!(word, "Sign-in needed");
+        let older = json!({ "status": "needs_sign_in" });
+        let (word, _, _, _) = row_status("codex", &older, None, &clock(1_763_121_600_000.0));
+        assert_eq!(
+            word, "Sign-in needed",
+            "an older dashboard row keeps today word"
+        );
     }
 
     #[test]

@@ -131,6 +131,7 @@ struct State {
     primary_sign_in: Vec<String>,
     primary_failure: Option<String>,
     refused_credential: Option<String>,
+    refused_expired: bool,
     observed_plan: Option<String>,
     observed_plan_at: Option<String>,
     observed_plan_peer: Option<contract::MuseUsagePeer>,
@@ -448,6 +449,7 @@ impl FailoverCoordinator {
                 && is_credential_word(refused)
             {
                 state.refused_credential = Some(refused.to_owned());
+                state.refused_expired = obj.get("refusedCredentialExpired") == Some(&json!(true));
             }
             let identity = parse_identity(obj.get("identity").unwrap_or(&Value::Null));
             let identity_matches_target = identity.as_ref().is_some_and(|id| {
@@ -577,6 +579,9 @@ impl FailoverCoordinator {
         });
         if let Some(refused) = &state.refused_credential {
             value["refusedCredential"] = json!(refused);
+            if state.refused_expired {
+                value["refusedCredentialExpired"] = json!(true);
+            }
         }
         let bytes = js_json::write(&value);
         if bytes.len() > 256 * 1024 {
@@ -1565,6 +1570,7 @@ impl FailoverCoordinator {
             if template.get("status").and_then(Value::as_str) == Some("ok") {
                 state.primary_failure = None;
                 state.refused_credential = None;
+                state.refused_expired = false;
                 if primaries[0].0.platform == "mac" || primaries[0].0.platform == "windows" {
                     state
                         .primary_sign_in
@@ -1757,6 +1763,8 @@ impl FailoverCoordinator {
                 .and_then(Value::as_str)
                 .filter(|word| is_credential_word(word))
                 .map(str::to_owned);
+            state.refused_expired = state.refused_credential.is_some()
+                && response.get("refusedCredentialExpired") == Some(&json!(true));
         }
         if target.provider == "claude"
             && primary_source
@@ -2169,8 +2177,11 @@ impl FailoverCoordinator {
         let message_for = |code: &str| -> Option<&'static str> {
             match code {
                 "needs_sign_in" => Some(
-                    aac_core::usage_words::refusal_sentence(refused.unwrap_or_default())
-                        .unwrap_or("Sign in again on the configured source to refresh usage."),
+                    aac_core::usage_words::row_refusal_sentence(
+                        refused.unwrap_or_default(),
+                        state.refused_expired,
+                    )
+                    .unwrap_or("Sign in again on the configured source to refresh usage."),
                 ),
                 "no_browser_cookie" => {
                     Some("Connect a browser quota session for the configured account.")
@@ -2225,6 +2236,11 @@ impl FailoverCoordinator {
                     "unavailable"
                 });
                 account["message"] = json!(message);
+                if requires_sign_in
+                    && let Some(badge) = aac_core::usage_words::refusal_badge(refused)
+                {
+                    account["badge"] = json!(badge);
+                }
                 if status == "cached" {
                     let sampled = account.get("sampledAt").cloned().unwrap_or(Value::Null);
                     let windows: Vec<Value> = account
@@ -4908,8 +4924,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn rev2_the_shared_refused_key_replies_read_as_their_word_on_the_row() {
+    async fn rev2_the_shared_refused_key_replies_read_as_their_word_and_their_badge_on_the_row() {
         const LOGIN: &str = "Sign in again on the configured source to refresh usage.";
+        const EXPIRED_OPENCODE: &str =
+            "This key has expired; make a new one and replace it in OpenCode.";
+        const KEY_BADGE: &str = "New key needed";
         for (case, reply) in refused_key_replies().as_object().expect("cases").iter() {
             let dir = tempfile::tempdir().expect("account root");
             let state = Arc::new(Mutex::new(Refused {
@@ -4928,12 +4947,26 @@ mod tests {
                 "windows": []
             });
             let row = coordinator.collect(&target, &template).await;
-            let expected = reply["refusedCredential"]
-                .as_str()
-                .and_then(aac_core::usage_words::refusal_sentence)
-                .unwrap_or(LOGIN);
+            let expired = reply["refusedCredentialExpired"] == json!(true);
+            let expected = match (reply["refusedCredential"].as_str(), expired) {
+                (Some("opencode_key"), true) => EXPIRED_OPENCODE,
+                (word, _) => word
+                    .and_then(aac_core::usage_words::refusal_sentence)
+                    .unwrap_or(LOGIN),
+            };
+            let badge = match reply["refusedCredential"].as_str() {
+                Some("settings_key" | "opencode_key" | "omp_key" | "environment_key") => {
+                    json!(KEY_BADGE)
+                }
+                _ => Value::Null,
+            };
             assert_eq!(row["status"], "needs_sign_in", "{case}: {row}");
             assert_eq!(row["message"], expected, "{case}: {row}");
+            assert_eq!(
+                row.get("badge").cloned().unwrap_or(Value::Null),
+                badge,
+                "{case}: {row}"
+            );
         }
     }
 
@@ -5057,6 +5090,7 @@ mod tests {
 
         let replay = PlanReplay(aac_agent::failover_additional::CollectionError {
             credential_rejected: words.credential_rejected,
+            credential_expired: false,
             status: words.status,
             message: words.message,
             failure_code: words.failure_code,
@@ -5116,6 +5150,7 @@ mod tests {
         const KEY: &str = "The provider no longer accepts this key; replace it in Settings.";
         const LOGIN: &str = "Sign in again on the configured source to refresh usage.";
         const ENDED: &str = "The configured account subscription is inactive.";
+        const BADGE: &str = "New key needed";
         let dir = tempfile::tempdir().expect("account root");
         let state = Arc::new(Mutex::new(Refused {
             now: 1_791_979_200_000.0,
@@ -5160,15 +5195,23 @@ mod tests {
         let row = coordinator.collect(&target, &template).await;
         println!("5 {row}");
         assert_eq!(row["message"], KEY, "{row}");
+        assert_eq!(row["status"], "needs_sign_in", "on a kept reading: {row}");
+        assert_eq!(row["badge"], BADGE, "on a kept reading: {row}");
         let restarted = fresh();
         let row = restarted.collect(&target, &template).await;
         println!("6 {row}");
         assert_eq!(row["message"], KEY, "after a restart: {row}");
+        assert_eq!(row["badge"], BADGE, "after a restart: {row}");
         next(None);
         let row = restarted.collect(&target, &template).await;
         println!("7 {row}");
         assert_eq!(row["status"], "ok", "{row}");
         assert_eq!(row["message"], Value::Null, "{row}");
+        assert_eq!(
+            row.get("badge").cloned().unwrap_or(Value::Null),
+            Value::Null,
+            "with the first good reading: {row}"
+        );
         next(Some(refused_key_reply("a_403_without_an_ended_plan")));
         let row = restarted.collect(&target, &template).await;
         println!("8 {row}");

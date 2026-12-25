@@ -840,7 +840,7 @@ public partial class MainWindow : Window
         }
         else if (account.Status == "needs_sign_in")
         {
-            text.Text = ""; text.Inlines.Add(new Run("Sign-in needed") { Foreground = Theme.Brush("WarnText"), FontWeight = FontWeights.SemiBold });
+            text.Text = ""; text.Inlines.Add(new Run(StatusWord(account)) { Foreground = Theme.Brush("WarnText"), FontWeight = FontWeights.SemiBold });
             var detail = string.Join(" · ", new[] { Formatting.AccountEmailLine(account), account.ProvenanceLabel }.Where(part => !string.IsNullOrEmpty(part)));
             if (detail.Length > 0) text.Inlines.Add(new Run(" · " + detail));
         }
@@ -1050,11 +1050,11 @@ public partial class MainWindow : Window
         .ThenByDescending(item => DateTimeOffset.TryParse(item.account.SampledAt ?? item.account.FetchedAt, out var at) ? at : DateTimeOffset.MinValue)
         .ThenBy(item => item.index).First().account;
 
-    private static string StatusWord(DashboardAccount account) => account.Status switch
+    private static string StatusWord(DashboardAccount account) => string.IsNullOrEmpty(account.Badge) ? account.Status switch
     {
         "ok" => "Live", "cached" => "Cached", "needs_sign_in" => "Sign-in needed", "error" => "Refresh failed",
         "no_quota" => "No quota", _ => "Unavailable"
-    };
+    } : account.Badge!;
 
     private static string Period(QuotaWindow window)
     {
@@ -1133,6 +1133,7 @@ public partial class MainWindow : Window
         {
             var meta = accounts.Length > 1 ? $"{ShortName(representative)} · 1 of {accounts.Length}" : StatusWord(representative) + " " + Formatting.Relative(representative.SampledAt ?? representative.FetchedAt);
             var metaText = Ui.Text(meta.Trim(), 11.5, "Ink3", trim: true);
+            metaText.Uid = "meta:" + representative.Id;
             if (accounts.Length > 1) metaText.ToolTip = Ui.Tip($"These meters are {representative.Email ?? representative.Label} ({StatusWord(representative).ToLowerInvariant()} {Formatting.Relative(representative.SampledAt)}). Details lists all {accounts.Length} accounts.");
             identity.Children.Add(metaText);
         }

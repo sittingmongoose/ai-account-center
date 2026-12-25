@@ -233,6 +233,22 @@ public static class FixtureRender
                 && Meta("opencode-go:acct:52f3251b").StartsWith("Account 2 · ", StringComparison.Ordinal)
                 && Meta("opencode-go:acct:2e034ec2").StartsWith("Account 3 · ", StringComparison.Ordinal);
 
+            var refusedKey = Clone(three);
+            var refused = refusedKey.Accounts.First(account => account.Id == "opencode-go:acct:2e034ec2");
+            refused.Status = "needs_sign_in";
+            refused.Badge = "New key needed";
+            refused.Message = "The provider no longer accepts the key saved in OpenCode; replace it there.";
+            window.ApplyDashboardSample(refusedKey);
+            await Settle(window);
+            window.ContentScroll.ScrollToEnd();
+            await Settle(window);
+            SavePng(window, Path.Combine(directory, $"panel-{name}-opencode-refused-key.png"));
+            window.ContentScroll.ScrollToHome();
+            report.Checks[$"{name}_refused_key_row_badges_a_new_key"] =
+                Meta("opencode-go:acct:2e034ec2").Contains("New key needed", StringComparison.Ordinal)
+                && !Meta("opencode-go:acct:2e034ec2").Contains("Sign-in needed", StringComparison.Ordinal)
+                && Meta("opencode-go:usage:beadcafe").Contains("Cached", StringComparison.Ordinal);
+
             var keyOnly = Clone(three);
             foreach (var account in keyOnly.Accounts.Where(account => account.Id != "opencode-go:usage:beadcafe")) account.TrayHidden = true;
             window.ApplyDashboardSample(keyOnly);
