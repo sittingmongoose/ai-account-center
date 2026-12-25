@@ -773,35 +773,25 @@ fn primary_answer(state: &mut State, response: &Value, revision: &str) {
     let accepted = response
         .get("sample")
         .is_some_and(|sample| sample.get("status").and_then(Value::as_str) == Some("ok"));
-    let credential = response
-        .get("refusedCredential")
-        .and_then(Value::as_str)
-        .filter(|word| is_credential_word(word))
-        .map(|word| RefusedCredential {
-            word: word.to_owned(),
-            expired: response.get("refusedCredentialExpired") == Some(&json!(true)),
-        });
-    state.refusal = if accepted {
-        Refusal::default()
-    } else if let Some(credential) = credential {
-        Refusal {
-            revision: revision.to_owned(),
-            answer: code.map(str::to_owned),
-            credential: Some(credential),
-        }
+    let held = std::mem::take(&mut state.refusal);
+    let credential = if accepted {
+        None
     } else if code == Some("needs_sign_in") {
-        Refusal {
-            revision: revision.to_owned(),
-            answer: code.map(str::to_owned),
-            credential: None,
-        }
+        response
+            .get("refusedCredential")
+            .and_then(Value::as_str)
+            .filter(|word| is_credential_word(word))
+            .map(|word| RefusedCredential {
+                word: word.to_owned(),
+                expired: response.get("refusedCredentialExpired") == Some(&json!(true)),
+            })
     } else {
-        let held = std::mem::take(&mut state.refusal);
-        if held.revision == revision {
-            held.with_answer(code.map(str::to_owned))
-        } else {
-            Refusal::default()
-        }
+        held.credential.filter(|_| held.revision == revision)
+    };
+    state.refusal = Refusal {
+        revision: revision.to_owned(),
+        answer: code.map(str::to_owned),
+        credential,
     };
 }
 
