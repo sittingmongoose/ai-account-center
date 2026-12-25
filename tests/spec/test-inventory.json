@@ -1991,9 +1991,10 @@
     },
     {
       "file": "crates/aac-http/tests/it/codex_signin.rs",
-      "kind": "internal",
-      "evidence": [],
-      "behaviourTest": "uncovered"
+      "kind": "helper",
+      "evidence": [
+        "helper"
+      ]
     },
     {
       "file": "crates/aac-http/tests/it/config_settings_routes.rs",
