@@ -519,6 +519,31 @@ pub fn process_start_ticks(pid: u32) -> Option<String> {
         .then(|| start.to_owned())
 }
 
+/// The start time of the program that has number `pid` on the Mac, from its own process
+/// information: seconds and microseconds since the epoch, which this boot keeps apart for two
+/// programs that held one number.
+#[cfg(target_os = "macos")]
+#[allow(unsafe_code)]
+pub fn process_start_ticks(pid: u32) -> Option<String> {
+    let mut info = std::mem::MaybeUninit::<libc::proc_bsdinfo>::zeroed();
+    let size = std::mem::size_of::<libc::proc_bsdinfo>() as i32;
+    let received = unsafe {
+        libc::proc_pidinfo(
+            i32::try_from(pid).ok()?,
+            libc::PROC_PIDTBSDINFO,
+            0,
+            info.as_mut_ptr().cast(),
+            size,
+        )
+    };
+    if received != size {
+        return None;
+    }
+    let info = unsafe { info.assume_init() };
+    (info.pbi_start_tvsec != 0)
+        .then(|| format!("{}.{:06}", info.pbi_start_tvsec, info.pbi_start_tvusec))
+}
+
 /// One program of this computer: its number, its start time where the system tells it, and the
 /// boot it ran in. A number alone names whichever program has it now.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -542,11 +567,18 @@ impl ProcessMark {
         }
     }
 
-    /// Whether the program this mark was taken of still runs.
+    /// Whether the program this mark was taken of still runs. A mark that cannot be told apart
+    /// from the program holding its number now answers yes, so nothing is ended on a guess.
     pub fn still_runs(&self) -> bool {
-        i32::try_from(self.pid).is_ok_and(|pid| pid > 0)
-            && !crate::process::is_dead(self.pid)
-            && *self == Self::of(self.pid)
+        if !i32::try_from(self.pid).is_ok_and(|pid| pid > 0) || crate::process::is_dead(self.pid) {
+            return false;
+        }
+        let now = Self::of(self.pid);
+        match (&self.process_start, &now.process_start) {
+            (Some(recorded), Some(current)) => recorded == current && self.boot_id == now.boot_id,
+            (Some(_), None) => false,
+            (None, _) => self.boot_id == now.boot_id,
+        }
     }
 }
 
