@@ -35,11 +35,15 @@ async function openAccounts(t) {
 
 async function badgeAt(t, width, height, mobile) {
 	await t.newContext({ viewport: { width, height }, deviceScaleFactor: 1, ...(mobile ? { isMobile: true, hasTouch: true } : {}) });
+	await t.viewport(width, height);
 	await openAccounts(t);
+	await t.page.waitForTimeout(1500);
 	const drawn = await words(t);
 	await t.check(`the refused key's row says New key needed at ${width}px`, drawn['opencode-go:keyrefused'] === 'New key needed', JSON.stringify(drawn));
 	await t.check(`a real sign-in's row keeps Sign-in needed at ${width}px`, drawn['opencode-go:signedout'] === 'Sign-in needed', JSON.stringify(drawn));
 	await t.check(`no sideways scroll at ${width}px`, await t.page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
+	await t.page.evaluate(() => document.querySelector('[data-row="opencode-go:keyrefused"]')?.scrollIntoView({ block: 'center' }));
+	await t.page.waitForTimeout(400);
 	await t.shot(`refused-key-badge-${width}`,
 		`The OpenCode key row badges "New key needed" over "The provider no longer accepts the key saved in OpenCode; replace it there."; the signed-out row above it keeps "Sign-in needed" at ${width}px`);
 }
