@@ -1212,13 +1212,7 @@ pub async fn collect_with(
     ccs_dir: Option<&Path>,
     env: &AdditionalEnv<'_>,
 ) -> Value {
-    let mut reply = collect_inner(candidate, home, platform, ccs_dir, env).await;
-    if reply.get("failureCode").and_then(Value::as_str) == Some("needs_sign_in")
-        && let Some(refused) = credential_word(candidate.get("_credential").unwrap_or(&Value::Null))
-    {
-        reply["refusedCredential"] = json!(refused);
-    }
-    reply
+    collect_inner(candidate, home, platform, ccs_dir, env).await
 }
 
 async fn collect_inner(

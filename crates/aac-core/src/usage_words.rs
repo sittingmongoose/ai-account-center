@@ -12,9 +12,7 @@ pub const REFUSED_CREDENTIAL_WORDS: [&str; 5] = [
 /// The sentence a refused credential's word shows, or None for a word not on the list.
 pub fn refusal_sentence(word: &str) -> Option<&'static str> {
     match word {
-        "settings_key" => {
-            Some("The provider no longer accepts this key; add a new key in Settings.")
-        }
+        "settings_key" => Some("The provider no longer accepts this key; replace it in Settings."),
         "opencode_key" => {
             Some("The provider no longer accepts the key saved in OpenCode; replace it there.")
         }
