@@ -1371,7 +1371,7 @@ mod tests {
             word(serde_json::json!({
                 "status": "needs_sign_in",
                 "badge": "New key needed",
-                "message": "The provider no longer accepts this key; replace it in Settings.",
+                "message": "The provider no longer accepts this key; replace it on this account.",
             })),
             "New key needed"
         );

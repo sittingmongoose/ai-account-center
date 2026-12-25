@@ -582,7 +582,16 @@ impl Producer {
             ]);
         } else if answer["state"] == "key_rejected" {
             row["status"] = json!("needs_sign_in");
-            row["message"] = json!("The key was rejected.");
+            if let Some((sentence, badge)) = aac_core::usage_words::refusal_row(
+                answer["state"].as_str(),
+                Some("cursor_key"),
+                false,
+            ) {
+                row["message"] = json!(sentence);
+                if let Some(badge) = badge {
+                    row["badge"] = json!(badge);
+                }
+            }
         } else if let Some(old) = previous.as_ref().map(|old| &old["account"]).filter(|old| {
             old["sampledAt"].is_string() && old["windows"].as_array().is_some_and(|w| !w.is_empty())
         }) {

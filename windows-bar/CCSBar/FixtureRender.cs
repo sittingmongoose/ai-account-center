@@ -249,6 +249,37 @@ public static class FixtureRender
                 && !Meta("opencode-go:acct:2e034ec2").Contains("Sign-in needed", StringComparison.Ordinal)
                 && Meta("opencode-go:usage:beadcafe").Contains("Cached", StringComparison.Ordinal);
 
+            var refusedOnly = Clone(three);
+            var noReading = refusedOnly.Accounts.First(account => account.Id == "opencode-go:acct:2e034ec2");
+            noReading.Status = "needs_sign_in";
+            noReading.Badge = "New key needed";
+            noReading.Message = "The provider no longer accepts the key saved in OpenCode; replace it there.";
+            noReading.Windows.Clear();
+            window.ApplyDashboardSample(refusedOnly);
+            window.ToggleDetailsForCheck("opencode-go:acct:2e034ec2");
+            await Settle(window);
+            window.ContentScroll.ScrollToEnd();
+            await Settle(window);
+            SavePng(window, Path.Combine(directory, $"panel-{name}-refused-key-details.png"));
+            window.ContentScroll.ScrollToHome();
+            bool DetailsShow(string text) => FindUid(window.ContentPanel, "details") is { } details
+                && All(details).OfType<TextBlock>().Any(block => block.Text == text);
+            report.Checks[$"{name}_refused_key_details_do_not_say_a_sign_in"] =
+                !DetailsShow("Sign-in required") && DetailsShow("New key needed");
+            window.ToggleDetailsForCheck("opencode-go:acct:2e034ec2");
+            var signedOutOnly = Clone(three);
+            var noBadge = signedOutOnly.Accounts.First(account => account.Id == "opencode-go:acct:2e034ec2");
+            noBadge.Status = "needs_sign_in";
+            noBadge.Badge = null;
+            noBadge.Windows.Clear();
+            window.ApplyDashboardSample(signedOutOnly);
+            window.ToggleDetailsForCheck("opencode-go:acct:2e034ec2");
+            await Settle(window);
+            report.Checks[$"{name}_signed_out_details_still_say_sign_in_required"] =
+                DetailsShow("Sign-in required") && !DetailsShow("New key needed");
+            window.ToggleDetailsForCheck("opencode-go:acct:2e034ec2");
+            await Settle(window);
+
             var keyOnly = Clone(three);
             foreach (var account in keyOnly.Accounts.Where(account => account.Id != "opencode-go:usage:beadcafe")) account.TrayHidden = true;
             window.ApplyDashboardSample(keyOnly);

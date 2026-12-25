@@ -1412,7 +1412,8 @@ public partial class MainWindow : Window
             panel.Children.Add(grid);
         }
         else if (amounts.Length == 0)
-            panel.Children.Add(Ui.Text(account.Status == "needs_sign_in" ? "Sign-in required"
+            panel.Children.Add(Ui.Text(!string.IsNullOrEmpty(account.Badge) ? account.Badge!
+                : account.Status == "needs_sign_in" ? "Sign-in required"
                 : account.Provider == "antigravity" ? "Unavailable" : "Usage unavailable", 12, "WarnText"));
         if (amounts.Length > 0)
         {

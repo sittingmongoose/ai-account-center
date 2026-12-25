@@ -2173,50 +2173,23 @@ impl FailoverCoordinator {
 
     fn with_sign_in(&self, target: &UsageFailoverTarget, account: Value, state: &State) -> Value {
         let mut account = account;
-        let refused = state.refused_credential.as_deref();
-        let message_for = |code: &str| -> Option<&'static str> {
-            match code {
-                "needs_sign_in" => Some(
-                    aac_core::usage_words::row_refusal_sentence(
-                        refused.unwrap_or_default(),
-                        state.refused_expired,
-                    )
-                    .unwrap_or("Sign in again on the configured source to refresh usage."),
-                ),
-                "no_browser_cookie" => {
-                    Some("Connect a browser quota session for the configured account.")
-                }
-                "choose_team" => Some("Choose a team in the configured browser quota session."),
-                "inactive_subscription" => Some("The configured account subscription is inactive."),
-                "rate_limited" => {
-                    Some("Usage refresh is rate limited. The provider cooldown is being respected.")
-                }
-                "identity_mismatch" | "account_mismatch" => {
-                    Some("The configured source no longer matches this account.")
-                }
-                "source_changed" => {
-                    Some("The configured sign-in changed; usage will refresh shortly.")
-                }
-                "identity_unavailable" => {
-                    Some("The configured account identity could not be verified.")
-                }
-                "plan_mismatch" => {
-                    Some("The configured quota session no longer matches this subscription.")
-                }
-                "team_mismatch" => {
-                    Some("The configured quota session no longer matches this team.")
-                }
-                _ => None,
-            }
-        };
         let code = state.primary_failure.clone();
-        let requires_sign_in = code
-            .as_deref()
-            .is_some_and(|c| ["needs_sign_in", "no_browser_cookie", "choose_team"].contains(&c));
+        let refusal = aac_core::usage_words::refusal_row(
+            code.as_deref(),
+            state.refused_credential.as_deref(),
+            state.refused_expired,
+        );
+        let requires_sign_in = refusal.is_some()
+            || code
+                .as_deref()
+                .is_some_and(|c| ["no_browser_cookie", "choose_team"].contains(&c));
         let subscription_ended = code.as_deref() == Some("inactive_subscription");
-        if let Some(code) = &code
-            && let Some(message) = message_for(code)
-        {
+        let words = refusal.or_else(|| {
+            code.as_deref()
+                .and_then(aac_core::usage_words::answer_sentence)
+                .map(|sentence| (sentence, None))
+        });
+        if let Some((message, badge)) = words {
             let status = account
                 .get("status")
                 .and_then(Value::as_str)
@@ -2236,9 +2209,7 @@ impl FailoverCoordinator {
                     "unavailable"
                 });
                 account["message"] = json!(message);
-                if requires_sign_in
-                    && let Some(badge) = aac_core::usage_words::refusal_badge(refused)
-                {
+                if let Some(badge) = badge {
                     account["badge"] = json!(badge);
                 }
                 if status == "cached" {
@@ -5147,7 +5118,7 @@ mod tests {
 
     #[tokio::test]
     async fn rev1_c_the_words_follow_each_next_answer_and_survive_a_restart() {
-        const KEY: &str = "The provider no longer accepts this key; replace it in Settings.";
+        const KEY: &str = "The provider no longer accepts this key; replace it on this account.";
         const LOGIN: &str = "Sign in again on the configured source to refresh usage.";
         const ENDED: &str = "The configured account subscription is inactive.";
         const BADGE: &str = "New key needed";
@@ -5219,5 +5190,59 @@ mod tests {
             row["message"], LOGIN,
             "an older agent after a newer one: {row}"
         );
+    }
+
+    #[tokio::test]
+    async fn r2_a_badge_comes_from_a_refusal_and_the_next_answer_that_names_its_own_cause_takes_it_away()
+     {
+        const KEY: &str = "The provider no longer accepts this key; replace it on this account.";
+        const SESSION: &str = "Connect a browser quota session for the configured account.";
+        const TEAM: &str = "Choose a team in the configured browser quota session.";
+        const BADGE: &str = "New key needed";
+        let dir = tempfile::tempdir().expect("account root");
+        let state = Arc::new(Mutex::new(Refused {
+            now: 1_791_979_200_000.0,
+            reply: Some(refused_key_reply("a_settings_key_refused_with_401")),
+        }));
+        let coordinator =
+            FailoverCoordinator::new(Arc::new(Refusing(Arc::clone(&state))), collection_owners());
+        let target = peek_target(dir.path().to_owned());
+        let template = json!({
+            "id": "opencode-go:acct:2e034ec2", "provider": "opencode-go",
+            "providerLabel": "OpenCode Go", "label": "Key 2e034ec2",
+            "platform": "ubuntu", "status": "unavailable", "email": Value::Null,
+            "windows": []
+        });
+        let next = |reply: Option<Value>| {
+            let mut held = state.lock().unwrap_or_else(|e| e.into_inner());
+            held.now += 3_600_000.0;
+            held.reply = reply;
+        };
+        let badge = |row: &Value| row.get("badge").cloned().unwrap_or(Value::Null);
+        let row = coordinator.collect(&target, &template).await;
+        println!("1 refused key {row}");
+        assert_eq!(badge(&row), json!(BADGE), "{row}");
+        for (code, sentence) in [("no_browser_cookie", SESSION), ("choose_team", TEAM)] {
+            next(Some(answer_with_code(code)));
+            let row = coordinator.collect(&target, &template).await;
+            println!("2 {code} {row}");
+            assert_eq!(row["status"], "needs_sign_in", "{code}: {row}");
+            assert_eq!(row["message"], sentence, "{code}: {row}");
+            assert_eq!(badge(&row), Value::Null, "{code}: {row}");
+            next(Some(refused_key_reply("a_settings_key_refused_with_401")));
+            let row = coordinator.collect(&target, &template).await;
+            println!("3 refused key again {row}");
+            assert_eq!(row["message"], KEY, "{code}: {row}");
+            assert_eq!(badge(&row), json!(BADGE), "{code}: {row}");
+        }
+        next(Some(answer_with_code("provider_error")));
+        let row = coordinator.collect(&target, &template).await;
+        println!("4 a timeout {row}");
+        assert_eq!(
+            row["message"], KEY,
+            "a timeout says nothing about the key: {row}"
+        );
+        assert_eq!(row["status"], "needs_sign_in", "{row}");
+        assert_eq!(badge(&row), json!(BADGE), "{row}");
     }
 }

@@ -21,6 +21,7 @@ use std::{
 };
 
 pub(crate) const MAX_BYTES: usize = 1024 * 1024;
+const REFUSAL_BODY_WAIT: Duration = Duration::from_secs(1);
 const MAX_KEY_FILE_BYTES: usize = 4096;
 const KEY_ENTROPY: &[u8] = b"AAC/account-key/v1";
 
@@ -2166,7 +2167,20 @@ impl PlanTransport for ReqwestPlanTransport {
                 .and_then(|h| h.to_str().ok())
                 .map(str::to_owned);
             let mut raw = Vec::new();
-            if matches!(status, 401 | 403) || (200..=299).contains(&status) {
+            if matches!(status, 401 | 403) {
+                let wait =
+                    REFUSAL_BODY_WAIT.min(self.deadline.saturating_duration_since(Instant::now()));
+                let _ = tokio::time::timeout(wait, async {
+                    while let Ok(Some(chunk)) = resp.chunk().await {
+                        let take = chunk.len().min(MAX_BYTES + 1 - raw.len());
+                        raw.extend_from_slice(&chunk[..take]);
+                        if raw.len() > MAX_BYTES {
+                            break;
+                        }
+                    }
+                })
+                .await;
+            } else if (200..=299).contains(&status) {
                 loop {
                     match resp.chunk().await {
                         Ok(Some(chunk)) => {
@@ -2187,7 +2201,6 @@ impl PlanTransport for ReqwestPlanTransport {
                             }
                         }
                         Ok(None) => break,
-                        Err(_) if matches!(status, 401 | 403) => break,
                         Err(_) => {
                             return Err(CollectionError {
                                 credential_rejected: false,
@@ -2410,5 +2423,23 @@ mod rev1_plan_body {
     #[test]
     fn rev1_b2_plan_429_with_a_whole_body_keeps_retry_after() {
         limited(Body::Whole);
+    }
+    #[test]
+    fn r2_a_401_that_stalls_holds_the_reading_a_second_and_is_still_the_refusal() {
+        let url = serve("401 Unauthorized", "", Body::Stalled);
+        let transport = ReqwestPlanTransport::new(7, None).unwrap();
+        let started = Instant::now();
+        let error = run(transport.request(&url, &[], None, false))
+            .err()
+            .unwrap();
+        let held = started.elapsed();
+        println!("held {held:?}");
+        assert_eq!(error.status, "needs_sign_in", "{}", error.message);
+        assert!(error.credential_rejected, "{}", error.message);
+        assert!(!error.credential_expired, "{}", error.message);
+        assert!(
+            held < Duration::from_millis(2_500),
+            "the 401 is already known; its body may only add the word expired: held {held:?}"
+        );
     }
 }
