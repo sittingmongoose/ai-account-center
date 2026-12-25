@@ -626,8 +626,11 @@ mod tests {
         dir
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn a_fresh_kept_reading_is_served_with_no_package_folder_known() {
+        use std::os::unix::fs::PermissionsExt as _;
+
         let dir = tempfile::tempdir().unwrap();
         let root = std::fs::canonicalize(dir.path()).unwrap();
         let row = aac_files::registry::row("cursor-account-observation").unwrap();
@@ -640,6 +643,7 @@ mod tests {
             json!({"state":"read","checkedAt":at,"readAt":at,"rows":[]}).to_string(),
         )
         .unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
         let owners = Owners::defaults(aac_files::registry::rows().unwrap());
         let keep = Reader::default()
             .read(
