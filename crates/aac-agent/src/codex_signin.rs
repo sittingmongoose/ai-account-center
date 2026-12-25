@@ -83,7 +83,7 @@ pub(crate) fn run(args: &Value) -> Result<Value, Failure> {
         Action::Prepare => signin.prepare(),
         Action::Install => {
             let answer = signin.install();
-            signin.discard()?;
+            let _ = signin.discard();
             Ok(answer)
         }
         Action::Discard => {

@@ -440,19 +440,21 @@ pub(crate) fn unconfirmed_folder_of(home: &Path, email: &str, identity: &str) ->
     let proofs = read_proofs(home).ok()?;
     logins(home, &mut ReadTracker::default())
         .into_iter()
-        .filter(|login| {
+        .filter(|login| login.credential().is_some() && login.email().as_deref() == Some(email))
+        .filter_map(|login| {
             let confirmed_as = login
                 .key()
                 .and_then(|key| proofs.get(&key))
                 .and_then(|proof| {
                     agy_identity(Some(&json!(proof.email)), Some(&json!(proof.subject)))
                 });
-            login.credential().is_some()
-                && login.email().as_deref() == Some(email)
-                && confirmed_as.is_none_or(|(_, key)| key == identity)
+            match confirmed_as {
+                Some((_, key)) if key != identity => None,
+                confirmed => Some(((confirmed.is_none(), locator(&login.folder)), login.folder)),
+            }
         })
-        .min_by_key(|login| locator(&login.folder))
-        .map(|login| login_folder(home, &login.folder))
+        .min()
+        .map(|(_, folder)| login_folder(home, &folder))
 }
 
 pub(super) fn candidates(

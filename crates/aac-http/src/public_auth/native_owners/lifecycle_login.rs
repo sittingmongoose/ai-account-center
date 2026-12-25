@@ -16,7 +16,7 @@ use crate::{
     },
     signin_callbacks,
 };
-use aac_core::signin::ErrorCode;
+use aac_core::signin::{ErrorCode, Remark};
 use serde_json::{Map, Value, json};
 use std::{path::PathBuf, sync::Arc};
 
@@ -87,6 +87,7 @@ impl Flow {
             verification: None,
             result: None,
             error: None,
+            remark: None,
             started_at: stamp.clone(),
             updated_at: stamp,
             expires_at: storage::iso(now + 900_000)?,
@@ -153,12 +154,13 @@ impl Flow {
         native: &NativeOwners,
         jobs: Arc<Jobs>,
         id: &str,
-    ) -> Result<Value, ErrorCode> {
+    ) -> Result<(Value, Option<Remark>), ErrorCode> {
         if jobs.stopped(id) {
             return Err(ErrorCode::Timeout);
         }
         let agents = &native.agents;
-        match self {
+        let result = match self {
+            Self::Antigravity(signin) => return signin.install(native, jobs, id).await,
             Self::Codex { name, add, .. } => {
                 let name = name.clone();
                 let add = *add;
@@ -205,8 +207,8 @@ impl Flow {
                 }
                 Ok(json!({"accountId":source.id,"email":email,"plan":null}))
             }
-            Self::Antigravity(signin) => signin.install(native, jobs, id).await,
-        }
+        }?;
+        Ok((result, None))
     }
 
     pub(super) async fn cleanup(self, agents: &Arc<Agents>, id: String) {

@@ -454,7 +454,7 @@ impl Case {
             let named = std::fs::read(&journal)
                 .ok()
                 .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
-                .and_then(|entry| entry["relayPid"].as_i64());
+                .and_then(|entry| entry["relay"]["pid"].as_i64());
             if let Some(pid) = named {
                 return i32::try_from(pid).unwrap();
             }

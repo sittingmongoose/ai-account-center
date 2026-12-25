@@ -35,7 +35,7 @@ async function step3SignInAgain(t, size) {
 	await t.check('no sideways scroll', await t.page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
 }
 
-async function antigravitySignInElsewhere(t, size) {
+async function antigravitySavingElsewhere(t, size) {
 	const server = fakeServer({ rich: true, antigravityComputer: { host: 'nas1', hostLabel: 'Nas1' } });
 	await open(t, server, size);
 	const id = 'antigravity:a1';
@@ -49,12 +49,34 @@ async function antigravitySignInElsewhere(t, size) {
 	await t.until('the Google sign-in page shows', (selector) => document.querySelector(`${selector} .cb-url`)?.textContent === 'https://accounts.google.com/o/oauth2/auth?fixture=a1', flow, { timeout: 15000 });
 	await t.check('the flow has no sideways scroll', await t.page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
 	await t.page.fill(`${flow} .field-input`, '4/0AbCdEf-test-code');
-	const sentence = 'agy is not installed on Nas1. Nothing was changed.';
 	await t.page.click(`${flow} [data-probe="flow-submit:antigravity"]`);
 	await t.until('it waits for the dashboard to save it', (selector) => /Saving the sign-in/.test(document.querySelector(`${selector} .flow-wait`)?.textContent || ''), flow, { timeout: 15000 });
-	server.s.jobs.set('job_00000000000000ab', [{ id: 'job_00000000000000ab', provider: 'antigravity', kind: 'supervised-cli', mode: 'signin-again', accountId: id, state: 'failed', profileName: 'a1', verification: null, result: null, error: { code: 'agy_missing', message: sentence } }]);
+	const ends = (end) => server.s.jobs.set('job_00000000000000ab', [{ id: 'job_00000000000000ab', provider: 'antigravity', kind: 'supervised-cli', mode: 'signin-again', accountId: id, profileName: 'a1', verification: null, result: null, error: null, ...end }]);
+	return { flow, ends };
+}
+
+async function antigravitySignInElsewhere(t, size) {
+	const { flow, ends } = await antigravitySavingElsewhere(t, size);
+	const sentence = 'agy is not installed on Nas1. Nothing was changed.';
+	ends({ state: 'failed', error: { code: 'agy_missing', message: sentence } });
 	await t.until('the failure is said in the server\'s one sentence', ([selector, text]) => document.querySelector(`${selector} .flow-error`)?.textContent.includes(text), [flow, sentence], { timeout: 15000 });
 	await t.check('the failure has no sideways scroll', await t.page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
+}
+
+const ANTIGRAVITY_REMARKS = [
+	['agy_own_login_not_updated', 'The account is signed in again in AAC, but agy\'s own login on Nas1 could not be updated and still holds the old sign-in.'],
+	['other_login_kept', 'The account is signed in again in AAC, but the tool on Nas1 that this row reads keeps its own old login until you sign in there.'],
+];
+
+async function antigravitySignInWithARemark(t, size, [code, sentence]) {
+	const { flow, ends } = await antigravitySavingElsewhere(t, size);
+	ends({ state: 'succeeded', result: { accountId: 'antigravity:a1', email: null, plan: null }, remark: { code, message: sentence } });
+	await t.until('it says the account is signed in again', (selector) => document.querySelector(`${selector} .flow-done`)?.textContent.includes('Signed in again'), flow, { timeout: 15000, hard: true });
+	await t.equal('the remark stands where the refresh line would', await t.page.$eval(`${flow} .flow-body`, (el) => el.textContent), sentence);
+	await t.equal('nothing says it did not finish', await t.page.$$eval(`${flow} .flow-error`, (els) => els.length), 0);
+	await t.equal('nothing offers to start again', await t.page.$$eval(`${flow} [data-probe="flow-retry:antigravity"]`, (els) => els.length), 0);
+	await t.check('the whole remark fits', await t.page.$eval(`${flow} .flow-body`, (el) => el.scrollWidth <= el.clientWidth + 1 && el.scrollHeight <= el.clientHeight + 1));
+	await t.check('the remark has no sideways scroll', await t.page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
 }
 
 const sortedBody = (body) => (body && typeof body === 'object' && !Array.isArray(body))
@@ -428,6 +450,10 @@ export const tests = {
 
 	'accounts: an Antigravity login on another computer signs in again at 1600': (t) => antigravitySignInElsewhere(t, { width: 1600, height: 900 }),
 	'accounts: an Antigravity login on another computer signs in again on a phone at 393': (t) => antigravitySignInElsewhere(t, { width: 393, height: 852, phone: true }),
+	'accounts: an Antigravity sign-in that leaves agy behind still succeeds at 1600': (t) => antigravitySignInWithARemark(t, { width: 1600, height: 900 }, ANTIGRAVITY_REMARKS[0]),
+	'accounts: an Antigravity sign-in that leaves agy behind still succeeds on a phone at 393': (t) => antigravitySignInWithARemark(t, { width: 393, height: 852, phone: true }, ANTIGRAVITY_REMARKS[0]),
+	'accounts: an Antigravity sign-in beside another tool\'s login still succeeds at 1600': (t) => antigravitySignInWithARemark(t, { width: 1600, height: 900 }, ANTIGRAVITY_REMARKS[1]),
+	'accounts: an Antigravity sign-in beside another tool\'s login still succeeds on a phone at 393': (t) => antigravitySignInWithARemark(t, { width: 393, height: 852, phone: true }, ANTIGRAVITY_REMARKS[1]),
 
 	async 'accounts: the live Antigravity login signs in again in place'(t) {
 		const server = fakeServer({ rich: true });

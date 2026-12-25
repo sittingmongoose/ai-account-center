@@ -8,7 +8,7 @@ use crate::{
 };
 use aac_core::{
     Cause, Failure, UtcMs, sha256_hex,
-    signin::{ErrorCode, valid_job_id},
+    signin::{ErrorCode, Remark, valid_job_id},
 };
 use aac_files::{
     profile_staging::{self, SignInTool},
@@ -109,7 +109,7 @@ async fn run_with(args: &Value, env: &SpecialEnv<'_>) -> Result<Value, Failure> 
         Action::Prepare => signin.prepare(),
         Action::Install => {
             let answer = signin.install(env).await;
-            signin.discard()?;
+            let _ = signin.discard();
             Ok(answer.unwrap_or_else(refused))
         }
         Action::Discard => {
@@ -219,7 +219,7 @@ impl SignIn {
             "subject": identity["subject"],
             "verifiedAt": identity["verifiedAt"],
             "credential": STANDARD.encode(credential),
-            "notRenewed": not_renewed.map(ErrorCode::word),
+            "notRenewed": not_renewed.map(Remark::word),
         }))
     }
 
@@ -242,7 +242,7 @@ impl SignIn {
         identity: &Value,
         staged: &[u8],
         credential: &[u8],
-    ) -> Result<Option<ErrorCode>, ErrorCode> {
+    ) -> Result<Option<Remark>, ErrorCode> {
         let unreadable = ErrorCode::AgyLoginsUnreadable;
         let row = reading.login.as_deref();
         let folder = match row.and_then(|location| location.strip_prefix("t3:")) {
@@ -283,9 +283,9 @@ impl SignIn {
         let row_left = folder.is_none()
             && row.is_some_and(|row| !renewed.is_some_and(|kind| row.starts_with(kind)));
         Ok(if row_left {
-            Some(ErrorCode::OtherLoginKept)
+            Some(Remark::OtherLoginKept)
         } else {
-            agy_left.then_some(ErrorCode::AgyOwnLoginNotUpdated)
+            agy_left.then_some(Remark::AgyOwnLoginNotUpdated)
         })
     }
 }
@@ -993,6 +993,72 @@ mod tests {
         let answer = world.signed_in("new-access", Some(&identity())).await;
 
         assert_eq!(answer["notRenewed"], Value::Null, "{answer}");
+        assert_eq!(text(&mine), login("Person@Example.com", "new-access"));
+    }
+
+    fn remembered(world: &World, access_of_the_login: &str, access_seen: &str) {
+        private(
+            &world
+                .home
+                .join(".cache/ai-account-center/antigravity-t3-identities.json"),
+            json!({"version": 2, "proofs": {
+                (sha256_hex(format!("antigravity-t3:refresh-of-{access_of_the_login}"))): {
+                    "email": "person@example.com", "subject": "1234",
+                    "access": sha256_hex(format!("antigravity-t3-access:{access_seen}")),
+                    "verifiedAt": "2026-12-20T00:00:00Z"}}})
+            .to_string()
+            .as_bytes(),
+        );
+    }
+
+    async fn the_confirmed_folder_is_replaced(access_seen: &str) {
+        let world = World::new();
+        let (first, second) = two_folders();
+        let leftover = world.t3_login(first, "Person@Example.com", "leftover-access");
+        let used = world.t3_login(second, "Person@Example.com", "used-access");
+        remembered(&world, "used-access", access_seen);
+
+        let answer = world.signed_in("new-access", Some(&identity())).await;
+
+        assert_eq!(answer["status"], "ok", "{answer}");
+        assert_eq!(text(&used), login("Person@Example.com", "new-access"));
+        assert_eq!(
+            text(&leftover),
+            login("Person@Example.com", "leftover-access")
+        );
+    }
+
+    #[tokio::test]
+    async fn a_folder_confirmed_earlier_comes_before_one_nobody_confirmed() {
+        the_confirmed_folder_is_replaced("an-older-access").await;
+    }
+
+    #[tokio::test]
+    async fn a_folder_confirmed_for_its_present_token_is_replaced() {
+        the_confirmed_folder_is_replaced("used-access").await;
+    }
+
+    #[tokio::test]
+    async fn a_clean_up_that_fails_does_not_replace_the_installs_answer() {
+        let world = World::new();
+        let mine = world.t3_login("one", "Person@Example.com", "old-access");
+        world.install_agy("new-access");
+        let prepared = world.ask("prepare", Some(&identity())).await;
+        assert!(World::run_the_sign_in(&prepared, "good"));
+        let staged = fs::read_dir(world.ccs.join("agy-signin"))
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        let kept = staged.join("kept");
+        private(&kept.join("file"), b"x");
+        fs::set_permissions(&kept, fs::Permissions::from_mode(0o500)).unwrap();
+
+        let answer = world.ask("install", Some(&identity())).await;
+
+        fs::set_permissions(&kept, fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(answer["status"], "ok", "{answer}");
         assert_eq!(text(&mine), login("Person@Example.com", "new-access"));
     }
 }

@@ -519,6 +519,37 @@ pub fn process_start_ticks(pid: u32) -> Option<String> {
         .then(|| start.to_owned())
 }
 
+/// One program of this computer: its number, its start time where the system tells it, and the
+/// boot it ran in. A number alone names whichever program has it now.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ProcessMark {
+    /// The process number.
+    pub pid: u32,
+    /// The start time in clock ticks since boot, where `/proc` tells it.
+    pub process_start: Option<String>,
+    /// The boot the program ran in, where the system tells it.
+    pub boot_id: Option<String>,
+}
+
+impl ProcessMark {
+    /// The mark of the program that has number `pid` now.
+    pub fn of(pid: u32) -> Self {
+        Self {
+            pid,
+            process_start: process_start_ticks(pid),
+            boot_id: crate::process::boot_id(),
+        }
+    }
+
+    /// Whether the program this mark was taken of still runs.
+    pub fn still_runs(&self) -> bool {
+        i32::try_from(self.pid).is_ok_and(|pid| pid > 0)
+            && !crate::process::is_dead(self.pid)
+            && *self == Self::of(self.pid)
+    }
+}
+
 /// Whether `value` is a boot id as the lock record writes it.
 pub fn boot_id_shape(value: &str) -> bool {
     value.len() == 36

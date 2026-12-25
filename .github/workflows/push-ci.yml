@@ -356,6 +356,9 @@ jobs:
         if: ${{ needs.landed.outputs.proven != 'true' }}
         run: cp target/debug/aac-xtask "$RUNNER_TEMP/aac-xtask"
 
+      - name: Let the restart tests number their own processes
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+
       - name: Test this part of the Rust workspace
         if: ${{ needs.landed.outputs.proven != 'true' }}
         env:

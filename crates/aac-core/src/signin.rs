@@ -47,10 +47,6 @@ pub enum ErrorCode {
     AgyLoginsUnreadable,
     /// The computer's login was renewed but the dashboard's saved copy was not.
     SavedCopyNotUpdated,
-    /// The account was renewed but agy's own login on the computer could not be written.
-    AgyOwnLoginNotUpdated,
-    /// The account was renewed, but the login its row reads belongs to a tool AAC does not write.
-    OtherLoginKept,
 }
 
 impl ErrorCode {
@@ -77,8 +73,6 @@ impl ErrorCode {
             Self::AccountUnconfirmed,
             Self::AgyLoginsUnreadable,
             Self::SavedCopyNotUpdated,
-            Self::AgyOwnLoginNotUpdated,
-            Self::OtherLoginKept,
         ]
         .into_iter()
         .find(|kind| kind.word() == word)
@@ -107,8 +101,6 @@ impl ErrorCode {
             ErrorCode::AccountUnconfirmed => "account_unconfirmed",
             ErrorCode::AgyLoginsUnreadable => "agy_logins_unreadable",
             ErrorCode::SavedCopyNotUpdated => "saved_copy_not_updated",
-            ErrorCode::AgyOwnLoginNotUpdated => "agy_own_login_not_updated",
-            ErrorCode::OtherLoginKept => "other_login_kept",
         }
     }
 
@@ -180,10 +172,42 @@ impl ErrorCode {
             ErrorCode::SavedCopyNotUpdated => format!(
                 "The login on {computer} was renewed, but the saved copy here was not. Sign in again."
             ),
-            ErrorCode::AgyOwnLoginNotUpdated => format!(
+        }
+    }
+}
+
+/// What a sign-in that succeeded still has to tell.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Remark {
+    /// The account was renewed but agy's own login on the computer could not be written.
+    AgyOwnLoginNotUpdated,
+    /// The account was renewed, but the login its row reads belongs to a tool AAC does not write.
+    OtherLoginKept,
+}
+
+impl Remark {
+    /// Convert the wire word of a remark.
+    pub fn from_word(word: &str) -> Option<Self> {
+        [Self::AgyOwnLoginNotUpdated, Self::OtherLoginKept]
+            .into_iter()
+            .find(|remark| remark.word() == word)
+    }
+
+    /// The wire word.
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::AgyOwnLoginNotUpdated => "agy_own_login_not_updated",
+            Self::OtherLoginKept => "other_login_kept",
+        }
+    }
+
+    /// The fixed sentence for a sign-in that ran on `computer`, named as it reads in a sentence.
+    pub fn message_on(self, computer: &str) -> String {
+        match self {
+            Self::AgyOwnLoginNotUpdated => format!(
                 "The account is signed in again in AAC, but agy's own login on {computer} could not be updated and still holds the old sign-in."
             ),
-            ErrorCode::OtherLoginKept => format!(
+            Self::OtherLoginKept => format!(
                 "The account is signed in again in AAC, but the tool on {computer} that this row reads keeps its own old login until you sign in there."
             ),
         }

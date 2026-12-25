@@ -12,7 +12,7 @@ use crate::{
     public_auth::storage,
 };
 use aac_agent::antigravity_profile;
-use aac_core::signin::ErrorCode;
+use aac_core::signin::{ErrorCode, Remark};
 use aac_files::{
     profile_staging,
     profile_writes::{AntigravityMaintenanceLease, antigravity_holder_record},
@@ -217,7 +217,7 @@ impl SignIn {
         native: &NativeOwners,
         jobs: Arc<Jobs>,
         job: &str,
-    ) -> Result<Value, ErrorCode> {
+    ) -> Result<(Value, Option<Remark>), ErrorCode> {
         if !self.add && !jobs.commit(job) {
             return Err(ErrorCode::Timeout);
         }
@@ -250,10 +250,10 @@ impl SignIn {
         .await
         .map_err(|_| after(ErrorCode::WriteFailed))?
         .map_err(after)?;
-        if let Some(left) = reply["notRenewed"].as_str().and_then(ErrorCode::from_word) {
-            return Err(left);
-        }
-        Ok(json!({"accountId":format!("antigravity:profile:{}", self.name), "email":email}))
+        Ok((
+            json!({"accountId":format!("antigravity:profile:{}", self.name), "email":email}),
+            reply["notRenewed"].as_str().and_then(Remark::from_word),
+        ))
     }
 
     pub(super) async fn discard(self, agents: &Arc<Agents>, job: &str) {

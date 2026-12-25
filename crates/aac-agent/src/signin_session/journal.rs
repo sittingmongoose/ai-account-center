@@ -8,7 +8,8 @@
 
 use crate::signin_session::jobs::{ErrorCode, State, restarted_placeholder, valid_job_id};
 use aac_core::{Cause, Failure};
-use serde::{Deserialize, Serialize};
+use aac_files::profile_writes::ProcessMark;
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
@@ -23,17 +24,20 @@ const LIST_CAP: usize = 2048;
 pub struct Entry {
     /// The job DTO in memory, projected to recovery fields before persistence.
     pub job: Value,
-    /// The relay (or plain-pipe child) process id; the group leader the kill signals target.
-    pub relay_pid: Option<u32>,
-    /// The CLI's own pid once known (Linux reads the relay's children; the harness's fake
+    /// The relay (or plain-pipe child) process; the group leader the kill signals target.
+    #[serde(alias = "relayPid", deserialize_with = "recorded_if_any")]
+    pub relay: Option<ProcessMark>,
+    /// The CLI itself once known (Linux reads the relay's children; the harness's fake
     /// CLI may also record it). Its session group is the CLI's pid.
-    pub cli_pid: Option<u32>,
+    #[serde(alias = "cliPid", deserialize_with = "recorded_if_any")]
+    pub cli: Option<ProcessMark>,
     /// The agent process that owns the running session.
-    pub owner_pid: u32,
+    #[serde(alias = "ownerPid", deserialize_with = "recorded")]
+    pub owner: ProcessMark,
     /// The front-door process installing the login, when the CLI exited 0. The agent
     /// exits at the install boundary by design; only the front door's death ends it.
-    #[serde(default)]
-    pub front_door_pid: Option<u32>,
+    #[serde(default, alias = "frontDoorPid", deserialize_with = "recorded_if_any")]
+    pub front_door: Option<ProcessMark>,
     /// The CLI exited 0 and the front door is installing the login.
     pub install_pending: bool,
     /// A second call asked this job to cancel; the owner polls the flag.
@@ -50,8 +54,36 @@ impl Entry {
 
     #[cfg(unix)]
     pub(crate) fn has_relay(&self) -> bool {
-        self.relay_pid != self.cli_pid
+        self.relay != self.cli
     }
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Recorded {
+    Marked(ProcessMark),
+    NumberOnly(u32),
+}
+
+impl From<Recorded> for ProcessMark {
+    fn from(recorded: Recorded) -> Self {
+        match recorded {
+            Recorded::Marked(mark) => mark,
+            Recorded::NumberOnly(pid) => Self {
+                pid,
+                process_start: None,
+                boot_id: None,
+            },
+        }
+    }
+}
+
+fn recorded<'de, D: Deserializer<'de>>(entry: D) -> Result<ProcessMark, D::Error> {
+    Recorded::deserialize(entry).map(ProcessMark::from)
+}
+
+fn recorded_if_any<'de, D: Deserializer<'de>>(entry: D) -> Result<Option<ProcessMark>, D::Error> {
+    Option::<Recorded>::deserialize(entry).map(|recorded| recorded.map(ProcessMark::from))
 }
 
 fn recovery_job(job: &Value) -> Value {
@@ -103,8 +135,8 @@ impl Journal {
     }
 
     /// Write one entry atomically. The owner's writes and a second call's cancel share the
-    /// row's lease, so a busy claim retries briefly. The cancel flag and the discovered pids
-    /// are monotonic: a write never clobbers a newer flag or pid another call recorded.
+    /// row's lease, so a busy claim retries briefly. The cancel flag and the discovered
+    /// programs are monotonic: a write never clobbers a newer flag or mark another call recorded.
     /// Journal failures never fail the session itself.
     pub fn record(&self, entry: &Entry) -> Result<(), Failure> {
         let id = entry.job["id"].as_str().unwrap_or_default();
@@ -115,8 +147,8 @@ impl Journal {
         merged.job = recovery_job(&entry.job);
         if let Some(existing) = self.read(id) {
             merged.cancel_requested |= existing.cancel_requested;
-            merged.relay_pid = merged.relay_pid.or(existing.relay_pid);
-            merged.cli_pid = merged.cli_pid.or(existing.cli_pid);
+            merged.relay = merged.relay.or(existing.relay);
+            merged.cli = merged.cli.or(existing.cli);
         }
         let bytes = serde_json::to_vec(&merged)
             .map_err(|_| Failure::new(Cause::Bug, "journal encoding failed"))?;
@@ -225,14 +257,12 @@ impl Journal {
             if entry.finished() {
                 continue;
             }
-            let owner_alive = if entry.install_pending {
-                entry
-                    .front_door_pid
-                    .is_some_and(crate::signin_session::process::process_alive)
+            let owner = if entry.install_pending {
+                entry.front_door.as_ref()
             } else {
-                crate::signin_session::process::process_alive(entry.owner_pid)
+                Some(&entry.owner)
             };
-            if owner_alive {
+            if owner.is_some_and(ProcessMark::still_runs) {
                 continue;
             }
             kill_stray(&entry);
@@ -356,11 +386,11 @@ fn kill_stray(entry: &Entry) {
     #[cfg(unix)]
     {
         use crate::signin_session::process::{group_alive, signal_group};
-        if let Some(pgid) = entry.relay_pid
-            && group_alive(pgid)
+        if let Some(relay) = entry.relay.as_ref().filter(|relay| relay.still_runs())
+            && group_alive(relay.pid)
         {
             signal_group(
-                pgid,
+                relay.pid,
                 if entry.has_relay() {
                     nix::sys::signal::Signal::SIGTERM
                 } else {
@@ -368,10 +398,8 @@ fn kill_stray(entry: &Entry) {
                 },
             );
         }
-        if let Some(pid) = entry.cli_pid
-            && crate::signin_session::process::process_alive(pid)
-        {
-            signal_group(pid, nix::sys::signal::Signal::SIGKILL);
+        if let Some(cli) = entry.cli.as_ref().filter(|cli| cli.still_runs()) {
+            signal_group(cli.pid, nix::sys::signal::Signal::SIGKILL);
         }
     }
     #[cfg(not(unix))]
@@ -429,10 +457,10 @@ mod tests {
                 "updatedAt": "2026-11-18T00:00:00.000Z",
                 "expiresAt": "2026-11-18T00:15:00.000Z",
             }),
-            relay_pid: None,
-            cli_pid: None,
-            owner_pid,
-            front_door_pid: None,
+            relay: None,
+            cli: None,
+            owner: ProcessMark::of(owner_pid),
+            front_door: None,
             install_pending: false,
             cancel_requested: false,
             finished_at,
@@ -693,5 +721,181 @@ mod tests {
         let entry = journal.request_cancel(id).unwrap().unwrap();
         assert!(entry.cancel_requested);
         assert!(journal.read(id).unwrap().cancel_requested);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn an_install_left_under_the_same_number_by_an_earlier_version_is_ended() {
+        isolated(
+            "signin_session::journal::tests::an_install_left_under_the_same_number_by_an_earlier_version_is_ended",
+            an_install_left_under_the_same_number_by_an_earlier_version_is_ended_cases,
+        );
+    }
+
+    #[cfg(unix)]
+    fn an_install_left_under_the_same_number_by_an_earlier_version_is_ended_cases() {
+        let dir = private_dir();
+        let journal = Journal::open(dir.path()).unwrap();
+        let now = 1_763_424_000_000i64;
+        for (index, provider) in ["antigravity", "codex", "muse"].into_iter().enumerate() {
+            let id = format!("job_{index:016x}");
+            let relay = bystander();
+            let tool = bystander();
+            write_private(
+                &dir.path().join(format!("signin-jobs/{id}.json")),
+                &numbers_only(&id, provider, relay.id(), tool.id()),
+            );
+            let got = journal.get(&id, now);
+            assert_eq!(got["job"]["state"], "failed", "{provider}");
+            assert_eq!(
+                got["job"]["error"]["code"], "server_restarted",
+                "{provider}"
+            );
+            assert!(!ended_by_a_signal(relay), "{provider}: the relay's number");
+            assert!(!ended_by_a_signal(tool), "{provider}: the tool's number");
+        }
+    }
+
+    #[cfg(unix)]
+    fn numbers_only(id: &str, provider: &str, relay: u32, tool: u32) -> Vec<u8> {
+        serde_json::to_vec(&json!({
+            "job": {
+                "id": id, "provider": provider, "kind": "supervised-cli",
+                "mode": "signin-again", "accountId": Value::Null, "profileName": "work",
+                "platform": "ubuntu", "state": "verifying", "verification": Value::Null,
+                "result": Value::Null, "error": Value::Null,
+                "startedAt": "2026-11-18T00:00:00.000Z",
+                "updatedAt": "2026-11-18T00:00:00.000Z",
+                "expiresAt": "2026-11-18T00:15:00.000Z"
+            },
+            "relayPid": relay, "cliPid": tool, "ownerPid": std::process::id(),
+            "frontDoorPid": std::process::id(), "installPending": true,
+            "cancelRequested": false, "finishedAt": Value::Null
+        }))
+        .unwrap()
+    }
+
+    #[cfg(unix)]
+    fn bystander() -> std::process::Child {
+        use std::os::unix::process::CommandExt;
+        std::process::Command::new("cat")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .process_group(0)
+            .spawn()
+            .unwrap()
+    }
+
+    #[cfg(unix)]
+    fn ended_by_a_signal(mut program: std::process::Child) -> bool {
+        use std::os::unix::process::ExitStatusExt;
+        drop(program.stdin.take());
+        program.wait().unwrap().signal().is_some()
+    }
+
+    #[cfg(unix)]
+    fn an_earlier_program_with_the_number_of(pid: u32) -> ProcessMark {
+        ProcessMark {
+            process_start: Some("1".into()),
+            ..ProcessMark::of(pid)
+        }
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn an_install_is_ended_only_when_its_front_door_is_another_program() {
+        isolated(
+            "signin_session::journal::tests::an_install_is_ended_only_when_its_front_door_is_another_program",
+            an_install_is_ended_only_when_its_front_door_is_another_program_cases,
+        );
+    }
+
+    #[cfg(unix)]
+    fn an_install_is_ended_only_when_its_front_door_is_another_program_cases() {
+        let dir = private_dir();
+        let journal = Journal::open(dir.path()).unwrap();
+        let now = 1_763_424_000_000i64;
+        let own = std::process::id();
+        for (id, front_door, state) in [
+            ("job_0000000000000001", ProcessMark::of(own), "verifying"),
+            (
+                "job_0000000000000002",
+                an_earlier_program_with_the_number_of(own),
+                "failed",
+            ),
+        ] {
+            let mut installing = entry(id, "verifying", own, None);
+            installing.install_pending = true;
+            installing.front_door = Some(front_door);
+            journal.record(&installing).unwrap();
+            assert_eq!(journal.get(id, now)["job"]["state"], state, "{id}");
+        }
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_program_that_took_a_recorded_number_is_left_alone() {
+        isolated(
+            "signin_session::journal::tests::a_program_that_took_a_recorded_number_is_left_alone",
+            a_program_that_took_a_recorded_number_is_left_alone_cases,
+        );
+    }
+
+    #[cfg(unix)]
+    fn a_program_that_took_a_recorded_number_is_left_alone_cases() {
+        let dir = private_dir();
+        let journal = Journal::open(dir.path()).unwrap();
+        let now = 1_763_424_000_000i64;
+        for (id, cancelled_by_a_second_call) in [
+            ("job_0000000000000001", false),
+            ("job_0000000000000002", true),
+        ] {
+            let relay = bystander();
+            let tool = bystander();
+            let mut left = entry(id, "waiting", std::process::id(), None);
+            left.owner = an_earlier_program_with_the_number_of(std::process::id());
+            left.relay = Some(an_earlier_program_with_the_number_of(relay.id()));
+            left.cli = Some(an_earlier_program_with_the_number_of(tool.id()));
+            journal.record(&left).unwrap();
+            if cancelled_by_a_second_call {
+                crate::signin_session::verb::one_shot(
+                    crate::signin_session::verb::Action::Cancel {
+                        job_id: id.into(),
+                        ccs: dir.path().to_path_buf(),
+                    },
+                )
+                .unwrap();
+            } else {
+                assert_eq!(journal.get(id, now)["job"]["state"], "failed");
+            }
+            assert!(!ended_by_a_signal(relay), "{id}: the relay's number");
+            assert!(!ended_by_a_signal(tool), "{id}: the tool's number");
+        }
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn the_programs_left_by_a_crashed_agent_are_ended() {
+        isolated(
+            "signin_session::journal::tests::the_programs_left_by_a_crashed_agent_are_ended",
+            the_programs_left_by_a_crashed_agent_are_ended_cases,
+        );
+    }
+
+    #[cfg(unix)]
+    fn the_programs_left_by_a_crashed_agent_are_ended_cases() {
+        let dir = private_dir();
+        let journal = Journal::open(dir.path()).unwrap();
+        let id = "job_0123456789abcdef";
+        let relay = bystander();
+        let tool = bystander();
+        let mut left = entry(id, "waiting", std::process::id(), None);
+        left.owner = an_earlier_program_with_the_number_of(std::process::id());
+        left.relay = Some(ProcessMark::of(relay.id()));
+        left.cli = Some(ProcessMark::of(tool.id()));
+        journal.record(&left).unwrap();
+        assert_eq!(journal.get(id, 1_763_424_000_000)["job"]["state"], "failed");
+        assert!(ended_by_a_signal(relay), "the relay");
+        assert!(ended_by_a_signal(tool), "the tool");
     }
 }

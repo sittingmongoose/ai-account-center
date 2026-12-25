@@ -2,8 +2,8 @@ use super::{NativeOwners, lifecycle_antigravity as antigravity, lifecycle_login:
 use crate::{
     agent_transport::{Agents, Selector},
     public_auth::{
-        DashboardAccess, DashboardEvent, DashboardSignInJob, Method, Reply, Request, error,
-        lifecycle, now, response, storage,
+        DashboardAccess, DashboardEvent, DashboardSignInJob, Method, Reply, Request, SignInError,
+        error, lifecycle, now, response, storage,
     },
 };
 use aac_agent::signin_session::process::STOP_ANSWER;
@@ -329,7 +329,7 @@ impl Jobs {
                 record.job.updated_at = at;
             }
             let code = ErrorCode::WriteFailed;
-            record.job.error = Some(crate::public_auth::SignInError {
+            record.job.error = Some(SignInError {
                 code: code.word().into(),
                 message: code.message(),
             });
@@ -568,8 +568,12 @@ impl Jobs {
         if install && self.begin_install(&id) {
             self.publish(native, job.clone());
             job = match flow.install(native, self.clone(), &id).await {
-                Ok(result) => {
+                Ok((result, remark)) => {
                     job.result = serde_json::from_value(result).ok();
+                    job.remark = remark.map(|remark| SignInError {
+                        code: remark.word().into(),
+                        message: remark.message_on(&flow.computer_name()),
+                    });
                     job.state = "succeeded".into();
                     job.verification = None;
                     job
@@ -750,7 +754,7 @@ fn failure(mut job: DashboardSignInJob, code: ErrorCode) -> DashboardSignInJob {
     .into();
     job.verification = None;
     job.result = None;
-    job.error = Some(crate::public_auth::SignInError {
+    job.error = Some(SignInError {
         code: code.word().into(),
         message: code.message(),
     });

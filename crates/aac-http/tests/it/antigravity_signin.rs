@@ -2,8 +2,8 @@
 #![allow(clippy::unwrap_used)]
 
 use crate::signin_world::{
-    AGY_EMAIL, AGY_PAGE, HeldAnswer, LoginOn, World, antigravity_login, end_of_the_program_holding,
-    private, saved_antigravity_login, within,
+    AGY_EMAIL, AGY_PAGE, HeldAnswer, LoginOn, Numbering, World, antigravity_login,
+    end_of_the_program_holding, private, saved_antigravity_login, within,
 };
 use reqwest::StatusCode;
 use serde_json::{Value, json};
@@ -358,9 +358,11 @@ async fn antigravity_cancel_does_not_hide_that_agys_own_login_was_not_updated() 
     let job = world.job(&id, &["succeeded", "cancelled", "failed"]).await;
 
     fs::set_permissions(&native, fs::Permissions::from_mode(0o700)).unwrap();
-    assert_eq!(job["error"]["code"], "agy_own_login_not_updated", "{job}");
+    assert_eq!(job["state"], "succeeded", "{job}");
+    assert_eq!(job["error"], Value::Null, "{job}");
+    assert_eq!(job["remark"]["code"], "agy_own_login_not_updated", "{job}");
     assert_eq!(
-        job["error"]["message"],
+        job["remark"]["message"],
         "The account is signed in again in AAC, but agy's own login on the VM could not be \
          updated and still holds the old sign-in."
     );
@@ -400,9 +402,9 @@ async fn antigravity_cancel_does_not_hide_that_the_install_answer_was_lost() {
     assert_eq!(job["error"]["code"], "install_unconfirmed", "{job}");
 }
 
-#[tokio::test]
-async fn antigravity_a_sign_in_cut_off_by_a_restart_is_discarded_when_the_dashboard_starts() {
+async fn a_sign_in_cut_off_by_a_restart_is_discarded_and_the_next_one_starts(numbering: Numbering) {
     let mut world = World::open(LoginOn::AnotherComputer).await;
+    world.restart_as(Numbering::AsBefore).await;
     world.google_answers_for(AGY_EMAIL, "new");
     let _ended = end_of_the_program_holding(&world.login_home.join("alive"));
     let unsent = world.stop_before_sending(r#""action":"install""#);
@@ -411,10 +413,20 @@ async fn antigravity_a_sign_in_cut_off_by_a_restart_is_discarded_when_the_dashbo
     unsent.arrived().await;
     assert_eq!(world.staged_antigravity_homes(), 1);
 
-    world.stop_the_dashboard().await;
-    unsent.lose().await;
-    world.start_the_dashboard().await;
+    world.restart_as(numbering).await;
 
     world.staged_login_discarded().await;
     assert_eq!(world.staged_antigravity_homes(), 0);
+    let _again = end_of_the_program_holding(&world.login_home.join("alive"));
+    world.antigravity_waiting_for_the_code().await;
+}
+
+#[tokio::test]
+async fn antigravity_a_restart_under_the_same_process_number_leaves_no_sign_in_behind() {
+    a_sign_in_cut_off_by_a_restart_is_discarded_and_the_next_one_starts(Numbering::AsBefore).await;
+}
+
+#[tokio::test]
+async fn antigravity_a_restart_under_another_process_number_leaves_no_sign_in_behind() {
+    a_sign_in_cut_off_by_a_restart_is_discarded_and_the_next_one_starts(Numbering::Shifted).await;
 }

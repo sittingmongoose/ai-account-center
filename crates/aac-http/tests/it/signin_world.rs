@@ -134,7 +134,37 @@ if discards:
 sys.exit(status)
 "#;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Numbering {
+    AsBefore,
+    Shifted,
+}
+
+impl Numbering {
+    fn command(self, program: &str) -> Command {
+        let mut command = Command::new("/usr/bin/unshare");
+        command.args([
+            "--map-current-user",
+            "--pid",
+            "--fork",
+            "--kill-child=KILL",
+            "--mount-proc",
+            "/bin/sh",
+            "-c",
+        ]);
+        command.arg(match self {
+            Self::AsBefore => "\"$0\" \"$@\"; exit",
+            Self::Shifted => {
+                "i=0; while [ $i -lt 100 ]; do /bin/true; i=$((i+1)); done; \"$0\" \"$@\"; exit"
+            }
+        });
+        command.arg(program);
+        command
+    }
+}
+
 struct Launch {
+    numbering: Option<Numbering>,
     login_on: LoginOn,
     root: PathBuf,
     dashboard_home: PathBuf,
@@ -159,7 +189,11 @@ impl Launch {
         let probe = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         let port = probe.local_addr().unwrap().port();
         drop(probe);
-        let mut command = Command::new(env!("CARGO_BIN_EXE_ai-account-center"));
+        let program = env!("CARGO_BIN_EXE_ai-account-center");
+        let mut command = self.numbering.map_or_else(
+            || Command::new(program),
+            |numbering| numbering.command(program),
+        );
         command
             .args(["dashboard", "--no-open", "--host", "127.0.0.1", "--port"])
             .arg(port.to_string())
@@ -513,6 +547,7 @@ impl World {
         private(&root.join("known_hosts"), "fixture");
 
         let launch = Launch {
+            numbering: None,
             login_on,
             root: root.clone(),
             dashboard_home,
@@ -539,9 +574,31 @@ impl World {
     }
 
     pub(crate) async fn stop_the_dashboard(&mut self) {
-        within("the dashboard's end", self.dashboard.process.kill())
-            .await
+        if self.launch.numbering.is_none() {
+            within("the dashboard's end", self.dashboard.process.kill())
+                .await
+                .unwrap();
+            return;
+        }
+        let outer = self.dashboard.process.id().unwrap();
+        let first = fs::read_to_string(format!("/proc/{outer}/task/{outer}/children")).unwrap();
+        let killed = std::process::Command::new("/bin/kill")
+            .args(["-KILL", first.trim()])
+            .status()
             .unwrap();
+        assert!(killed.success());
+        within(
+            "the end of everything numbered with the dashboard",
+            self.dashboard.process.wait(),
+        )
+        .await
+        .unwrap();
+    }
+
+    pub(crate) async fn restart_as(&mut self, numbering: Numbering) {
+        self.stop_the_dashboard().await;
+        self.launch.numbering = Some(numbering);
+        self.start_the_dashboard().await;
     }
 
     pub(crate) async fn start_the_dashboard(&mut self) {

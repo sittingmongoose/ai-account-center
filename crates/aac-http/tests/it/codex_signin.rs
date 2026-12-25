@@ -1,7 +1,9 @@
 #![cfg(target_os = "linux")]
 #![allow(clippy::unwrap_used)]
 
-use crate::signin_world::{EMAIL, LoginOn, World, end_of_the_program_holding, login, within};
+use crate::signin_world::{
+    EMAIL, LoginOn, Numbering, World, end_of_the_program_holding, login, within,
+};
 use reqwest::StatusCode;
 use std::fs;
 
@@ -129,4 +131,29 @@ async fn codex_cancel_while_the_sign_in_is_being_saved_keeps_what_the_install_sa
             assert_eq!(job["error"]["code"], "install_unconfirmed", "{job}");
         }
     }
+}
+
+async fn a_sign_in_starts_after_a_restart_cut_one_off_while_saving(numbering: Numbering) {
+    let mut world = World::open(LoginOn::AnotherComputer).await;
+    world.restart_as(Numbering::AsBefore).await;
+    let _ended = end_of_the_program_holding(&world.login_home.join("alive"));
+    let unsent = world.stop_before_sending(r#""action":"install""#);
+    world.waiting_for_the_code("codex:work").await;
+    world.approve().await;
+    unsent.arrived().await;
+
+    world.restart_as(numbering).await;
+
+    let _again = end_of_the_program_holding(&world.login_home.join("alive"));
+    world.waiting_for_the_code("codex:work").await;
+}
+
+#[tokio::test]
+async fn codex_signin_starts_after_a_restart_under_the_same_process_number() {
+    a_sign_in_starts_after_a_restart_cut_one_off_while_saving(Numbering::AsBefore).await;
+}
+
+#[tokio::test]
+async fn codex_signin_starts_after_a_restart_under_another_process_number() {
+    a_sign_in_starts_after_a_restart_cut_one_off_while_saving(Numbering::Shifted).await;
 }

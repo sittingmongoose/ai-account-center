@@ -96,6 +96,9 @@ pub struct DashboardSignInJob {
     pub result: Option<SignInResult>,
     /// Stable error details, if the job failed.
     pub error: Option<SignInError>,
+    /// What a succeeded job still has to tell.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remark: Option<SignInError>,
     /// Start timestamp.
     pub started_at: String,
     /// Last transition timestamp.
