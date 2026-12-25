@@ -531,15 +531,21 @@ pub fn row_actions(
                         ..fields
                     }
                 }
-                Some(_) => Action {
-                    enabled: true,
-                    tip: if is_live {
-                        "Sign in again on Ubuntu; the live Antigravity login there is renewed too, and its history stays.".into()
+                Some(_) => {
+                    let computer = host_label(account);
+                    let renewed = if is_live {
+                        "the live Antigravity login there is renewed too"
                     } else {
-                        "Sign in from a terminal on Ubuntu; the dashboard shows the command in a panel below.".into()
-                    },
-                    ..fields
-                },
+                        "the Antigravity login there is renewed"
+                    };
+                    Action {
+                        enabled: true,
+                        tip: format!(
+                            "Sign in again on {computer}; {renewed}, and its history stays."
+                        ),
+                        ..fields
+                    }
+                }
             };
             vec![
                 signin,
@@ -873,7 +879,7 @@ pub fn foot_actions(
             } else if provider == "codex" {
                 "Start a device-code sign-in for a new Codex profile; you approve a short code in any browser."
             } else {
-                "Run the Antigravity CLI login on Ubuntu under supervision."
+                "Sign in with Google for a new Antigravity account; this page shows the address and takes the code."
             };
             vec![gates::gated(fields, &add, tip)]
         }
@@ -1167,6 +1173,51 @@ mod tests {
                 actions[0].tip,
                 "Sign in again on Ubuntu VM; the Codex login there is replaced, and its history stays."
             );
+        }
+    }
+
+    #[test]
+    fn an_antigravity_row_says_which_computers_login_it_renews() {
+        let data = json!({ "providers": [{
+            "id": "antigravity",
+            "capabilities": { "signInAgain": true, "remove": true }
+        }] });
+        let registry = |refusal: Value| {
+            let mut context = ctx();
+            context.registry = json!({ "accounts": [
+                { "id": "antigravity:profile:a", "removeRefusal": refusal,
+                  "actions": { "signInAgain": true, "remove": true } }
+            ] });
+            context
+        };
+        for (computer, label, refusal, expected) in [
+            (
+                json!("nas1"),
+                json!("Nas1"),
+                Value::Null,
+                "Sign in again on Nas1; the Antigravity login there is renewed, and its history stays.",
+            ),
+            (
+                Value::Null,
+                Value::Null,
+                json!("account_active"),
+                "Sign in again on Ubuntu; the live Antigravity login there is renewed too, and its history stays.",
+            ),
+        ] {
+            let account = json!({
+                "id": "antigravity:profile:a", "provider": "antigravity",
+                "platform": "ubuntu", "host": computer, "hostLabel": label
+            });
+            let actions = row_actions(
+                "antigravity",
+                &account,
+                &data,
+                &registry(refusal),
+                &clock(1_763_121_600_000.0),
+            );
+            assert_eq!(actions[0].act, "signin-again");
+            assert!(actions[0].enabled);
+            assert_eq!(actions[0].tip, expected);
         }
     }
 

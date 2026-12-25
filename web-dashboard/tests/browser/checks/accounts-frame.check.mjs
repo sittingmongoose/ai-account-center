@@ -446,7 +446,7 @@ export const tests = {
 		const again = `${row(id)} [data-probe="signin-again:${id}"]`;
 		const tip = () => t.page.$eval(again, (el) => el.closest('[title]')?.getAttribute('title') || '').catch(() => '');
 		await t.until('the saved Antigravity profile is drawn with its Sign in again', (sel) => !!document.querySelector(sel), again, { timeout: 45000, hard: true });
-		await t.until('a saved, not live, profile is told to sign in from a terminal', (sel) => /Sign in from a terminal on Ubuntu/.test(document.querySelector(sel)?.closest('[title]')?.getAttribute('title') || ''), again, { timeout: 15000 });
+		await t.until('a saved, not live, profile is told which computer renews its login', (sel) => /Sign in again on Ubuntu; the Antigravity login there is renewed, /.test(document.querySelector(sel)?.closest('[title]')?.getAttribute('title') || ''), again, { timeout: 15000 });
 		let release;
 		hold = new Promise((resolve) => { release = resolve; });
 		live = true;

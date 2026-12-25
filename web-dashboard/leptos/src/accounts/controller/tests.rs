@@ -671,6 +671,23 @@ fn a_codex_sign_in_takes_its_computer_name_from_the_row() {
 }
 
 #[test]
+fn an_antigravity_sign_in_takes_its_computer_name_from_the_row() {
+    let mut server = Server::new(vec![(
+        "GET /api/accounts/registry",
+        vec![Answer::Ok(
+            json!({ "accounts": [], "jobs": [{ "id": "j9", "provider": "antigravity", "state": "starting", "mode": "signin-again", "accountId": "antigravity:profile:work" }] }),
+        )],
+    )]);
+    let mut ctl = controller(dashboard(
+        json!([{ "id": "antigravity:profile:work", "provider": "antigravity", "email": "work@example.test", "host": "nas1", "hostLabel": "Nas1" }]),
+        json!({}),
+    ));
+    let fx = ctl.command("loadRegistry", &json!({}));
+    server.run(&mut ctl, fx);
+    assert_eq!(ctl.state.flows["antigravity"]["computer"], json!("Nas1"));
+}
+
+#[test]
 fn the_action_seam_is_the_pages_own_vocabulary() {
     let page = crate::page_actions::PAGE_ACTIONS;
     for kind in HANDLED_ACTIONS {

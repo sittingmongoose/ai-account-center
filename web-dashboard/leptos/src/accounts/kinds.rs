@@ -63,7 +63,7 @@ pub const KINDS: &[(&str, Kind)] = &[
             "Antigravity CLI, supervised",
             2,
             156,
-            "The dashboard host runs and supervises the CLI login.",
+            "The computer that keeps the login runs the CLI sign-in.",
         ),
     ),
     (

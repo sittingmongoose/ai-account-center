@@ -130,7 +130,9 @@ const SIGNIN_STALE: Duration = Duration::from_secs(30 * 60);
 /// Which tool signs in; each keeps its homes in a folder of its own under the AAC root.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SignInTool {
+    /// A Codex sign-in, staged under `codex-signin`.
     Codex,
+    /// An Antigravity sign-in, staged under `agy-signin`.
     Antigravity,
 }
 

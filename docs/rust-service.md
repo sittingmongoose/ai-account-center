@@ -620,12 +620,11 @@ The M4c reference fixture uses the TypeScript runner for fallback.
   output closes, it sends SIGHUP and SIGTERM, SIGKILL after the grace the agent gave it, and ends
   when the CLI has ended; the agent never kills it. After the CLI's own successful end the relay
   waits for the end of the output or one grace, whichever comes first, so that a child that is
-  still saving keeps its chance. A CLI on this computer gets a terminal from it. A CLI on another
-  computer (Muse) has the same relay there, started without a terminal by the same ssh command; a
-  cut connection ends it too. The agent stops both by closing the relay's input, which a killed
-  agent does as well. Only the Antigravity driver has no relay; the agent sends its group SIGTERM
-  and SIGKILL after the same grace. An agent that has not seen the CLI's end by one and a half
-  graces, or whose relay was ended by others, answers `failed/still_running` to a cancel, and the
+  still saving keeps its chance. A CLI on another computer has the same relay there, started by
+  the same ssh command, and a cut connection ends it too. The Codex CLI gets a terminal from the
+  relay; the Muse and Antigravity CLIs run on pipes. The agent stops both by closing the
+  relay's input, which a killed agent does as well. An agent that has not seen the CLI's end by
+  one and a half graces, or whose relay was ended by others, answers `failed/still_running` to a cancel, and the
   front door answers the page's cancel with that same state. Every job state change is a
   `progress` event carrying the same job DTO; `{"input":"<code>"}` submits the one supervised
   authorization code; `{"cancel":true}` ends the job cancelled and kills the CLI group. The
