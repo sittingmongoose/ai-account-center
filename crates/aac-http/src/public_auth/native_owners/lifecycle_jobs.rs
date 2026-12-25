@@ -871,6 +871,9 @@ exit 1
                 let ssh = json!({"agentTransportSsh":{
                     "identityFile":root.join("fixture-key"),
                     "knownHostsFile":root.join("fixture-known-hosts")}});
+                std::os::unix::fs::DirBuilderExt::mode(&mut std::fs::DirBuilder::new(), 0o700)
+                    .create(root.join("run"))
+                    .unwrap();
                 for (name, text) in [
                     ("fixture-key", "fixture identity".to_owned()),
                     ("fixture-known-hosts", "fixture host pin".to_owned()),
