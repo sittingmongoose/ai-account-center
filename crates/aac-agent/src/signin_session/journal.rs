@@ -395,7 +395,7 @@ fn kill_stray(root: &Path, entry: &Entry) {
             return;
         };
         if let Some(relay) = entry.relay.as_ref()
-            && group_staged_at(relay.pid, &staged)
+            && (relay.still_runs() || group_staged_at(relay.pid, &staged))
         {
             signal_group(
                 relay.pid,
@@ -407,7 +407,7 @@ fn kill_stray(root: &Path, entry: &Entry) {
             );
         }
         if let Some(cli) = entry.cli.as_ref()
-            && group_staged_at(cli.pid, &staged)
+            && (cli.still_runs() || group_staged_at(cli.pid, &staged))
         {
             signal_group(cli.pid, nix::sys::signal::Signal::SIGKILL);
         }
