@@ -815,33 +815,34 @@ case $request in
 esac
 id=$(printf '%s' "$request" | sed -n 's/.*"jobId":"\(job_[0-9a-f]*\)".*/\1/p')
 result() { printf '{"type":"result","protocol":1,"id":"%s","value":%s}\n' "$id" "$1"; }
-mode=add
+word() { printf '%s' "$request" | sed -n "s/.*\"$1\":\"\([^\"]*\)\".*/\1/p"; }
 account=null
-case $request in
-*'"mode":"signin-again"'*) mode=signin-again; account='"codex:fixture"' ;;
-esac
+case $request in *'"accountId":"'*) account="\"$(word accountId)\"" ;; esac
+platform=ubuntu
+case $request in *'"platform":"mac"'*) platform=mac ;; esac
 job() {
-  printf '{"job":{"id":"%s","provider":"codex","kind":"device-code","mode":"%s","accountId":%s,"profileName":"fixture","platform":"ubuntu","state":"%s","verification":null,"result":null,"error":%s,"startedAt":"2026-12-23T00:00:00.000Z","updatedAt":"2026-12-23T00:00:00.000Z","expiresAt":"2026-12-23T00:15:00.000Z"},"installPending":false}' "$id" "$mode" "$account" "$1" "$2"
+  printf '{"job":{"id":"%s","provider":"%s","kind":"%s","mode":"%s","accountId":%s,"profileName":"%s","platform":"%s","state":"%s","verification":null,"result":null,"error":%s,"startedAt":"2026-12-23T00:00:00.000Z","updatedAt":"2026-12-23T00:00:00.000Z","expiresAt":"2026-12-23T00:15:00.000Z"},"installPending":%s}' "$id" "$(word provider)" "$(word kind)" "$(word mode)" "$account" "$(word profileName)" "$platform" "$1" "$2" "$3"
 }
 if [ -f "$here/running" ] && kill -0 "$(cat "$here/running")" 2>/dev/null; then
   result '{"conflict":{"code":"job_running","jobId":null}}'
   exit
 fi
 echo $$ > "$here/running"
-word() { printf '%s' "$request" | sed -n "s/.*\"$1\":\"\([^\"]*\)\".*/\1/p"; }
 if [ -f "$here/approved" ]; then
-  signed_in=null
-  case $request in *'"accountId":"'*) signed_in="\"$(word accountId)\"" ;; esac
-  printf '{"type":"result","protocol":1,"id":"%s","value":{"job":{"id":"%s","provider":"%s","kind":"%s","mode":"%s","accountId":%s,"profileName":"%s","platform":"ubuntu","state":"verifying","verification":null,"result":null,"error":null,"startedAt":"2026-12-23T00:00:00.000Z","updatedAt":"2026-12-23T00:00:00.000Z","expiresAt":"2026-12-23T00:15:00.000Z"},"installPending":true}}\n' "$id" "$id" "$(word provider)" "$(word kind)" "$(word mode)" "$signed_in" "$(word profileName)"
+  result "$(job verifying null true)"
   exit
 fi
-printf '{"type":"progress","protocol":1,"id":"%s","data":%s}\n' "$id" "$(job waiting null)"
+printf '{"type":"progress","protocol":1,"id":"%s","data":%s}\n' "$id" "$(job waiting null false)"
 IFS= read -r control
+if [ -f "$here/succeeds-anyway" ]; then
+  result "$(job verifying null true)"
+  exit
+fi
 if [ -f "$here/silent" ]; then
   exec sleep 100000
 fi
 if [ -f "$here/unconfirmed" ]; then
-  result "$(job failed '{"code":"still_running","message":"fixture"}')"
+  result "$(job failed '{"code":"still_running","message":"fixture"}' false)"
   exit
 fi
 printf '{"type":"failure","protocol":1,"id":"%s","failure":{"cause":"cancelled","reason":null,"detail":"fixture","retry":{"kind":"never"},"at":null}}\n' "$id"
@@ -864,7 +865,9 @@ exit 1
                 let root = folder.path().canonicalize().unwrap();
                 std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).unwrap();
                 let package = tempfile::tempdir().unwrap();
-                let computers = json!({"ubuntu":{"label":"Ubuntu","os":"linux"}}).to_string();
+                let computers = json!({"ubuntu":{"label":"Ubuntu","os":"linux"},
+                    "mac":{"label":"Mac","os":"mac","sshAlias":"fixture-mac"}})
+                .to_string();
                 let agent = package.path().join("fake-agent");
                 aac_test_support::write_executable(&agent, FAKE_AGENT, 0o755).unwrap();
                 let catalog = json!({"artifacts":[{
@@ -928,6 +931,25 @@ exit 1
                         self.native.agents.root(),
                     ),
                 ))
+            }
+
+            async fn muse_flow(&self) -> Flow {
+                use std::os::unix::fs::PermissionsExt;
+                let root = self.native.agents.root().to_owned();
+                let file = root.join("account-usage-sources.json");
+                let sources = json!({"version":1,"sources":[
+                    {"provider":"muse","platform":"mac","sshHost":"fixture-mac"}]});
+                std::fs::write(&file, sources.to_string()).unwrap();
+                std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+                let found = crate::account_usage::producer::recheck::lookup(root, "muse:usage")
+                    .await
+                    .unwrap()
+                    .unwrap();
+                Flow::Muse {
+                    source: Box::new(found.source),
+                    alias: "fixture-mac".into(),
+                    home_id: None,
+                }
             }
 
             fn codex_instance_flow(&self) -> Flow {
@@ -1202,6 +1224,19 @@ exit 1
                     "{step} {answer:?}"
                 );
             }
+        }
+
+        #[tokio::test(flavor = "multi_thread")]
+        async fn a_cancel_as_muses_own_tool_finishes_is_not_reported_as_cancelled() {
+            let mut door = FrontDoor::open();
+            std::fs::write(door.package.path().join("succeeds-anyway"), "").unwrap();
+            let flow = door.muse_flow().await;
+            let id = door.start_flow(flow).await;
+            assert_eq!(door.next(&id).await, ("waiting".into(), None));
+
+            let answer = door.cancel(&id).await;
+
+            assert_eq!(state(&answer), ("failed", Some("write_failed")));
         }
 
         #[tokio::test(flavor = "multi_thread")]

@@ -70,6 +70,7 @@ where
             }
             let _ = effects(step).await;
         }
+        println!("aac-http account maintenance pass done");
     }
 }
 

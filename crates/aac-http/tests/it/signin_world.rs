@@ -432,13 +432,15 @@ impl World {
         }
         let mut dashboard = command.spawn().unwrap();
         let mut lines = BufReader::new(dashboard.stdout.take().unwrap()).lines();
-        within("the listener", async {
+        within("the listener and the first maintenance pass", async {
+            let mut awaited = vec!["public listening on", "account maintenance pass done"];
             while let Some(line) = lines.next_line().await.unwrap() {
-                if line.contains("public listening on") {
+                awaited.retain(|wanted| !line.contains(wanted));
+                if awaited.is_empty() {
                     return;
                 }
             }
-            panic!("the dashboard ended before it listened");
+            panic!("the dashboard ended before it was ready");
         })
         .await;
         tokio::spawn(async move { while let Ok(Some(_)) = lines.next_line().await {} });

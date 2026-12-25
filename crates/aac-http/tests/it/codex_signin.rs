@@ -130,19 +130,3 @@ async fn codex_cancel_while_the_sign_in_is_being_saved_keeps_what_the_install_sa
         }
     }
 }
-
-#[tokio::test]
-async fn muse_cancel_after_the_tool_has_signed_in_is_not_reported_as_cancelled() {
-    let mut world = World::open(LoginOn::AnotherComputer).await;
-    let _ended = end_of_the_program_holding(&world.login_home.join("alive"));
-    let held = world.hold_the_answer_to("muse-login-identity");
-    let id = world.waiting_for_the_code("muse:usage").await;
-    world.approve().await;
-    held.arrived().await;
-
-    world.cancel_while_saving(&id).await;
-    held.deliver().await;
-    let job = world.job(&id, &["succeeded", "cancelled", "failed"]).await;
-
-    assert_eq!(job["error"]["code"], "write_failed", "{job}");
-}
