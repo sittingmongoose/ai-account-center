@@ -1,5 +1,5 @@
 use super::{
-    HASH_RE, SUBJECT_RE, SpecialEnv, StrictErr, agy_candidate, agy_identity, agy_native,
+    AGY_NATIVE, HASH_RE, SUBJECT_RE, SpecialEnv, StrictErr, agy_candidate, agy_identity, agy_native,
     strict_path, strict_read,
 };
 use crate::failover_additional::desktop::{
@@ -70,7 +70,7 @@ impl IdentityTransport for GoogleUserinfo {
 }
 
 struct Login {
-    folder: String,
+    folder: Option<String>,
     raw: Vec<u8>,
     value: Value,
 }
@@ -119,36 +119,40 @@ struct Proof {
 }
 
 fn logins(home: &Path, tracker: &mut ReadTracker) -> Vec<Login> {
-    let directory = match strict_path(home, Path::new(HOMES)) {
-        Ok(directory) => directory,
-        Err(StrictErr::Missing) => return Vec::new(),
+    let mut found = Vec::new();
+    let mut folders = match strict_path(home, Path::new(HOMES)) {
+        Ok(directory) => match fs::read_dir(&directory) {
+            Ok(entries) => {
+                let mut folders = Vec::new();
+                for entry in entries {
+                    let Ok(entry) = entry else {
+                        tracker.record_failure();
+                        return Vec::new();
+                    };
+                    if let Some(name) = entry.file_name().to_str()
+                        && HASH_RE.is_match(name)
+                    {
+                        folders.push(name.to_owned());
+                    }
+                }
+                folders
+            }
+            Err(_) => {
+                tracker.record_failure();
+                return Vec::new();
+            }
+        },
+        Err(StrictErr::Missing) => Vec::new(),
         Err(StrictErr::Failed) => {
             tracker.record_failure();
             return Vec::new();
         }
     };
-    let Ok(entries) = fs::read_dir(&directory) else {
-        tracker.record_failure();
-        return Vec::new();
-    };
-    let mut folders = Vec::new();
-    for entry in entries {
-        let Ok(entry) = entry else {
-            tracker.record_failure();
-            return Vec::new();
-        };
-        if let Some(name) = entry.file_name().to_str()
-            && HASH_RE.is_match(name)
-        {
-            folders.push(name.to_owned());
-        }
-    }
     folders.sort();
     if folders.len() > MAX_FOLDERS {
         tracker.record_failure();
         folders.truncate(MAX_FOLDERS);
     }
-    let mut found = Vec::new();
     for folder in folders {
         let relative = Path::new(HOMES).join(&folder).join(TOKEN);
         match strict_read(home, &relative, 16_384) {
@@ -157,7 +161,25 @@ fn logins(home: &Path, tracker: &mut ReadTracker) -> Vec<Login> {
                 break;
             }
             Ok(raw) => match decode_strict_json_object(&raw) {
-                Some(value) => found.push(Login { folder, raw, value }),
+                Some(value) => found.push(Login {
+                    folder: Some(folder),
+                    raw,
+                    value,
+                }),
+                None => tracker.record_failure(),
+            },
+            Err(StrictErr::Missing) => {}
+            Err(StrictErr::Failed) => tracker.record_failure(),
+        }
+    }
+    if found.len() < MAX_LOGINS {
+        match strict_read(home, Path::new(AGY_NATIVE), 16_384) {
+            Ok(raw) => match decode_strict_json_object(&raw) {
+                Some(value) => found.push(Login {
+                    folder: None,
+                    raw,
+                    value,
+                }),
                 None => tracker.record_failure(),
             },
             Err(StrictErr::Missing) => {}
@@ -165,6 +187,33 @@ fn logins(home: &Path, tracker: &mut ReadTracker) -> Vec<Login> {
         }
     }
     found
+}
+
+/// The account of `agy`'s own login, confirmed by the same step as a T3 login: Google's answer
+/// about the token the file holds, matched against the e-mail the file names. `None` while that
+/// login is unconfirmed, so a reader can say so instead of guessing from the file.
+pub(crate) fn native_confirmed(
+    home: &Path,
+    now_ms: f64,
+) -> Option<(String, String, String)> {
+    let raw = strict_read(home, Path::new(AGY_NATIVE), 16_384).ok()?;
+    let login = Login {
+        folder: None,
+        value: decode_strict_json_object(&raw)?,
+        raw,
+    };
+    let proofs = read_proofs(home).ok()?;
+    let proof = login.proof(&proofs, now_ms)?;
+    Some((
+        proof.email.clone(),
+        proof.subject.clone(),
+        proof.verified_at.clone(),
+    ))
+}
+
+pub(crate) fn native_identity(home: &Path, env: &SpecialEnv<'_>) -> Option<(String, String)> {
+    let (email, subject, _) = native_confirmed(home, now_unix_secs(env.now_secs) * 1000.0)?;
+    agy_identity(Some(&json!(email)), Some(&json!(subject)))
 }
 
 pub(crate) fn agy_token(value: &Value) -> Option<String> {
@@ -398,7 +447,7 @@ impl Account {
 
 pub(crate) async fn account_of(home: &Path, env: &SpecialEnv<'_>, raw: &[u8]) -> Option<Account> {
     let login = Login {
-        folder: String::new(),
+        folder: None,
         raw: raw.to_vec(),
         value: decode_strict_json_object(raw)?,
     };
@@ -440,7 +489,11 @@ pub(crate) fn unconfirmed_folder_of(home: &Path, email: &str, identity: &str) ->
     let proofs = read_proofs(home).ok()?;
     logins(home, &mut ReadTracker::default())
         .into_iter()
-        .filter(|login| login.credential().is_some() && login.email().as_deref() == Some(email))
+        .filter(|login| {
+            login.folder.is_some()
+                && login.credential().is_some()
+                && login.email().as_deref() == Some(email)
+        })
         .filter_map(|login| {
             let confirmed_as = login
                 .key()
@@ -448,9 +501,10 @@ pub(crate) fn unconfirmed_folder_of(home: &Path, email: &str, identity: &str) ->
                 .and_then(|proof| {
                     agy_identity(Some(&json!(proof.email)), Some(&json!(proof.subject)))
                 });
+            let folder = login.folder?;
             match confirmed_as {
                 Some((_, key)) if key != identity => None,
-                confirmed => Some(((confirmed.is_none(), locator(&login.folder)), login.folder)),
+                confirmed => Some(((confirmed.is_none(), locator(&folder)), folder)),
             }
         })
         .min()
@@ -473,6 +527,9 @@ pub(super) fn candidates(
     let now_ms = now_unix_secs(env.now_secs) * 1000.0;
     let mut out = Vec::new();
     for login in found {
+        let Some(folder) = login.folder.clone() else {
+            continue;
+        };
         let (Some(mut credential), Some(proof)) =
             (login.credential(), login.proof(&proofs, now_ms))
         else {
@@ -487,7 +544,7 @@ pub(super) fn candidates(
         };
         credential.email = Some(identity.0.clone());
         let mut candidate = agy_candidate(
-            &format!("t3:{}", login.folder),
+            &format!("t3:{folder}"),
             vec!["t3".to_owned()],
             identity,
             sha256_hex(&login.raw),
@@ -680,6 +737,130 @@ mod tests {
             "an expired token is still renewed before Google is asked"
         );
         assert_eq!(google.asked(), ["access-soon", "access-renewed"]);
+    }
+
+    fn agys_own_login(home: &Path, access: &str, refresh: &str, expiry: &str) -> PathBuf {
+        let folder = home.join(".gemini").join("antigravity-cli");
+        fs::create_dir_all(&folder).expect("agy home");
+        let file = folder.join("antigravity-oauth-token");
+        let body = json!({
+            "auth_method": "consumer",
+            "id_token_email": "Person@Example.com",
+            "token": {
+                "access_token": access,
+                "refresh_token": refresh,
+                "token_type": "Bearer",
+                "expiry": expiry,
+                "expires_in": 3599
+            }
+        });
+        fs::write(&file, body.to_string()).expect("agy sign-in");
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).expect("private sign-in");
+        file
+    }
+
+    fn of_the_selectors<'a>(found: &'a InventoryResult, selector: &str) -> Vec<&'a Value> {
+        found
+            .candidates
+            .iter()
+            .filter(|candidate| {
+                candidate["selectors"]
+                    .as_array()
+                    .is_some_and(|selectors| selectors.iter().any(|each| each == selector))
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn agys_own_login_is_listed_once_google_confirms_its_account() {
+        let (_dir, home) = fixture_home();
+        agys_own_login(&home, "access-own", "refresh-own", LATER);
+        let google = Google::new(vec![(
+            "access-own",
+            person("1234", "person@example.com", true),
+        )]);
+        let env = SpecialEnv {
+            now_secs: Some(NOW),
+            identity: Some(&google),
+            ..SpecialEnv::default()
+        };
+        prove(&home, &env).await;
+
+        let found = listed(&home, &env);
+        let discover = of_the_selectors(&found, "discover");
+        assert_eq!(discover.len(), 1, "agy's own login is listed: {found:?}");
+        assert_eq!(discover[0]["identity"], person_identity());
+        assert_eq!(discover[0]["email"], "person@example.com");
+        assert_eq!(found.read_failures, 0, "{found:?}");
+    }
+
+    #[tokio::test]
+    async fn agys_own_login_google_does_not_confirm_is_said_not_guessed() {
+        let (_dir, home) = fixture_home();
+        agys_own_login(&home, "access-own", "refresh-own", LATER);
+        let google = Google::new(vec![(
+            "access-own",
+            person("9999", "another@example.com", true),
+        )]);
+        let env = SpecialEnv {
+            now_secs: Some(NOW),
+            identity: Some(&google),
+            ..SpecialEnv::default()
+        };
+        prove(&home, &env).await;
+
+        let found = listed(&home, &env);
+        assert_eq!(
+            found.candidates.len(),
+            0,
+            "an unconfirmed login is never listed: {found:?}"
+        );
+        assert!(
+            found.read_failures > 0,
+            "and the reading says so: {found:?}"
+        );
+        assert!(
+            found.incomplete_selectors.contains(&"discover".to_owned()),
+            "the discover reading is incomplete, not silently empty: {found:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_t3_login_and_agys_own_of_one_account_are_one_account() {
+        let (_dir, home) = fixture_home();
+        sign_in(&home, "access-t3", "refresh-t3", LATER);
+        agys_own_login(&home, "access-own", "refresh-own", LATER);
+        let google = Google::new(vec![
+            ("access-t3", person("1234", "person@example.com", true)),
+            ("access-own", person("1234", "person@example.com", true)),
+        ]);
+        let env = SpecialEnv {
+            now_secs: Some(NOW),
+            identity: Some(&google),
+            ..SpecialEnv::default()
+        };
+        prove(&home, &env).await;
+
+        let found = listed(&home, &env);
+        let identity = person_identity()["key"].as_str().expect("key").to_owned();
+        let logins = crate::failover_special::antigravity_logins_of(&found.candidates, &identity);
+        assert_eq!(logins.len(), 2, "both logins of the one account: {found:?}");
+        assert!(
+            logins
+                .iter()
+                .all(|login| login["identity"] == person_identity()),
+            "one account, not two: {logins:?}"
+        );
+        assert_eq!(
+            logins[0]["selectors"],
+            json!(["t3"]),
+            "the reading takes T3's own login first: {logins:?}"
+        );
+        assert_eq!(
+            logins[1]["selectors"],
+            json!(["discover"]),
+            "and agy's own last: {logins:?}"
+        );
     }
 
     #[tokio::test]

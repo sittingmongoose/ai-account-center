@@ -134,6 +134,10 @@ if discards:
 sys.exit(status)
 "#;
 
+/// These restart tests give the dashboard its own process numbers, and a computer that forbids user
+/// namespaces fails them here. The message names the need and the setting, and the test never skips.
+const USER_NAMESPACES_NEEDED: &str = "the dashboard was not ready: these restart tests give it its own process numbers, which need user namespaces; Linux allows them again with kernel.apparmor_restrict_unprivileged_userns=0, and a computer that forbids them fails here";
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Numbering {
     AsBefore,
@@ -232,7 +236,14 @@ impl Launch {
         }
         let mut dashboard = command.spawn().unwrap();
         let mut lines = BufReader::new(dashboard.stdout.take().unwrap()).lines();
-        within("the listener and the first maintenance pass", async {
+        let (waiting_for, not_ready) = match self.numbering {
+            Some(_) => (USER_NAMESPACES_NEEDED, USER_NAMESPACES_NEEDED),
+            None => (
+                "the listener and the first maintenance pass",
+                "the dashboard ended before it was ready",
+            ),
+        };
+        within(waiting_for, async {
             let mut awaited = vec!["public listening on", "account maintenance pass done"];
             while let Some(line) = lines.next_line().await.unwrap() {
                 awaited.retain(|wanted| !line.contains(wanted));
@@ -240,7 +251,7 @@ impl Launch {
                     return;
                 }
             }
-            panic!("the dashboard ended before it was ready");
+            panic!("{not_ready}");
         })
         .await;
         tokio::spawn(async move { while let Ok(Some(_)) = lines.next_line().await {} });

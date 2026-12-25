@@ -9,6 +9,7 @@
 //! Windows `spawn` refuses before any child starts, so those pieces are unused there.
 #![cfg_attr(not(unix), allow(dead_code))]
 
+use aac_files::profile_writes::ProcessMark;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -494,6 +495,27 @@ pub fn signal_group(pgid: u32, signal: nix::sys::signal::Signal) -> bool {
     }
 }
 
+/// Whether the group `pgid` is the recorded program's own: a group id is not given to another
+/// program while the group still holds one, so a live group of that number in the recorded boot,
+/// with no other program holding the number, is the group the recorded program started. Where the
+/// mark carries no boot id there is no proof and the answer is no.
+#[cfg(unix)]
+pub fn group_of_mark_alive(pgid: u32, mark: &ProcessMark) -> bool {
+    if !group_alive(pgid) {
+        return false;
+    }
+    if mark.still_runs() {
+        return true;
+    }
+    if ProcessMark::of(pgid).still_runs() {
+        return false;
+    }
+    match (mark.boot_id.as_deref(), aac_files::profile_writes::recorded_boot_id()) {
+        (Some(recorded), Some(here)) => recorded == here,
+        _ => false,
+    }
+}
+
 /// Whether a process group still exists (`killpg` with no signal).
 #[cfg(unix)]
 pub fn group_alive(pgid: u32) -> bool {
@@ -501,22 +523,6 @@ pub fn group_alive(pgid: u32) -> bool {
         Ok(pid) => nix::sys::signal::killpg(nix::unistd::Pid::from_raw(pid), None).is_ok(),
         Err(_) => false,
     }
-}
-
-/// Whether one process still exists (`kill` with no signal).
-#[cfg(unix)]
-pub fn process_alive(pid: u32) -> bool {
-    match i32::try_from(pid) {
-        Ok(pid) => nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid), None).is_ok(),
-        Err(_) => false,
-    }
-}
-
-/// Sessions never start on this platform (the TS runner's platforms are ubuntu and mac);
-/// a journaled entry is left alone rather than recovered by a guess.
-#[cfg(not(unix))]
-pub fn process_alive(_pid: u32) -> bool {
-    true
 }
 
 #[cfg(test)]
@@ -659,7 +665,7 @@ mod tests {
         let sleep_pid = sleep_pid.expect("the shell wrote its sleep pid");
         let mut leftover = CliGroupOnFailure::new(sleep_pid);
         assert!(
-            process_alive(sleep_pid),
+            ProcessMark::of(sleep_pid).still_runs(),
             "the sleep is running before the kill: {sleep_pid}"
         );
         #[cfg(target_os = "linux")]
@@ -691,11 +697,11 @@ mod tests {
         }
         assert!(exit.is_some(), "relay did not exit after kill");
         let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(30);
-        while process_alive(sleep_pid) && tokio::time::Instant::now() < deadline {
+        while ProcessMark::of(sleep_pid).still_runs() && tokio::time::Instant::now() < deadline {
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
         assert!(
-            !process_alive(sleep_pid),
+            !ProcessMark::of(sleep_pid).still_runs(),
             "the sleep outlived the group kill: {sleep_pid} still running"
         );
         leftover.disarm();

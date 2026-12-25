@@ -7,7 +7,7 @@
 
 use aac_files::antigravity_store::{
     AuthErrorKind, MaskedCredentialState, PrivateCredential, SecureFileStore, UbuntuBackendProbe,
-    UbuntuFileStore, execute_native_bytes, execute_native_packet, local_identity,
+    UbuntuFileStore, execute_native_bytes, execute_native_packet,
     masked_credential_state, parse_credential, parse_strict_json_object, probe_ubuntu_backend_at,
     read_masked_credential, runtime_health, sha256_hex,
 };
@@ -138,30 +138,6 @@ fn parse_credential_accepts_the_login_as_agy_writes_it() {
     }
 }
 
-#[test]
-fn local_identity_reads_the_id_token_claims_without_google() {
-    let raw = sample_cred("acc-1", "ref-1", "2026-11-26T22:00:00Z");
-    let cred = PrivateCredential::new(raw).unwrap();
-    let now_ms = 1_795_728_000_000i64;
-    let id = local_identity(&cred, now_ms).unwrap();
-    assert_eq!(id.email, "alice@example.com");
-    assert_eq!(id.subject, "998877");
-    assert_eq!(id.source, "native-runtime");
-    assert_eq!(id.authority, "Antigravity token file");
-    assert!(!format!("{id:?}").contains("998877"));
-    assert_eq!(
-        id.identity_key(),
-        sha256_hex(br#"["antigravity","alice@example.com","998877"]"#)
-    );
-
-    let expired =
-        PrivateCredential::new(sample_cred("acc-1", "ref-1", "2020-01-01T00:00:00Z")).unwrap();
-    assert_eq!(
-        local_identity(&expired, now_ms).unwrap_err().kind,
-        AuthErrorKind::NeedsSignIn
-    );
-}
-
 #[cfg(target_os = "linux")]
 #[test]
 fn secure_file_store_install_rollback_and_race_preservation() {
@@ -262,9 +238,8 @@ fn native_credential_worker_protocol_round_trip() {
         locked_matches: 0,
     };
     let store = UbuntuFileStore::with_probe(dir.path(), ok_probe);
-    let now_ms = 1_795_728_000_000i64;
 
-    let read = execute_native_packet(&json!({"operation": "read"}), &store, now_ms).unwrap();
+    let read = execute_native_packet(&json!({"operation": "read"}), &store).unwrap();
     assert_eq!(read["format"], "antigravity-consumer-json");
     assert_eq!(read["revision"], sha256_hex(&raw_a));
     assert_eq!(
@@ -275,17 +250,16 @@ fn native_credential_worker_protocol_round_trip() {
     );
 
     let bound =
-        execute_native_packet(&json!({"operation": "bind-current"}), &store, now_ms).unwrap();
-    assert_eq!(bound["email"], "alice@example.com");
-    assert_eq!(bound["subject"], "998877");
+        execute_native_packet(&json!({"operation": "bind-current"}), &store).unwrap();
     assert_eq!(bound["credentialCurrent"], true);
+    assert_eq!(bound["credentialFingerprint"], sha256_hex(&raw_a));
     assert_eq!(bound["nativeSnapshotIdentity"].as_array().unwrap().len(), 4);
+    assert!(bound.get("email").is_none(), "a bound file names no account");
 
     assert!(
         execute_native_bytes(
             br#"{"operation":"read","operation":"read"}"#,
-            &store,
-            now_ms
+            &store
         )
         .is_err()
     );
@@ -296,7 +270,7 @@ fn native_credential_worker_protocol_round_trip() {
         "expectedFingerprint": sha256_hex(&raw_a),
     });
     let installed: Value = serde_json::from_slice(
-        &execute_native_bytes(&serde_json::to_vec(&install_req).unwrap(), &store, now_ms).unwrap(),
+        &execute_native_bytes(&serde_json::to_vec(&install_req).unwrap(), &store).unwrap(),
     )
     .unwrap();
     assert_eq!(installed["installedFingerprint"], sha256_hex(&raw_b));
@@ -307,7 +281,7 @@ fn native_credential_worker_protocol_round_trip() {
         "receipt": installed["rollbackState"],
         "previousCredentialBase64": STANDARD.encode(&raw_a),
     });
-    let restored = execute_native_packet(&rb_req, &store, now_ms).unwrap();
+    let restored = execute_native_packet(&rb_req, &store).unwrap();
     assert_eq!(restored["restored"], true);
 }
 

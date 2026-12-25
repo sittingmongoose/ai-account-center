@@ -109,7 +109,9 @@ async fn run_with(args: &Value, env: &SpecialEnv<'_>) -> Result<Value, Failure> 
         Action::Prepare => signin.prepare(),
         Action::Install => {
             let answer = signin.install(env).await;
-            let _ = signin.discard();
+            if signin.discard().is_err() {
+                eprintln!("{}", aac_core::signin::LEFT_STAGED_HOME);
+            }
             Ok(answer.unwrap_or_else(refused))
         }
         Action::Discard => {

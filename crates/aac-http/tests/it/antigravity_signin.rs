@@ -282,6 +282,47 @@ async fn antigravity_signin_on_a_computer_without_agy_says_so() {
 }
 
 #[tokio::test]
+async fn antigravity_clean_up_that_cannot_finish_is_logged_once_without_a_path() {
+    let mut world = World::open(LoginOn::AnotherComputer).await;
+    world.google_answers_for(AGY_EMAIL, "new");
+    let ended = end_of_the_program_holding(&world.login_home.join("alive"));
+    let id = world.antigravity_waiting_for_the_code().await;
+    world.paste(&id, "good-code").await;
+    world.job(&id, &["succeeded"]).await;
+    within("the program's end", ended).await.unwrap();
+
+    world.stop_the_dashboard().await;
+    fs::write(world.scope.join("unreachable"), "").expect("the computer stops answering");
+    world.start_the_dashboard().await;
+
+    let current = world.ccs.join("logs/current.jsonl");
+    let logged = |entry: &Value| {
+        entry["level"] == "warn" && entry["message"] == aac_core::signin::LEFT_STAGED_HOME
+    };
+    let mut found = Vec::new();
+    for _ in 0..120 {
+        found = fs::read_to_string(&current)
+            .unwrap_or_default()
+            .lines()
+            .map(|line| serde_json::from_str(line).expect("every log line is one JSON entry"))
+            .collect();
+        if found.iter().any(logged) {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+    }
+    let said: Vec<&Value> = found.iter().filter(|entry| logged(entry)).collect();
+    assert_eq!(said.len(), 1, "one line about the clean-up in {found:#?}");
+    let line = said[0].to_string();
+    for leaked in ["/", "@", "alpha", AGY_EMAIL] {
+        assert!(
+            !line.contains(leaked),
+            "the line holds no path, address or name: {line}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn antigravity_add_saves_a_new_profile_and_leaves_the_logins_there_alone() {
     let mut world = World::open(LoginOn::AnotherComputer).await;
     world.google_answers_for("second@example.test", "second");

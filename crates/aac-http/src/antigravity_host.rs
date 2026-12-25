@@ -117,8 +117,14 @@ impl Host {
                 return Some(cached.identity.clone());
             }
         }
-        let (credential, _) = self.read_native_credential()?;
-        let identity = self.validate_credential(&credential)?;
+        let confirmed =
+            aac_agent::failover_special::confirmed_native_login(&self.home, now as f64)?;
+        let identity = LiveIdentity::from_value(&serde_json::json!({
+            "email": confirmed.email,
+            "subject": confirmed.subject,
+            "verifiedAt": confirmed.verified_at,
+            "source": "provider-userinfo",
+        }))?;
         if file_identity(&self.home)? != key {
             return None;
         }
@@ -144,15 +150,12 @@ impl Host {
     }
 
     pub(crate) fn validate_credential(&self, credential: &[u8]) -> Option<LiveIdentity> {
-        let cred =
-            aac_files::antigravity_store::PrivateCredential::new(credential.to_vec()).ok()?;
-        let now_ms = i64::try_from(aac_core::UtcMs::now().ok()?.get()).ok()?;
-        let verified = aac_files::antigravity_store::local_identity(&cred, now_ms).ok()?;
+        let confirmed = confirm_on_a_runtime(&self.home, credential)?;
         LiveIdentity::from_value(&serde_json::json!({
-            "email": verified.email,
-            "subject": verified.subject,
-            "verifiedAt": verified.verified_at,
-            "source": verified.source,
+            "email": confirmed.email,
+            "subject": confirmed.subject,
+            "verifiedAt": confirmed.verified_at,
+            "source": "provider-userinfo",
         }))
     }
 
@@ -234,6 +237,23 @@ impl Host {
                 .get_accounts(&read, &mut collect, &mut guard.cooldowns, refresh),
         )
     }
+}
+
+/// The account of one raw login, confirmed with Google by the page's own confirm step. The CLI
+/// runs outside the dashboard's runtime, so the answer is awaited on a runtime of its own.
+fn confirm_on_a_runtime(
+    home: &Path,
+    credential: &[u8],
+) -> Option<aac_agent::failover_special::ConfirmedAccount> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .ok()?;
+    runtime.block_on(aac_agent::failover_special::confirm_login_account(
+        home,
+        credential,
+        &aac_agent::failover_special::SpecialEnv::default(),
+    ))
 }
 
 fn read_credential_bytes(

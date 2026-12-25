@@ -556,22 +556,24 @@ fn saved_profiles(ccs_dir: &Path, tracker: &mut ReadTracker) -> Vec<Value> {
     result
 }
 
-fn discover_antigravity(home: &Path, tracker: &mut ReadTracker) -> Vec<Value> {
+fn discover_antigravity(home: &Path, env: &SpecialEnv<'_>, tracker: &mut ReadTracker) -> Vec<Value> {
     let mut result = Vec::new();
     match strict_read(home, Path::new(AGY_NATIVE), 16_384) {
         Ok(raw) => match decode_strict_json_object(&raw) {
-            Some(value) => {
-                if let (Some(cred), Some(ident)) = (agy_native(&value), agy_hint(&value)) {
-                    result.push(agy_candidate(
+            Some(value) => match agy_native(&value) {
+                Some(cred) => match t3::native_identity(home, env) {
+                    Some(ident) => result.push(agy_candidate(
                         "native",
                         vec!["discover".to_owned()],
                         ident,
                         sha256_hex(&raw),
                         cred,
                         None,
-                    ));
-                }
-            }
+                    )),
+                    None => tracker.record_failure(),
+                },
+                None => {}
+            },
             None => tracker.record_failure(),
         },
         Err(StrictErr::Missing) => {}
@@ -777,8 +779,9 @@ pub fn inventory_with(
             let mut out = tracker.attribute(&["antigravity-profile:*".to_owned()], |t| {
                 saved_profiles(&ccs, t)
             });
-            let disc =
-                tracker.attribute(&["discover".to_owned()], |t| discover_antigravity(home, t));
+            let disc = tracker.attribute(&["discover".to_owned()], |t| {
+                discover_antigravity(home, env, t)
+            });
             out.extend(disc);
             out.extend(tracker.attribute(&["t3".to_owned()], |t| t3::candidates(home, env, t)));
             out
@@ -793,6 +796,48 @@ pub fn inventory_with(
         incomplete_selectors: tracker.incomplete_selectors(),
         read_failures: tracker.total_failures(),
     }
+}
+
+/// One account as the confirm step leaves it: the e-mail and subject Google answered with, and
+/// when that answer was taken.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConfirmedAccount {
+    /// The canonical (lower-case) e-mail.
+    pub email: String,
+    /// Google's stable subject for the account.
+    pub subject: String,
+    /// When the answer was taken, as the stored ISO word.
+    pub verified_at: String,
+}
+
+/// The account this computer's own `agy` login belongs to, as the confirm step last answered for
+/// it. `None` while that login is unconfirmed, so a reader can say so instead of reading the
+/// e-mail the file names.
+pub fn confirmed_native_login(home: &Path, now_ms: f64) -> Option<ConfirmedAccount> {
+    let (email, subject, verified_at) = t3::native_confirmed(home, now_ms)?;
+    Some(ConfirmedAccount {
+        email,
+        subject,
+        verified_at,
+    })
+}
+
+/// The account one raw login belongs to, confirmed with Google by the same step a page sign-in's
+/// account goes through, and stored for the login found on this computer.
+pub async fn confirm_login_account(
+    home: &Path,
+    raw: &[u8],
+    env: &SpecialEnv<'_>,
+) -> Option<ConfirmedAccount> {
+    if parse_special_provider("antigravity") != Some(ProviderId::Antigravity) {
+        return None;
+    }
+    let account = t3::account_of(home, env, raw).await?;
+    Some(ConfirmedAccount {
+        email: account.email,
+        subject: account.subject,
+        verified_at: account.verified_at,
+    })
 }
 
 /// Confirm, with the provider, the accounts of sign-ins that local files do not name.

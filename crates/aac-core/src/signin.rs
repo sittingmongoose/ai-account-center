@@ -3,6 +3,9 @@ use serde_json::{Value, json};
 
 /// The step a Windows Claude Desktop login needs after its key store changed.
 pub const CLAUDE_DESKTOP_UNREADABLE_STEP: &str = "Open Claude desktop on that computer once";
+/// The one line a sign-in writes when its private staged home could not be removed.
+pub const LEFT_STAGED_HOME: &str =
+    "a sign-in clean-up did not finish here; its private staged home stays until the next sign-in sweeps it";
 
 /// The job error codes (`SignInJobErrorCode`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
