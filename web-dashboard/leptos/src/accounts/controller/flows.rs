@@ -7,23 +7,19 @@ use super::{
 };
 use serde_json::{Value, json};
 
-/// What a Re-check answers, from the answered row: a refused key asks for the key in the row's own
-/// words, and only a row with no refused credential asks for a sign-in.
 pub(super) fn recheck_words(account: &Value, there: &str) -> String {
     if account.is_null() {
         return format!("No reading. Sign in{there}, then re-check.");
     }
     let (word, step) = crate::words::account_word(text(account, "status"), text(account, "badge"));
     let sentence = text(account, "message");
-    match step {
-        aac_api::words::NextStep::ReplaceKey if !sentence.is_empty() => {
-            format!("{word}. {sentence}")
-        }
-        aac_api::words::NextStep::ReplaceKey => word.to_string(),
-        aac_api::words::NextStep::Nothing | aac_api::words::NextStep::SignIn => {
-            format!("{word}. Sign in{there}, then re-check.")
-        }
+    if !sentence.is_empty() {
+        return format!("{word}. {sentence}");
     }
+    if step == aac_api::words::NextStep::ReplaceKey {
+        return word.to_string();
+    }
+    format!("{word}. Sign in{there}, then re-check.")
 }
 
 impl Controller {

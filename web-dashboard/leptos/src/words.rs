@@ -53,8 +53,6 @@ pub fn parsed(value: &str) -> Option<f64> {
     (!ms.is_nan()).then_some(ms)
 }
 
-/// The word an account's row shows and the step it asks for, from the whole row: a badge (a refused
-/// credential's word) wins over the status, which alone cannot tell a key from a sign-in.
 pub fn account_word<'a>(status: &str, badge: &'a str) -> (&'a str, aac_api::words::NextStep) {
     match aac_api::words::next_step(status, badge) {
         aac_api::words::NextStep::ReplaceKey => (badge, aac_api::words::NextStep::ReplaceKey),

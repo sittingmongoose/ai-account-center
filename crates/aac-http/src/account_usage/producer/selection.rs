@@ -232,7 +232,6 @@ fn cursor_answer(state: &str) -> Option<&'static str> {
     match state {
         "read" => None,
         "key_rejected" => Some("needs_sign_in"),
-        "rate_limited" => Some("rate_limited"),
         _ => Some("provider_error"),
     }
 }
@@ -579,7 +578,7 @@ impl Producer {
         let accepted = answer_code.is_none()
             && valid("totalPercentUsed").is_some()
             && valid("autoPercentUsed").is_some();
-        let refused = if accepted {
+        let refused = if answer_code.is_none() {
             None
         } else if answer["state"] == "key_rejected" {
             Some("cursor_key")
@@ -625,8 +624,11 @@ impl Producer {
             row["message"] = json!("Cursor quota could not be read.");
         }
         if let Some(fingerprint) = fingerprint {
-            let record = json!({"version":1,"fingerprint":fingerprint,"checkedAt":at,
-                "refusedWord":refused,"account":row});
+            let mut record = json!({"version":1,"fingerprint":fingerprint,"checkedAt":at,
+                "account":row});
+            if let Some(word) = refused {
+                record["refusedWord"] = json!(word);
+            }
             let _ = crate::collection_cache::write(
                 &self.owners,
                 &self.root,
