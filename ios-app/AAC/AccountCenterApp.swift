@@ -227,6 +227,7 @@ private struct DashboardView: View {
         .toolbarColorScheme(pageHoldsTheClock ? .dark : nil, for: .statusBar)
         .statusBarHidden(dashboard.sceneCovers)
         .onChange(of: scenePhase, initial: true) { dashboard.phaseChanged(scenePhase) }
+        .task { await dashboard.followNetwork() }
         .onDisappear { dashboard.shutdown() }
         .fullScreenCover(item: $dashboard.window) { window in
             DashboardView(origin: dashboard.origin, opened: window, cameraAllowed: .constant(false)) { dashboard.window = nil }

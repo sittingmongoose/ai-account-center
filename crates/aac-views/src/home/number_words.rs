@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 use crate::home::Ctx;
 use crate::home::windows::unit_amount;
 use crate::js::{Fmt, Ranks, STYLES, Zone};

@@ -128,6 +128,80 @@ func checkPageControls() {
     precondition(PageLayout(offering: []) == .aboveBar)
 }
 
+func checkPageRecovery() {
+    typealias Recovery = PageRecovery<String>
+    func open(on network: String?) -> Recovery {
+        var page = Recovery()
+        page.started()
+        precondition(!page.reopensAfter(active: true), "An app that just started loads its page once")
+        precondition(!page.reopensAfter(network: network), "The first word about the network changes nothing")
+        return page
+    }
+
+    var closedAway = open(on: "home")
+    precondition(!closedAway.reopensAfter(active: false))
+    precondition(closedAway.closed() == .wait, "A page closed in the background shows no error")
+    precondition(closedAway.reopensAfter(active: true), "The page opens again when the app comes back")
+    closedAway.started()
+    precondition(!closedAway.reopensAfter(active: true) && !closedAway.reopensAfter(network: "home"))
+    precondition(closedAway.closed() == .show, "A page that closes again right after its return shows the error")
+    precondition(!closedAway.reopensAfter(network: "mobile"), "A new network does not bring back a page that keeps closing")
+    precondition(!closedAway.reopensAfter(active: false) && closedAway.reopensAfter(active: true))
+
+    var toldLate = open(on: "home")
+    precondition(!toldLate.reopensAfter(active: false) && !toldLate.reopensAfter(active: true), "A page that is still there stays")
+    precondition(toldLate.closed() == .reopen, "The word about a closed page may come after the return")
+    toldLate.started()
+    precondition(toldLate.closed() == .show)
+
+    var failedAway = open(on: "home")
+    precondition(!failedAway.reopensAfter(active: false))
+    precondition(failedAway.unreachable() == .wait, "A load cut off in the background shows no error")
+    precondition(failedAway.reopensAfter(active: true))
+    failedAway.started()
+    precondition(failedAway.unreachable() == .show, "A server that does not answer after the return is an error")
+    precondition(!failedAway.reopensAfter(active: false) && !failedAway.reopensAfter(network: "mobile"), "Nothing loads while the app is away")
+    precondition(failedAway.reopensAfter(active: true))
+
+    var silent = open(on: "home")
+    precondition(silent.unreachable() == .show, "A server that does not answer at the start is an error")
+
+    var cutOff = open(on: "home")
+    precondition(!cutOff.reopensAfter(active: false) && !cutOff.reopensAfter(active: true))
+    precondition(cutOff.unreachable() == .reopen, "A load that began before the app left gets a new start")
+    cutOff.started()
+    precondition(cutOff.unreachable() == .show)
+
+    var offline = open(on: nil)
+    precondition(offline.unreachable() == .show, "Without a network the error is shown")
+    precondition(!offline.reopensAfter(network: nil))
+    precondition(offline.reopensAfter(network: "mobile"), "The page opens as soon as there is a network")
+    offline.started()
+    precondition(offline.unreachable() == .show && !offline.reopensAfter(network: "mobile"), "One try for each network")
+    precondition(offline.reopensAfter(network: "home"))
+    offline.started()
+    precondition(!offline.reopensAfter(network: nil) && !offline.reopensAfter(network: "home"), "An open page ignores the network")
+
+    var toldAfterTheDrop = open(on: "home")
+    precondition(!toldAfterTheDrop.reopensAfter(network: nil))
+    precondition(toldAfterTheDrop.unreachable() == .show)
+    precondition(toldAfterTheDrop.reopensAfter(network: "home"), "The same network counts again once it was gone")
+    var toldBeforeTheDrop = open(on: "home")
+    precondition(toldBeforeTheDrop.unreachable() == .show)
+    precondition(!toldBeforeTheDrop.reopensAfter(network: "home") && !toldBeforeTheDrop.reopensAfter(network: nil))
+    precondition(toldBeforeTheDrop.reopensAfter(network: "home"))
+
+    var overtaken = open(on: nil)
+    precondition(!overtaken.reopensAfter(network: "home"))
+    precondition(overtaken.unreachable() == .reopen, "The network came back before the failure was told")
+
+    var refused = open(on: "home")
+    precondition(refused.unreachable() == .show && !refused.reopensAfter(active: false))
+    refused.refused()
+    precondition(!refused.reopensAfter(network: "mobile") && !refused.reopensAfter(active: true),
+                 "A refused address keeps its reason on the screen")
+}
+
 func checkCaptureCadence() {
     var camera = CaptureCadence()
     precondition(camera.take().isEmpty)
@@ -1653,6 +1727,7 @@ try checkLinks()
 try checkDashboardData()
 checkCommands()
 checkPageControls()
+checkPageRecovery()
 checkCaptureCadence()
 checkDisplay()
 checkEyes()
