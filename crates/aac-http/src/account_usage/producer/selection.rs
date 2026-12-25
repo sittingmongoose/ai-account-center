@@ -1327,7 +1327,7 @@ mod tests {
                 dir.display()
             );
             let file = format!("{target}/aac-cursor-account");
-            aac_test_support::write_executable(&dir.join(&file), &script, 0o755).unwrap();
+            aac_test_support::write_executable(dir.join(&file), &script, 0o755).unwrap();
             std::fs::write(
                 dir.join("manifest.json"),
                 json!({"name":"aac-cursor-account","targets":{target:{
