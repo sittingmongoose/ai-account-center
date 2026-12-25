@@ -38,7 +38,7 @@ pub fn t3_shadow_name(
         sha256_hex(format!(r#"["codex",{file:?}]"#).as_bytes())
     };
     let shared = locator(home.join(".codex"));
-    (0..256)
+    (0..100_000)
         .map(|number| format!("gmail-{number}"))
         .find(|name| {
             let shadow = locator(home.join(".codex-t3").join(name));

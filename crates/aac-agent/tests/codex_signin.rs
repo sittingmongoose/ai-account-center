@@ -143,36 +143,6 @@ impl Computer {
         )
     }
 
-    fn locator(&self, selector: &str) -> String {
-        self.inventory()["candidates"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|row| {
-                row["selectors"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .any(|own| own == selector)
-            })
-            .unwrap()["locator"]
-            .as_str()
-            .unwrap()
-            .to_owned()
-    }
-
-    fn instance_listed_after_the_default(&self, who: &str) -> String {
-        for number in 0..64 {
-            let name = format!("work-{number}");
-            self.sign_in_instance(&name, &login(who, "instance"));
-            if self.locator("t3") > self.locator("discover") {
-                return name;
-            }
-            std::fs::remove_dir_all(self.instance(&name)).unwrap();
-        }
-        panic!("no instance name sorts after the default login");
-    }
-
     fn t3_settings(&self, named: &[(&str, &str)]) {
         for (shadow, _) in named {
             folder(&self.instance(shadow));
@@ -535,7 +505,8 @@ fn a_damaged_login_that_cannot_be_told_to_be_the_accounts_is_left_alone() {
 fn the_t3_instances_login_is_replaced_rather_than_the_computers_own() {
     let computer = Computer::new();
     file(&computer.default_login(), &login("work", "own"));
-    let instance = computer.instance_listed_after_the_default("work");
+    let instance = computer.shadow_name(false);
+    computer.sign_in_instance(&instance, &login("work", "instance"));
     let issued = login("work", "new");
     file(&computer.home.join("issued.json"), &issued);
 
@@ -606,23 +577,18 @@ fn a_signed_out_shadow_home_takes_the_login_and_the_shared_home_stays() {
 #[test]
 fn a_leftover_folder_never_outranks_the_instances_own_login() {
     let computer = Computer::new();
-    let own = (0..256)
-        .map(|number| format!("gmail-{number}"))
-        .find(|name| {
-            locator_of(&computer.instance(name).join("auth.json"))
-                > locator_of(&computer.instance("gmail_bak").join("auth.json"))
-        })
-        .unwrap();
+    let own = computer.shadow_name(false);
+    let leftover = computer.shadow_name(true);
     computer.t3_settings(&[(&own, "work@example.test")]);
     computer.sign_in_instance(&own, &login("work", "shadow"));
-    computer.sign_in_instance("gmail_bak", &login("work", "leftover"));
+    computer.sign_in_instance(&leftover, &login("work", "leftover"));
     assert_eq!(computer.claimed_folder(), computer.instance(&own));
 
     let issued = computer.sign_in_anew();
 
     assert_eq!(computer.read_instance(&own), Some(issued));
     assert_eq!(
-        computer.read_instance("gmail_bak"),
+        computer.read_instance(&leftover),
         Some(login("work", "leftover"))
     );
 }
@@ -649,33 +615,12 @@ fn a_computer_without_codex_says_so() {
     assert_eq!(computer.staged_homes(), 0);
 }
 
-fn locator_of(path: &Path) -> String {
-    aac_core::sha256_hex(serde_json::to_vec(&json!(["codex", path.to_string_lossy()])).unwrap())
-}
-
 impl Computer {
     fn settings_of_the_real_shape(&self, shared_sorts_first: bool) -> String {
-        for number in 0..256 {
-            let name = format!("gmail-{number}");
-            let own = self.instance(&name).join("auth.json");
-            if (locator_of(&self.default_login()) < locator_of(&own)) != shared_sorts_first {
-                continue;
-            }
-            folder(&self.instance(&name));
-            folder(&self.home.join(".codex"));
-            file(
-                &self.home.join(".t3/userdata/settings.json"),
-                &json!({"providerInstances": {
-                    "codex": {"driver":"codex","config":{"homePath":"","shadowHomePath":""}},
-                    "codex_gmail": {"driver":"codex","displayName":"work@example.test",
-                        "config":{"homePath": self.home.join(".codex"),
-                            "shadowHomePath": self.instance(&name)}},
-                }})
-                .to_string(),
-            );
-            return name;
-        }
-        panic!("no folder name gives the wanted order");
+        let name = self.shadow_name(!shared_sorts_first);
+        folder(&self.home.join(".codex"));
+        self.t3_settings(&[(&name, "work@example.test")]);
+        name
     }
 
     fn sign_in_anew(&self) -> String {

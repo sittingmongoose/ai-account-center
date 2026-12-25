@@ -855,25 +855,13 @@ fn the_installed_binary_answers_the_verb_through_the_framed_dispatch() {
     assert_eq!(fixture.launched(), 0);
 }
 
-fn locator_of(path: &std::path::Path) -> String {
-    sha256_hex(serde_json::to_vec(&json!(["codex", path.to_string_lossy()])).unwrap())
-}
-
 fn refused_renewal_of_the_shadow_home(shared_sorts_first: bool) {
     let fixture = Fixture::new();
     let shared = fixture.home.join(".codex");
-    let own = (0..256)
-        .map(|number| {
-            fixture
-                .home
-                .join(".codex-t3")
-                .join(format!("gmail-{number}"))
-        })
-        .find(|own| {
-            (locator_of(&shared.join("auth.json")) < locator_of(&own.join("auth.json")))
-                == shared_sorts_first
-        })
-        .unwrap();
+    let name = aac_test_support::t3_shadow_name(&fixture.home, !shared_sorts_first, |bytes| {
+        sha256_hex(bytes)
+    });
+    let own = fixture.home.join(".codex-t3").join(name);
     std::fs::remove_dir_all(&fixture.folder).unwrap();
     let base = fixture.write_login_with(
         &shared,
