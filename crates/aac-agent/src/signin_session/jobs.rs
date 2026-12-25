@@ -390,7 +390,8 @@ async fn run(
                             stopped = request.0 == State::Cancelled;
                             finish!(ended: ended, request.0, request.1);
                         }
-                        let relay_had_started = spec.command.pty || job.state != State::Starting;
+                        let relay_had_started =
+                            spec.command.starts_a_relay() || job.state != State::Starting;
                         if !ended && relay_had_started {
                             finish!(ended: false, State::Failed, Some(ErrorCode::StillRunning));
                         }
@@ -528,7 +529,6 @@ mod tests {
                 args: vec![],
                 env: Default::default(),
                 pty: true,
-                antigravity_driver: None,
             },
         }
     }
@@ -752,6 +752,32 @@ mod tests {
         assert_eq!(jobs.last().unwrap()["state"], "failed");
         assert_eq!(jobs.last().unwrap()["error"]["code"], "provider_denied");
         assert_eq!(result.unwrap()["installPending"], false);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_refusal_is_the_providers_and_a_lost_connection_is_not() {
+        for (status, expected) in [(1, "provider_denied"), (255, "still_running")] {
+            let (clock, _) = clock_at(1_700_000_000_000);
+            let mut over_ssh = spec(Kind::DeviceCode);
+            over_ssh.command = Command {
+                file: "/bin/sh".into(),
+                args: vec!["-c".into(), format!("printf '%s' \"$PAGE\"; exit {status}")],
+                env: [("PAGE".to_owned(), OUTPUT.to_owned())].into(),
+                pty: false,
+            };
+
+            let (_handle, events) = start(
+                "job_0123456789abcdef".into(),
+                over_ssh,
+                clock,
+                Arc::new(process::spawn),
+                None,
+            );
+
+            let (jobs, _, _) = collect(events).await;
+            assert_eq!(jobs.last().unwrap()["error"]["code"], expected, "{status}");
+        }
     }
 
     #[tokio::test]

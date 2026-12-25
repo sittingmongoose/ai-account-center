@@ -635,24 +635,11 @@ pub(crate) fn js_date(word: &str) -> Option<i64> {
     aac_views::js::parse_date(word).ok().flatten()
 }
 
-pub(crate) fn replace_profile_row(rows: &mut Vec<Value>, id: &str, mut fresh: Value) {
-    let label = rows
-        .iter()
-        .find(|row| row["id"].as_str() == Some(id))
-        .and_then(|row| row.get("label"))
-        .filter(|label| label.is_string())
-        .cloned();
-    rows.retain(|row| row["id"].as_str() != Some(id));
-    if let (Some(label), Some(entry)) = (label, fresh.as_object_mut()) {
-        entry.insert("label".to_owned(), label);
-    }
-    rows.push(fresh);
-}
-
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+    use aac_agent::antigravity_profile::replace_profile_row;
     use base64::Engine;
     use serde_json::Value;
     use std::sync::{

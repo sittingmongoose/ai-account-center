@@ -30,6 +30,7 @@ use tokio::task::JoinHandle;
 mod lifecycle_antigravity;
 mod lifecycle_codex;
 mod lifecycle_codex_instance;
+mod lifecycle_held;
 mod lifecycle_jobs;
 mod lifecycle_keys;
 mod lifecycle_label;
@@ -928,6 +929,9 @@ impl NativeOwners {
             limits: Limits::new(),
         };
         native.start_login_activity(&mut jobs);
+        if native.lifecycle_jobs.is_some() {
+            tokio::spawn(lifecycle_jobs::discard_ended_signins(native.clone()));
+        }
         Ok((native, jobs))
     }
 

@@ -70,7 +70,7 @@ pub(super) fn install(
     name: &str,
     add: bool,
     stamp: &str,
-    stopped: impl Fn() -> bool,
+    commit: impl Fn() -> bool,
 ) -> Result<Identity, ErrorCode> {
     let staging = format!(".staging-{job_id}");
     let path = auth(root, &staging);
@@ -113,14 +113,14 @@ pub(super) fn install(
             return Err(ErrorCode::DuplicateIdentity);
         }
     }
-    if stopped() {
-        return Err(ErrorCode::Timeout);
-    }
     if add {
         let (_, rechecked) =
             codex_identity::read_login(&path, true).ok_or(ErrorCode::WriteFailed)?;
-        if rechecked != bytes || stopped() {
+        if rechecked != bytes {
             return Err(ErrorCode::WriteFailed);
+        }
+        if !commit() {
+            return Err(ErrorCode::Timeout);
         }
         registry
             .create(name, stamp, display_fields(&fresh))
@@ -150,7 +150,7 @@ pub(super) fn install(
     if saved_live && !remains_live {
         return Err(ErrorCode::IdentityMismatch);
     }
-    if stopped() {
+    if !commit() {
         return Err(ErrorCode::Timeout);
     }
     activation

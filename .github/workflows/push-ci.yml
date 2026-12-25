@@ -356,6 +356,10 @@ jobs:
         if: ${{ needs.landed.outputs.proven != 'true' }}
         run: cp target/debug/aac-xtask "$RUNNER_TEMP/aac-xtask"
 
+      - name: Let the restart tests number their own processes
+        if: ${{ needs.landed.outputs.proven != 'true' }}
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+
       - name: Test this part of the Rust workspace
         if: ${{ needs.landed.outputs.proven != 'true' }}
         env:
@@ -1004,9 +1008,9 @@ jobs:
       - name: Test the agent's sign-in sessions on the Mac
         run: cargo test --locked -p aac-agent --lib signin_session --no-fail-fast
 
-      - name: Test cancelling a sign-in and the Antigravity driver on the Mac
+      - name: Test cancelling a sign-in and the Antigravity verb on the Mac
         if: ${{ !cancelled() }}
-        run: cargo test --locked -p aac-agent --test signin_cancel --test antigravity_driver_parity --no-fail-fast
+        run: cargo test --locked -p aac-agent --test signin_cancel --test antigravity_verb --no-fail-fast
 
       - name: Test the front door's sign-in jobs on the Mac
         if: ${{ !cancelled() }}

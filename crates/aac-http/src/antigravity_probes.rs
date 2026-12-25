@@ -123,32 +123,6 @@ pub fn socket_state(_socket_path: &Path, _timeout_ms: u64) -> SocketState {
     SocketState::Unknown
 }
 
-fn native_binary_problem(home: &Path, uid: Option<u32>) -> bool {
-    let _ = uid;
-    let binary = home.join(".local").join("bin").join("agy");
-    let Ok(meta) = std::fs::symlink_metadata(&binary) else {
-        return true;
-    };
-    if !meta.is_file() || meta.file_type().is_symlink() {
-        return true;
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        if uid.is_some_and(|uid| meta.uid() != uid) {
-            return true;
-        }
-        if meta.mode() & 0o022 != 0 || meta.mode() & 0o100 == 0 {
-            return true;
-        }
-    }
-    false
-}
-
-pub(crate) fn native_binary_problem_public(home: &Path, uid: Option<u32>) -> bool {
-    native_binary_problem(home, uid)
-}
-
 pub(crate) fn current_uid() -> Option<u32> {
     #[cfg(unix)]
     {

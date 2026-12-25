@@ -1,10 +1,7 @@
 use super::{
     NativeOwners, lifecycle_antigravity as antigravity, lifecycle_codex as codex,
-    lifecycle_codex_instance as codex_instance,
-    lifecycle_jobs::Jobs,
-    lifecycle_maintenance,
-    lifecycle_registry::{antigravity_preflight, codex_cli},
-    recheck,
+    lifecycle_codex_instance as codex_instance, lifecycle_held, lifecycle_jobs::Jobs,
+    lifecycle_maintenance, lifecycle_registry::codex_cli, recheck,
 };
 use crate::{
     account_reads::public_account_id,
@@ -19,7 +16,7 @@ use crate::{
     },
     signin_callbacks,
 };
-use aac_core::signin::ErrorCode;
+use aac_core::signin::{ErrorCode, Remark};
 use serde_json::{Map, Value, json};
 use std::{path::PathBuf, sync::Arc};
 
@@ -36,11 +33,7 @@ pub(super) enum Flow {
         alias: String,
         home_id: Option<String>,
     },
-    Antigravity {
-        name: String,
-        add: bool,
-        stage: Option<Arc<antigravity::Stage>>,
-    },
+    Antigravity(Box<antigravity::SignIn>),
 }
 
 impl Flow {
@@ -67,11 +60,11 @@ impl Flow {
                 source.id.clone(),
                 "mac",
             ),
-            Self::Antigravity { name, add, .. } => (
+            Self::Antigravity(signin) => (
                 "antigravity",
-                if *add { "add" } else { "signin-again" },
-                (!*add).then(|| format!("antigravity:profile:{name}")),
-                name.clone(),
+                if signin.add { "add" } else { "signin-again" },
+                (!signin.add).then(|| format!("antigravity:profile:{}", signin.name)),
+                signin.name.clone(),
                 "ubuntu",
             ),
         };
@@ -80,7 +73,7 @@ impl Flow {
         Some(DashboardSignInJob {
             id,
             provider: provider.into(),
-            kind: if matches!(self, Self::Antigravity { .. }) {
+            kind: if matches!(self, Self::Antigravity(_)) {
                 "supervised-cli"
             } else {
                 "device-code"
@@ -94,6 +87,7 @@ impl Flow {
             verification: None,
             result: None,
             error: None,
+            remark: None,
             started_at: stamp.clone(),
             updated_at: stamp,
             expires_at: storage::iso(now + 900_000)?,
@@ -114,7 +108,7 @@ impl Flow {
                     .await
                     .map_err(|_| ErrorCode::WriteFailed)?
             }
-            Self::CodexInstance(instance) => instance.command(agents, id).await,
+            Self::CodexInstance(instance) => instance.held.command(agents, id).await,
             Self::Muse { alias, home_id, .. } => {
                 let relayed = signin_callbacks::muse_login_on_the_mac(home_id.as_deref())
                     .ok_or(ErrorCode::WriteFailed)?;
@@ -126,19 +120,21 @@ impl Flow {
                 )
                 .await
             }
-            Self::Antigravity { name, stage, .. } => {
-                let root = agents.root().to_owned();
-                let id = id.to_owned();
-                let name = name.clone();
-                let (prepared, command) = tokio::task::spawn_blocking(move || {
-                    antigravity::Stage::prepare(root, &id, &name)
-                })
-                .await
-                .map_err(|_| ErrorCode::WriteFailed)??;
-                *stage = Some(Arc::new(prepared));
-                Ok(command)
-            }
+            Self::Antigravity(signin) => signin.command(agents, id).await,
         }
+    }
+
+    pub(super) fn computer_name(&self) -> String {
+        match self {
+            Self::Codex { .. } => lifecycle_held::computer_name(None),
+            Self::CodexInstance(instance) => instance.held.computer_name(),
+            Self::Muse { alias, .. } => lifecycle_held::computer_name(Some(alias)),
+            Self::Antigravity(signin) => signin.computer_name(),
+        }
+    }
+
+    pub(super) fn sign_in_replaces_the_login(&self) -> bool {
+        matches!(self, Self::Muse { .. })
     }
 
     pub(super) fn origins(&self) -> &'static [&'static str] {
@@ -149,7 +145,7 @@ impl Flow {
                 "https://auth.meta.com",
                 "https://www.meta.ai",
             ],
-            Self::Antigravity { .. } => &[antigravity::ORIGIN],
+            Self::Antigravity(_) => &[antigravity::ORIGIN],
         }
     }
 
@@ -158,12 +154,13 @@ impl Flow {
         native: &NativeOwners,
         jobs: Arc<Jobs>,
         id: &str,
-    ) -> Result<Value, ErrorCode> {
+    ) -> Result<(Value, Option<Remark>), ErrorCode> {
         if jobs.stopped(id) {
             return Err(ErrorCode::Timeout);
         }
         let agents = &native.agents;
-        match self {
+        let result = match self {
+            Self::Antigravity(signin) => return signin.install(native, jobs, id).await,
             Self::Codex { name, add, .. } => {
                 let name = name.clone();
                 let add = *add;
@@ -171,11 +168,11 @@ impl Flow {
                 let id = id.to_owned();
                 tokio::task::spawn_blocking(move||{
                     let stamp=storage::iso(now()).ok_or(ErrorCode::WriteFailed)?;
-                    let identity=codex::install(&root,&id,&name,add,&stamp,||jobs.stopped(&id))?;
+                    let identity=codex::install(&root,&id,&name,add,&stamp,||jobs.commit(&id))?;
                     Ok(json!({"accountId":format!("codex:{name}"),"email":identity.email,"plan":identity.plan}))
                 }).await.map_err(|_|ErrorCode::WriteFailed)?
             }
-            Self::CodexInstance(instance) => instance.install(agents, id).await,
+            Self::CodexInstance(instance) => instance.install(agents, &jobs, id).await,
             Self::Muse {
                 source,
                 alias,
@@ -205,27 +202,13 @@ impl Flow {
                     .and_then(|reply| reply["email"].as_str().map(str::to_owned))
                     .ok_or(ErrorCode::WriteFailed)?;
                 let email = email.trim();
-                if jobs.stopped(id) || !signin_callbacks::muse_email_valid(email) {
+                if !signin_callbacks::muse_email_valid(email) {
                     return Err(ErrorCode::WriteFailed);
                 }
                 Ok(json!({"accountId":source.id,"email":email,"plan":null}))
             }
-            Self::Antigravity { name, add, stage } => {
-                let stage = stage.clone().ok_or(ErrorCode::WriteFailed)?;
-                let name = name.clone();
-                let add = *add;
-                let native = native.clone();
-                let id = id.to_owned();
-                tokio::task::spawn_blocking(move || {
-                    let identity =
-                        antigravity::install(&native, &stage, &name, add, || jobs.stopped(&id))?;
-                    Ok(json!({"accountId":format!("antigravity:profile:{name}"),
-                        "email":identity.email}))
-                })
-                .await
-                .map_err(|_| ErrorCode::WriteFailed)?
-            }
-        }
+        }?;
+        Ok((result, None))
     }
 
     pub(super) async fn cleanup(self, agents: &Arc<Agents>, id: String) {
@@ -234,10 +217,8 @@ impl Flow {
                 let root = agents.root().to_owned();
                 let _ = tokio::task::spawn_blocking(move || codex::cleanup(&root, &id)).await;
             }
-            Self::CodexInstance(instance) => instance.discard(agents, &id).await,
-            Self::Antigravity { stage, .. } => {
-                let _ = tokio::task::spawn_blocking(move || drop(stage)).await;
-            }
+            Self::CodexInstance(instance) => instance.held.discard(agents, &id).await,
+            Self::Antigravity(signin) => signin.discard(agents, &id).await,
             Self::Muse { .. } => {}
         }
     }
@@ -734,56 +715,88 @@ pub(super) async fn add_antigravity(
 async fn antigravity_start(native: &NativeOwners, name: &str, add: bool, secure: bool) -> Reply {
     let name = name.to_owned();
     let root = native.agents.root().to_owned();
-    let gate = tokio::task::spawn_blocking(move || {
-        let unavailable = || error(500, "registry_unavailable", "Account list could not be read safely.");
-        let (_document, parsed) = antigravity::current(&root).map_err(|_| unavailable())?;
-        if add && parsed.as_ref().is_some_and(|parsed| parsed.profile(&name).is_some()) {
-            return Err(error(409, "id_in_use", "That name is already used by another account."));
-        }
-        if add && parsed.as_ref().is_some_and(|parsed| parsed.profiles.len() >= 16) {
-            return Err(error(409,"too_many_accounts","This provider already has the most accounts allowed."));
-        }
-        let fallback = format!("ai-account-center antigravity signin {name}");
-        let home = std::env::home_dir();
-        let preflight = secure.then(|| antigravity_preflight(home.as_deref())).flatten();
-        if add && !secure {
-            return Err(terminal("ubuntu", &fallback));
-        }
-        if preflight == Some("tool_missing") {
-            return Err(error(409, "tool_missing", "The sign-in tool is not installed on the dashboard computer."));
-        }
-        let race = || {
-            let lock = aac_files::read::entry_exists(&root.join("antigravity-profiles/.transaction-lock"))
-                .map_err(|_| unavailable())?;
-            if lock {
-                return Err(error(409,"activation_running","Another change to these saved logins is running. Wait for it to finish."));
-            }
-            if lifecycle_maintenance::antigravity_signin_running(&root, &name) {
-                return Err(error(409,"signin_running","A sign-in for this account is running."));
-            }
-            Ok(())
-        };
-        if !add { race()?; }
-        if !secure {
-            return Err(terminal("ubuntu", &fallback));
-        }
-        if preflight.is_some() {
-            return Err(super::no_store(response(409, json!({
-                "error":"Sign in to this provider from a terminal on Ubuntu with the command shown.",
-                "code":"preflight_failed","fallback":{"kind":"terminal","host":"ubuntu","command":fallback}
-            }))));
-        }
-        if add { race()?; }
-        Ok(Flow::Antigravity { name, add, stage: None })
-    }).await;
-    match gate {
-        Ok(Ok(flow)) => start(native, flow),
-        Ok(Err(reply)) => reply,
-        Err(_) => error(
+    let fallback = format!("ai-account-center antigravity signin {name}");
+    let unavailable = || {
+        error(
             500,
             "registry_unavailable",
             "Account list could not be read safely.",
-        ),
+        )
+    };
+    let gate = {
+        let name = name.clone();
+        let fallback = fallback.clone();
+        tokio::task::spawn_blocking(move || {
+            let (_document, parsed) = antigravity::current(&root).map_err(|_| unavailable())?;
+            let record = parsed.as_ref().and_then(|parsed| parsed.profile(&name));
+            if add && record.is_some() {
+                return Err(error(
+                    409,
+                    "id_in_use",
+                    "That name is already used by another account.",
+                ));
+            }
+            if add
+                && parsed
+                    .as_ref()
+                    .is_some_and(|parsed| parsed.profiles.len() >= 16)
+            {
+                return Err(error(
+                    409,
+                    "too_many_accounts",
+                    "This provider already has the most accounts allowed.",
+                ));
+            }
+            let identity = record.map(|record| record.identity_key.clone());
+            if add && !secure {
+                return Err(terminal("ubuntu", &fallback));
+            }
+            let race = || {
+                let lock = aac_files::read::entry_exists(
+                    &root.join("antigravity-profiles/.transaction-lock"),
+                )
+                .map_err(|_| unavailable())?;
+                if lock {
+                    return Err(error(
+                        409,
+                        "activation_running",
+                        "Another change to these saved logins is running. Wait for it to finish.",
+                    ));
+                }
+                if lifecycle_maintenance::antigravity_signin_running(&root, &name) {
+                    return Err(error(
+                        409,
+                        "signin_running",
+                        "A sign-in for this account is running.",
+                    ));
+                }
+                Ok(())
+            };
+            race()?;
+            if !secure {
+                return Err(terminal("ubuntu", &fallback));
+            }
+            if !add && identity.is_none() {
+                return Err(error(404, "unknown_account", "That account was not found."));
+            }
+            Ok(identity)
+        })
+        .await
+    };
+    let identity = match gate {
+        Ok(Ok(identity)) => identity,
+        Ok(Err(reply)) => return reply,
+        Err(_) => return unavailable(),
+    };
+    match antigravity::SignIn::locate(native, &name, add, identity).await {
+        Some(signin) => start(native, Flow::Antigravity(Box::new(signin))),
+        None => super::no_store(response(
+            409,
+            json!({
+                "error":"Sign in to this provider from a terminal on Ubuntu with the command shown.",
+                "code":"preflight_failed","fallback":{"kind":"terminal","host":"ubuntu","command":fallback}
+            }),
+        )),
     }
 }
 

@@ -39,6 +39,14 @@ pub enum ErrorCode {
     AgentOutdated,
     /// The computer stopped answering while the login was being saved.
     InstallUnconfirmed,
+    /// The Antigravity CLI is absent on the computer that runs the sign-in.
+    AgyMissing,
+    /// Google gave no verified account for the new sign-in.
+    AccountUnconfirmed,
+    /// The saved Antigravity logins on that computer could not be read.
+    AgyLoginsUnreadable,
+    /// The computer's login was renewed but the dashboard's saved copy was not.
+    SavedCopyNotUpdated,
 }
 
 impl ErrorCode {
@@ -61,6 +69,10 @@ impl ErrorCode {
             Self::LoginsUnreadable,
             Self::AgentOutdated,
             Self::InstallUnconfirmed,
+            Self::AgyMissing,
+            Self::AccountUnconfirmed,
+            Self::AgyLoginsUnreadable,
+            Self::SavedCopyNotUpdated,
         ]
         .into_iter()
         .find(|kind| kind.word() == word)
@@ -85,56 +97,119 @@ impl ErrorCode {
             ErrorCode::LoginsUnreadable => "logins_unreadable",
             ErrorCode::AgentOutdated => "agent_outdated",
             ErrorCode::InstallUnconfirmed => "install_unconfirmed",
+            ErrorCode::AgyMissing => "agy_missing",
+            ErrorCode::AccountUnconfirmed => "account_unconfirmed",
+            ErrorCode::AgyLoginsUnreadable => "agy_logins_unreadable",
+            ErrorCode::SavedCopyNotUpdated => "saved_copy_not_updated",
         }
     }
 
     /// The fixed message (`SIGNIN_ERROR_MESSAGES`).
-    pub fn message(self) -> &'static str {
+    pub fn message(self) -> String {
+        self.message_on("that computer")
+    }
+
+    /// The fixed message for a sign-in that ran on `computer`, named as it reads in a sentence.
+    pub fn message_on(self, computer: &str) -> String {
         match self {
-            ErrorCode::ToolMissing => "The sign-in tool is not installed on this server.",
+            ErrorCode::ToolMissing => "The sign-in tool is not installed on this server.".into(),
             ErrorCode::UnexpectedOutput => {
                 "The sign-in tool answered in a way this page does not recognize. Nothing was changed."
+                    .into()
             }
             ErrorCode::IdentityMismatch => {
-                "That sign-in belongs to a different account. Nothing was changed."
+                "That sign-in belongs to a different account. Nothing was changed.".into()
             }
             ErrorCode::DuplicateIdentity => {
-                "That account is already saved in another profile. Nothing was changed."
+                "That account is already saved in another profile. Nothing was changed.".into()
             }
-            ErrorCode::Timeout => "The sign-in was not finished in time. Nothing was changed.",
+            ErrorCode::Timeout => {
+                "The sign-in was not finished in time. Nothing was changed.".into()
+            }
             ErrorCode::ProviderDenied => {
-                "The sign-in was not approved, or its code expired. Nothing was changed."
+                "The sign-in was not approved, or its code expired. Nothing was changed.".into()
             }
             ErrorCode::WriteFailed => {
-                "The new sign-in could not be saved safely. Nothing was changed."
+                "The new sign-in could not be saved safely. Nothing was changed.".into()
             }
-            ErrorCode::LiveLoginNotUpdated => {
-                "The new sign-in was saved to its profile, but the live login on this computer could not be updated. Sign in again."
-            }
+            ErrorCode::LiveLoginNotUpdated => format!(
+                "The new sign-in was saved to its profile, but the live login on {computer} could not be updated. Sign in again."
+            ),
             ErrorCode::ServerRestarted => {
-                "The server restarted, so this sign-in stopped. Start it again."
+                "The server restarted, so this sign-in stopped. Start it again.".into()
             }
             ErrorCode::StillRunning => {
                 "A sign-in tool is still running or being stopped. Nothing was changed. Try again in a moment."
+                    .into()
             }
             ErrorCode::ComputerUnreachable => {
-                "The computer with this login could not be reached. Nothing was changed."
+                format!("AAC could not reach {computer}. Nothing was changed.")
             }
             ErrorCode::CodexMissing => {
-                "Codex is not installed on the computer with this login. Nothing was changed."
+                format!("Codex is not installed on {computer}. Nothing was changed.")
             }
-            ErrorCode::InstanceMissing => {
-                "AAC could not tell which T3 Codex instance on that computer is this account's. Sign in to it in T3 once. Nothing was changed."
-            }
+            ErrorCode::InstanceMissing => format!(
+                "AAC could not tell which T3 Codex instance on {computer} is this account's. Sign in to it in T3 once. Nothing was changed."
+            ),
             ErrorCode::LoginsUnreadable => {
-                "The Codex logins on that computer could not be read. Nothing was changed."
+                format!("The Codex logins on {computer} could not be read. Nothing was changed.")
             }
-            ErrorCode::AgentOutdated => {
-                "The AI Account Center helper on that computer is too old for this. Update it there. Nothing was changed."
+            ErrorCode::AgentOutdated => format!(
+                "The AI Account Center helper on {computer} is too old for this. Update it there. Nothing was changed."
+            ),
+            ErrorCode::InstallUnconfirmed => format!(
+                "The sign-in was being saved when {computer} stopped answering. Check the account before signing in again."
+            ),
+            ErrorCode::AgyMissing => {
+                format!("agy is not installed on {computer}. Nothing was changed.")
             }
-            ErrorCode::InstallUnconfirmed => {
-                "The computer with this login stopped answering while the sign-in was being saved. Check the account before signing in again."
+            ErrorCode::AccountUnconfirmed => {
+                "Google did not confirm which account that sign-in is. Nothing was changed.".into()
             }
+            ErrorCode::AgyLoginsUnreadable => format!(
+                "The Antigravity logins on {computer} could not be read. Nothing was changed."
+            ),
+            ErrorCode::SavedCopyNotUpdated => format!(
+                "The login on {computer} was renewed, but the saved copy here was not. Sign in again."
+            ),
+        }
+    }
+}
+
+/// What a sign-in that succeeded still has to tell.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Remark {
+    /// The account was renewed but agy's own login on the computer could not be written.
+    AgyOwnLoginNotUpdated,
+    /// The account was renewed, but the login its row reads belongs to a tool AAC does not write.
+    OtherLoginKept,
+}
+
+impl Remark {
+    /// Convert the wire word of a remark.
+    pub fn from_word(word: &str) -> Option<Self> {
+        [Self::AgyOwnLoginNotUpdated, Self::OtherLoginKept]
+            .into_iter()
+            .find(|remark| remark.word() == word)
+    }
+
+    /// The wire word.
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::AgyOwnLoginNotUpdated => "agy_own_login_not_updated",
+            Self::OtherLoginKept => "other_login_kept",
+        }
+    }
+
+    /// The fixed sentence for a sign-in that ran on `computer`, named as it reads in a sentence.
+    pub fn message_on(self, computer: &str) -> String {
+        match self {
+            Self::AgyOwnLoginNotUpdated => format!(
+                "The account is signed in again in AAC, but agy's own login on {computer} could not be updated and still holds the old sign-in."
+            ),
+            Self::OtherLoginKept => format!(
+                "The account is signed in again in AAC, but the tool on {computer} that this row reads keeps its own old login until you sign in there."
+            ),
         }
     }
 }

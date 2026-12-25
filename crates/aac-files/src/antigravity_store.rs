@@ -526,7 +526,10 @@ pub fn parse_credential(raw: &[u8]) -> Result<ParsedCredential, AuthError> {
         ));
     }
     for key in obj.keys() {
-        if !matches!(key.as_str(), "auth_method" | "token" | "id_token") {
+        if !matches!(
+            key.as_str(),
+            "auth_method" | "token" | "id_token" | "id_token_email"
+        ) {
             return Err(AuthError::auth(
                 "Unsupported Antigravity credential fields.",
             ));
@@ -538,7 +541,7 @@ pub fn parse_credential(raw: &[u8]) -> Result<ParsedCredential, AuthError> {
     for key in token.keys() {
         if !matches!(
             key.as_str(),
-            "access_token" | "refresh_token" | "token_type" | "expiry"
+            "access_token" | "refresh_token" | "token_type" | "expiry" | "expires_in"
         ) {
             return Err(AuthError::auth("Unsupported Antigravity token fields."));
         }
@@ -581,6 +584,18 @@ pub fn parse_credential(raw: &[u8]) -> Result<ParsedCredential, AuthError> {
     let (expiry_ms, local_year) = parse_iso_datetime_utc_ms(expiry_str)
         .ok_or_else(|| AuthError::auth("Invalid Antigravity token expiry."))?;
     if !(2000..=2100).contains(&local_year) {
+        return Err(AuthError::auth("Invalid Antigravity token expiry."));
+    }
+    if obj
+        .get("id_token_email")
+        .is_some_and(|email| !email.as_str().is_some_and(valid_email))
+    {
+        return Err(AuthError::auth("Invalid Antigravity account email."));
+    }
+    if token
+        .get("expires_in")
+        .is_some_and(|seconds| !seconds.is_u64())
+    {
         return Err(AuthError::auth("Invalid Antigravity token expiry."));
     }
     let id_token = match obj.get("id_token") {
@@ -638,6 +653,24 @@ pub fn local_identity(
         authority: "Antigravity token file",
         source: "native-runtime",
     })
+}
+
+/// The account a login file names for itself, unproven: the `id_token_email` `agy` writes, else
+/// the email claim of an id_token. In lower case.
+pub fn named_email(raw: &[u8]) -> Option<String> {
+    let parsed = parse_credential(raw).ok()?;
+    let written = parsed
+        .raw_object
+        .get("id_token_email")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    written
+        .or_else(|| {
+            let claims = id_token_claims(parsed.id_token.as_deref()?)?;
+            claims.get("email")?.as_str().map(str::to_owned)
+        })
+        .filter(|email| valid_email(email))
+        .map(|email| email.to_lowercase())
 }
 
 /// Ubuntu's verified native fallback file store (`auth_platforms.py:SecureFileStore`).

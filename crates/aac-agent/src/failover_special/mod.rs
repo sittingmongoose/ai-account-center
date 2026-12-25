@@ -5,7 +5,7 @@
 //! candidate; collection proves the sign-in works by reading Antigravity limits through
 //! `agy usage` alone, never through Google. Fields prefixed with `_` are private process
 //! data, never part of the wire inventory.
-mod t3;
+pub(crate) mod t3;
 pub(crate) mod wallet;
 
 use crate::desktop_usage::AGY_REQUIRED_BUDGET_SECONDS;
@@ -113,6 +113,10 @@ impl SpecialAdapter {
         home: &Path,
         ccs: &Path,
     ) -> Result<Value, ()> {
+        #[cfg(unix)]
+        if parse_special_provider(provider) == Some(ProviderId::Antigravity) {
+            sweep_left_signins(ccs);
+        }
         Ok(inventory(provider, home, platform, Some(ccs)).into_inventory_value())
     }
 
@@ -131,6 +135,19 @@ impl SpecialAdapter {
     ) -> Value {
         collect(candidate, home, platform, Some(ccs)).await
     }
+}
+
+#[cfg(unix)]
+fn sweep_left_signins(ccs: &Path) {
+    let Ok(now) = aac_core::UtcMs::now() else {
+        return;
+    };
+    let _ = aac_files::profile_staging::sweep_signins(
+        ccs,
+        aac_files::profile_staging::SignInTool::Antigravity,
+        None,
+        now.get(),
+    );
 }
 
 fn parse_special_provider(provider: &str) -> Option<ProviderId> {
@@ -331,7 +348,7 @@ fn agy_hint(value: &Value) -> Option<(String, String)> {
 }
 
 fn agy_native(value: &Value) -> Option<Credential> {
-    if value.get("auth_method").and_then(Value::as_str) != Some("consumer") {
+    if !agy_consumer(value) {
         return None;
     }
     let token = value.get("token")?.as_object()?;
@@ -377,35 +394,27 @@ fn agy_candidate(
         "email": email,
         "plan": plan.and_then(|v| safe_text(v, 80)),
         "_provider": "antigravity",
+        "_location": location,
         "_credential": credential.to_private_value()
     })
 }
 
-fn saved_profiles(ccs_dir: &Path, tracker: &mut ReadTracker) -> Vec<Value> {
+pub(crate) fn antigravity_registry(ccs_dir: &Path) -> Result<Option<Value>, ()> {
     let directory = match strict_path(ccs_dir, Path::new("antigravity-profiles")) {
         Ok(d) => d,
-        Err(StrictErr::Missing) => return Vec::new(),
-        Err(StrictErr::Failed) => {
-            tracker.record_failure();
-            return Vec::new();
-        }
+        Err(StrictErr::Missing) => return Ok(None),
+        Err(StrictErr::Failed) => return Err(()),
     };
     let read_dir = match fs::read_dir(&directory) {
         Ok(rd) => rd,
         Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
-            return Vec::new();
+            return Ok(None);
         }
-        Err(_) => {
-            tracker.record_failure();
-            return Vec::new();
-        }
+        Err(_) => return Err(()),
     };
     let mut names = Vec::new();
     for entry in read_dir {
-        let Ok(entry) = entry else {
-            tracker.record_failure();
-            return Vec::new();
-        };
+        let entry = entry.map_err(|_| ())?;
         if let Some(name) = entry.file_name().to_str()
             && REGISTRY_RE.is_match(name)
         {
@@ -414,7 +423,7 @@ fn saved_profiles(ccs_dir: &Path, tracker: &mut ReadTracker) -> Vec<Value> {
     }
     names.sort();
     let Some(latest) = names.last() else {
-        return Vec::new();
+        return Ok(None);
     };
     let expected_rev = REGISTRY_RE
         .captures(latest)
@@ -426,25 +435,33 @@ fn saved_profiles(ccs_dir: &Path, tracker: &mut ReadTracker) -> Vec<Value> {
         MAX_BYTES,
     ) {
         Ok(bytes) => bytes,
-        Err(StrictErr::Missing) => return Vec::new(),
-        Err(StrictErr::Failed) => {
+        Err(StrictErr::Missing) => return Ok(None),
+        Err(StrictErr::Failed) => return Err(()),
+    };
+    let value = decode_strict_json_object(&raw).ok_or(())?;
+    let version_ok = value.get("version").and_then(Value::as_i64) == Some(1);
+    let rev_ok =
+        expected_rev.is_some() && value.get("revision").and_then(Value::as_i64) == expected_rev;
+    let listed = value
+        .get("profiles")
+        .and_then(Value::as_array)
+        .is_some_and(|arr| arr.len() <= 16);
+    if !version_ok || !rev_ok || !listed {
+        return Err(());
+    }
+    Ok(Some(value))
+}
+
+fn saved_profiles(ccs_dir: &Path, tracker: &mut ReadTracker) -> Vec<Value> {
+    let value = match antigravity_registry(ccs_dir) {
+        Ok(Some(value)) => value,
+        Ok(None) => return Vec::new(),
+        Err(()) => {
             tracker.record_failure();
             return Vec::new();
         }
     };
-    let Some(value) = decode_strict_json_object(&raw) else {
-        tracker.record_failure();
-        return Vec::new();
-    };
-    let version_ok = value.get("version").and_then(Value::as_i64) == Some(1);
-    let rev_ok =
-        expected_rev.is_some() && value.get("revision").and_then(Value::as_i64) == expected_rev;
-    let Some(profiles) = value
-        .get("profiles")
-        .and_then(Value::as_array)
-        .filter(|arr| version_ok && rev_ok && arr.len() <= 16)
-    else {
-        tracker.record_failure();
+    let Some(profiles) = value.get("profiles").and_then(Value::as_array) else {
         return Vec::new();
     };
 
@@ -541,11 +558,7 @@ fn saved_profiles(ccs_dir: &Path, tracker: &mut ReadTracker) -> Vec<Value> {
 
 fn discover_antigravity(home: &Path, tracker: &mut ReadTracker) -> Vec<Value> {
     let mut result = Vec::new();
-    match strict_read(
-        home,
-        Path::new(".gemini/antigravity-cli/antigravity-oauth-token"),
-        16_384,
-    ) {
+    match strict_read(home, Path::new(AGY_NATIVE), 16_384) {
         Ok(raw) => match decode_strict_json_object(&raw) {
             Some(value) => {
                 if let (Some(cred), Some(ident)) = (agy_native(&value), agy_hint(&value)) {
@@ -671,6 +684,64 @@ fn discover_wallet(
             }
         }
     }
+}
+
+const AGY_NATIVE: &str = ".gemini/antigravity-cli/antigravity-oauth-token";
+
+pub(crate) fn antigravity_native_is_of(
+    home: &Path,
+    email: &str,
+    identity: &str,
+) -> Result<bool, ()> {
+    let raw = match strict_read(home, Path::new(AGY_NATIVE), 16_384) {
+        Ok(raw) => raw,
+        Err(StrictErr::Missing) => return Ok(false),
+        Err(StrictErr::Failed) => return Err(()),
+    };
+    let value = decode_strict_json_object(&raw).ok_or(())?;
+    Ok(agy_consumer(&value)
+        && match agy_hint(&value) {
+            Some((_, key)) => key == identity,
+            None => value["id_token_email"]
+                .as_str()
+                .is_some_and(|named| named.eq_ignore_ascii_case(email)),
+        })
+}
+
+fn agy_consumer(value: &Value) -> bool {
+    value.get("auth_method").and_then(Value::as_str) == Some("consumer")
+}
+
+/// The logins of one account among the Antigravity `candidates` of one computer, the one the
+/// account's row reads first: T3's own login, then a saved profile copy, then what else was found
+/// there. The usage reading walks them in this order and a new sign-in replaces the first.
+pub fn antigravity_logins_of<'a>(candidates: &'a [Value], identity: &str) -> Vec<&'a Value> {
+    let mut found: Vec<&Value> = candidates
+        .iter()
+        .filter(|candidate| {
+            candidate["identity"]["kind"] == IDENTITY_KIND
+                && candidate["identity"]["key"] == identity
+        })
+        .collect();
+    found.sort_by_key(|candidate| {
+        let selected = |wanted: fn(&str) -> bool| {
+            candidate["selectors"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .any(wanted)
+        };
+        let rank = if selected(|selector| selector == "t3") {
+            0
+        } else if selected(|selector| selector.starts_with("antigravity-profile:")) {
+            1
+        } else {
+            2
+        };
+        (rank, candidate["locator"].as_str().unwrap_or_default())
+    });
+    found
 }
 
 /// Read-only local credential inventory for Antigravity and OpenCode console wallet.

@@ -14,7 +14,7 @@ use crate::antigravity_runtime::{
 };
 use crate::signin_callbacks;
 use aac_files::antigravity_store::{
-    CREDENTIAL_FORMAT, MaskedCredentialState, masked_credential_state, read_masked_credential,
+    MaskedCredentialState, masked_credential_state, read_masked_credential,
 };
 use aac_files::profile_writes::AntigravityMaintenanceLease;
 use aac_files::{process, profile_staging, read, read_bounded};
@@ -1302,24 +1302,23 @@ fn import_signin(
     let rows = next["profiles"]
         .as_array_mut()
         .ok_or(LifecycleErrorCode::WriteFailed)?;
-    crate::antigravity_runtime::replace_profile_row(
+    aac_agent::antigravity_profile::replace_profile_row(
         rows,
         profile_id,
         json!({
             "id": profile_id,
             "email": identity.email,
             "identityKey": key,
-            "credential": {
-                "fingerprint": fingerprint,
-                "format": CREDENTIAL_FORMAT,
-                "identity": {
+            "credential": aac_agent::antigravity_profile::credential_record(
+                &json!({
                     "email": identity.email,
                     "subject": identity.subject,
                     "verifiedAt": identity.verified_at,
                     "source": identity.source,
-                },
-                "savedAt": started,
-            }
+                }),
+                bytes,
+                &started,
+            ),
         }),
     );
 

@@ -1,144 +1,57 @@
-use super::{NativeOwners, lifecycle_login};
-use crate::{
-    agent_transport::{Agents, Selector, VerbAnswer},
-    public_auth::{Reply, error, now, storage},
-    signin_callbacks,
+use super::{
+    NativeOwners,
+    lifecycle_held::{self, Held, Step},
+    lifecycle_jobs::Jobs,
 };
-use aac_agent::signin_session::process::relay_argv;
+use crate::{
+    agent_transport::{Agents, Selector},
+    public_auth::{Reply, error},
+};
 use aac_core::signin::ErrorCode;
 use aac_files::login_rollback;
 use serde_json::{Value, json};
-use std::{
-    ffi::OsString,
-    path::{Path, PathBuf},
-    sync::Arc,
-};
+use std::{path::Path, sync::Arc};
 
 const VERB: &str = "codex-signin";
-const DEADLINE_MS: u64 = 58_000;
-const TIMEOUT_MS: u64 = 60_000;
-const REPLY_CAP: usize = 64 * 1024;
 
 #[derive(Clone)]
 pub(super) struct Instance {
     pub(super) name: String,
     pub(super) platform: &'static str,
-    identity: String,
-    email: String,
-    computer: Selector,
-    ccs: Option<PathBuf>,
-}
-
-#[derive(Clone, Copy)]
-enum Step {
-    Prepare,
-    Install,
-    Discard,
-}
-
-impl Step {
-    fn word(self) -> &'static str {
-        match self {
-            Self::Prepare => "prepare",
-            Self::Install => "install",
-            Self::Discard => "discard",
-        }
-    }
-
-    fn unanswered(self) -> ErrorCode {
-        match self {
-            Self::Prepare | Self::Discard => ErrorCode::ComputerUnreachable,
-            Self::Install => ErrorCode::InstallUnconfirmed,
-        }
-    }
+    pub(super) held: Held,
 }
 
 impl Instance {
     #[cfg(test)]
-    pub(super) fn on_this_computer(name: &str, ccs: PathBuf) -> Self {
+    pub(super) fn on_this_computer(name: &str, ccs: std::path::PathBuf) -> Self {
         Self {
             name: name.to_owned(),
             platform: "ubuntu",
-            identity: "a".repeat(64),
-            email: format!("{name}@example.test"),
-            computer: Selector::usage("ubuntu", None),
-            ccs: Some(ccs),
-        }
-    }
-
-    async fn ask(&self, agents: &Arc<Agents>, step: Step, job: &str) -> Result<Value, ErrorCode> {
-        let mut args = json!({
-            "action": step.word(),
-            "jobId": job,
-            "identity": self.identity,
-            "email": self.email,
-        });
-        if let Some(ccs) = &self.ccs {
-            args["ccsDir"] = json!(ccs);
-        }
-        let answer = agents
-            .call_verb(
+            held: Held::new(
                 VERB,
-                self.computer.clone(),
-                args,
-                DEADLINE_MS,
-                TIMEOUT_MS,
-                REPLY_CAP,
-            )
-            .await;
-        match answer {
-            VerbAnswer::Value(reply) if reply["status"] == "ok" => Ok(reply),
-            VerbAnswer::Value(reply) => Err(reply["code"]
-                .as_str()
-                .and_then(ErrorCode::from_word)
-                .unwrap_or(ErrorCode::UnexpectedOutput)),
-            VerbAnswer::Outdated => Err(ErrorCode::AgentOutdated),
-            VerbAnswer::Failed => Err(ErrorCode::WriteFailed),
-            VerbAnswer::Unanswered => Err(step.unanswered()),
+                true,
+                Selector::usage("ubuntu", None),
+                &ccs,
+                json!({"identity": "a".repeat(64), "email": format!("{name}@example.test")}),
+            ),
         }
-    }
-
-    pub(super) async fn command(
-        &self,
-        agents: &Arc<Agents>,
-        job: &str,
-    ) -> Result<Value, ErrorCode> {
-        let reply = self.ask(agents, Step::Prepare, job).await?;
-        let argv: Vec<String> = serde_json::from_value(reply["argv"].clone())
-            .map_err(|_| ErrorCode::UnexpectedOutput)?;
-        if self.computer.is_local() {
-            let (file, args) = argv.split_first().ok_or(ErrorCode::UnexpectedOutput)?;
-            let env = signin_callbacks::codex_passed_env(std::env::vars_os());
-            return Ok(json!({"file": file, "args": args, "env": env, "pty": true}));
-        }
-        let relayed: Vec<OsString> = relay_argv(true, argv)
-            .into_iter()
-            .map(OsString::from)
-            .collect();
-        lifecycle_login::relayed_command(
-            agents,
-            &self.computer,
-            &relayed,
-            ErrorCode::ComputerUnreachable,
-        )
-        .await
     }
 
     pub(super) async fn install(
         &self,
         agents: &Arc<Agents>,
+        jobs: &Jobs,
         job: &str,
     ) -> Result<Value, ErrorCode> {
-        let reply = self.ask(agents, Step::Install, job).await?;
+        if !jobs.commit(job) {
+            return Err(ErrorCode::Timeout);
+        }
+        let reply = self.held.ask(agents, Step::Install, job).await?;
         Ok(json!({
             "accountId": format!("codex:{}", self.name),
             "email": reply["email"],
             "plan": reply["plan"],
         }))
-    }
-
-    pub(super) async fn discard(&self, agents: &Arc<Agents>, job: &str) {
-        let _ = self.ask(agents, Step::Discard, job).await;
     }
 }
 
@@ -183,14 +96,7 @@ pub(super) async fn locate(native: &NativeOwners, name: &str) -> Result<Instance
             .ok()?
             .and_then(|switch| switch.codex)
             .and_then(|mut pins| pins.remove(&wanted));
-        let at = now();
-        let row_host = storage::iso(at)
-            .and_then(|stamp| cache.merged_accounts(&stamp, at).ok())
-            .into_iter()
-            .flatten()
-            .find(|row| row["id"] == account.as_str())
-            .and_then(|row| row["host"].as_str().map(str::to_owned));
-        Some((pin, row_host))
+        Some((pin, lifecycle_held::row_host(&cache, &account)))
     })
     .await
     .ok()
@@ -222,9 +128,12 @@ pub(super) async fn locate(native: &NativeOwners, name: &str) -> Result<Instance
     Ok(Instance {
         name: name.to_owned(),
         platform,
-        identity: pin.identity,
-        email: pin.email,
-        ccs: computer.is_local().then(|| native.agents.root().to_owned()),
-        computer,
+        held: Held::new(
+            VERB,
+            true,
+            computer,
+            native.agents.root(),
+            json!({"identity": pin.identity, "email": pin.email}),
+        ),
     })
 }

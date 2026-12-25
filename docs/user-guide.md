@@ -124,22 +124,34 @@ or marked "coming" where the server has no flow or route yet.
 | --- | --- | --- | --- |
 | Claude | A profile on Mac and Windows, then guided sign-in in the provider app | Guided app sign-in; Open on Mac or Windows from the row | To the 30-day trash, with Restore; a computer's default Claude profile is never offered for removal |
 | Codex | Device code on Ubuntu, with the page, code and Cancel | Device code again; the identity must be unchanged. On the live login, `~/.codex` is renewed too | With confirmation; the active, default and last profiles cannot be removed |
-| Antigravity | Supervised CLI login on the dashboard host (below) | The same supervised login; the identity must be unchanged. On the live login, the live Antigravity login is renewed too | Deletes the saved login; no trash; the live login cannot be removed |
+| Antigravity | Google sign-in from the page (below) | The same sign-in, on the computer that keeps that row's login; the identity must be unchanged. A live Antigravity login of the account there is renewed too | Deletes the saved login; no trash; the live login cannot be removed |
 | Cursor | Guided app sign-in (one account) | Guided app sign-in, Open on Mac | With confirmation |
 | Muse Code | Re-check is live; sign-in reads "coming" | Re-check | With confirmation |
 | Kimi Code, Z.ai, OpenCode Go, Mistral Vibe | API key in a masked field; only its last 4 are shown afterwards | Replace key | Deletes the stored key |
 | Qwen | Guided browser-extension sign-in on Windows | Guided sign-in, Re-check | With confirmation |
 
-Antigravity add and sign-in again run the official CLI as a supervised job on
-the dashboard host, inside the same isolated sign-in home as the terminal
-command: the panel shows the Google sign-in page, you paste back the code
-Google gives you, and the account appears once the CLI is stopped and the new
-login is verified. Add is live whenever that isolation check passes on the
-dashboard host and the connection is trusted.
+Antigravity add and sign in again run `agy login --no-browser` on the computer
+that keeps the login: the computer the row names when its reading comes from
+there, else the Linux `ubuntu` computer, which can be the dashboard computer
+itself. The panel shows Google's sign-in page and you paste back the code Google
+gives you. The sign-in is staged in a private temporary home and put in place
+only after Google confirms which account it is. Sign in again refuses another
+account and changes nothing. For the same account it replaces the login the row
+reads on that computer (T3's own first, then a saved profile copy), and the
+computer's own `agy` login when that is the same account; the dashboard then
+saves its own copy. When the row reads a login that belongs to another tool on
+that computer, the panel says that tool keeps its old login until you sign in
+there. An added account is saved as a new profile. That computer
+needs `agy` and a current AAC agent, and the page says so when either is missing
+or the computer cannot be reached.
 
-Where the check cannot run (no `agy`, no bubblewrap, no unprivileged user
-namespace) or the connection is not trusted, both answer with the terminal
-command on Ubuntu, which the dashboard shows verbatim:
+Cancel stops a Codex, Muse or Antigravity sign-in until it changes a login.
+From then on the sign-in finishes and reports what really happened, also when its
+15 minutes run out.
+
+Without a trusted connection, or with no Linux `ubuntu` computer configured,
+both answer with the terminal command on Ubuntu, which the dashboard shows
+verbatim:
 
 ```bash
 ai-account-center antigravity signin <profile>
@@ -775,11 +787,9 @@ The read-only T3 usage hub and the authenticated HTTP API remain available.
 - Claude add, remove and restore read "coming" while the server's Claude host
   steps are off (the default); the default-profile
   refusal holds either way.
-- Antigravity add and sign-in again run the supervised CLI login on the
-  dashboard host, which needs Ubuntu there with the official `agy` CLI,
-  bubblewrap and an unprivileged user namespace, plus a trusted connection
-  for the pasted code; without them the dashboard shows the terminal command
-  instead. Muse Code usage comes from the existing `muse login` on the Mac;
+- Antigravity add and sign in again need the official `agy` CLI and
+  `/usr/bin/python3` on the computer that keeps the login, plus a trusted
+  connection for the pasted code. Muse Code usage comes from the existing `muse login` on the Mac;
   dashboard sign-in for Muse Code is off by default and reads "coming"
   (Re-check is live).
 - Cursor, Muse Code and Qwen hold one account each. The other providers take

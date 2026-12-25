@@ -1,4 +1,4 @@
-//! The real agent, relay and Antigravity driver against fake CLIs in temporary folders.
+//! The real agent and relay against fake CLIs in temporary folders.
 //!
 //! Every process a case starts holds the write end of one pipe: the fake CLIs report their
 //! pids on it, and its end of file is the moment the last of them is gone. A CLI on another
@@ -36,11 +36,11 @@ const RELAY_HELD_AFTER_THE_FORK: &str = "import os, pty, time\n_fork = pty.fork\
 enum Shape {
     #[default]
     Relay,
-    Antigravity,
+    Piped,
     Far,
     Away,
 }
-use Shape::{Antigravity, Away, Far, Relay};
+use Shape::{Away, Far, Piped, Relay};
 
 struct Fixture<'a> {
     script: &'a str,
@@ -215,6 +215,11 @@ impl Stage {
         } else {
             let (family, end) = std::io::pipe().unwrap();
             writer = Some(end);
+            if fixture.shape == Piped {
+                let cli = relay_argv(false, [file.display().to_string()]);
+                file = PathBuf::from(&cli[0]);
+                args = cli[1..].to_vec();
+            }
             lines(family, str::to_owned)
         };
         let command = json!({
@@ -335,17 +340,13 @@ impl Case {
     fn start(fixture: &Fixture) -> Self {
         let mut stage = Stage::set(fixture);
         let root = stage.dir.path().canonicalize().unwrap();
-        let mut command = stage.command.clone();
-        let (provider, origin) = if fixture.shape == Antigravity {
+        let command = stage.command.clone();
+        let (provider, origin) = if fixture.shape == Piped {
             ("antigravity", "https://accounts.google.com")
         } else {
             ("codex", "https://auth.openai.com")
         };
-        if fixture.shape == Antigravity {
-            command["antigravityDriver"] =
-                json!({"tokenPath": root.join("token.json"), "origin": origin});
-        }
-        let kind = if fixture.shape == Antigravity || fixture.supervised {
+        let kind = if fixture.shape == Piped || fixture.supervised {
             "supervised-cli"
         } else {
             "device-code"
@@ -453,7 +454,7 @@ impl Case {
             let named = std::fs::read(&journal)
                 .ok()
                 .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
-                .and_then(|entry| entry["relayPid"].as_i64());
+                .and_then(|entry| entry["relay"]["pid"].as_i64());
             if let Some(pid) = named {
                 return i32::try_from(pid).unwrap();
             }
@@ -514,7 +515,7 @@ fn together<T: Sync>(cases: &[T], check: impl Fn(&T) -> Result<(), String> + Syn
 fn a_cancel_leaves_no_cli_and_claims_only_a_seen_end() {
     let mut cases = Vec::new();
     for ignored in ["HUP", "HUP TERM"] {
-        cases.push((ignored, Antigravity, 0.0));
+        cases.push((ignored, Piped, 0.0));
         cases.push((ignored, Far, 0.0));
         for hold in [0.0, 0.3, 0.6, 1.0, 2.0, 3.0] {
             cases.push((ignored, Relay, hold));
@@ -580,7 +581,7 @@ fn a_second_call_never_takes_the_relay_from_a_running_cli() {
     let cases = [
         ("get", Relay, true, 0.0),
         ("get", Relay, true, 3.0),
-        ("get", Antigravity, true, 0.0),
+        ("get", Piped, true, 0.0),
         ("cancel", Relay, false, 3.0),
     ];
     together(&cases, |(action, shape, agent_dies, hold)| {
@@ -703,7 +704,7 @@ fn every_other_ending_keeps_its_answer() {
         (
             Fixture {
                 file: Some("/nonexistent/fake-cli"),
-                shape: Antigravity,
+                shape: Piped,
                 ..Default::default()
             },
             "failed/tool_missing",
@@ -822,6 +823,7 @@ fn an_expiry_after_the_page_ends_the_cli_and_stays_an_expiry() {
         (Relay, &stubborn, false),
         (Relay, &helper, true),
         (Far, &stubborn, false),
+        (Piped, &stubborn, false),
     ];
     together(&cases, |(shape, script, helped)| {
         let mut stage = Stage::set(&Fixture {
@@ -834,18 +836,23 @@ fn an_expiry_after_the_page_ends_the_cli_and_stays_an_expiry() {
             args: serde_json::from_value(stage.command["args"].clone()).unwrap(),
             env: serde_json::from_value(stage.command["env"].clone()).unwrap(),
             pty: *shape == Relay,
-            antigravity_driver: None,
         };
-        if *shape == Relay {
+        if matches!(shape, Relay | Piped) {
             let pipe = stage.dir.path().join("family");
             nix::unistd::mkfifo(&pipe, nix::sys::stat::Mode::S_IRWXU).unwrap();
-            command.args = vec![
+            let cli = command.args.pop().unwrap_or(command.file);
+            let mut held = vec![
+                "/usr/bin/python3".to_owned(),
                 "-c".into(),
                 HOLD_THE_NAMED_PIPE.into(),
                 pipe.display().to_string(),
-                command.file,
+                cli,
             ];
-            command.file = "/usr/bin/python3".into();
+            if *shape == Piped {
+                held = relay_argv(false, held);
+            }
+            command.file = held.remove(0);
+            command.args = held;
             stage.writer = None;
             stage.family = named_lines(pipe);
         }

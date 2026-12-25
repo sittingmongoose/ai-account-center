@@ -21,6 +21,12 @@
       "behaviourTest": "uncovered"
     },
     {
+      "file": "crates/aac-agent/src/antigravity_signin.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
       "file": "crates/aac-agent/src/apps/cli.rs",
       "kind": "internal",
       "evidence": [],
@@ -410,7 +416,7 @@
       "behaviourTest": "uncovered"
     },
     {
-      "file": "crates/aac-agent/tests/antigravity_driver_parity.rs",
+      "file": "crates/aac-agent/tests/antigravity_verb.rs",
       "kind": "internal",
       "evidence": [],
       "behaviourTest": "uncovered"
@@ -1459,9 +1465,10 @@
     },
     {
       "file": "crates/aac-http/src/lifecycle_signin.rs",
-      "kind": "internal",
-      "evidence": [],
-      "behaviourTest": "uncovered"
+      "kind": "helper",
+      "evidence": [
+        "helper"
+      ]
     },
     {
       "file": "crates/aac-http/src/limits.rs",
@@ -1563,8 +1570,7 @@
       "file": "crates/aac-http/src/public_auth/native_owners/lifecycle_antigravity.rs",
       "kind": "safety",
       "evidence": [
-        "safety",
-        "helper"
+        "safety"
       ]
     },
     {
@@ -1954,6 +1960,12 @@
       "behaviourTest": "uncovered"
     },
     {
+      "file": "crates/aac-http/tests/it/antigravity_signin.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
       "file": "crates/aac-http/tests/it/app_updates.rs",
       "kind": "internal",
       "evidence": [],
@@ -1967,10 +1979,9 @@
     },
     {
       "file": "crates/aac-http/tests/it/codex_signin.rs",
-      "kind": "helper",
-      "evidence": [
-        "helper"
-      ]
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
     },
     {
       "file": "crates/aac-http/tests/it/config_settings_routes.rs",

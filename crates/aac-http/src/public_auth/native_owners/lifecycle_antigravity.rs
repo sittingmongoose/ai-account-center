@@ -1,156 +1,265 @@
 use super::{
-    NativeOwners, lifecycle_codex::RemoveError, lifecycle_maintenance,
-    lifecycle_registry::antigravity_preflight, lifecycle_remove,
+    NativeOwners,
+    lifecycle_codex::RemoveError,
+    lifecycle_held::{self, Held, Step},
+    lifecycle_jobs::Jobs,
+    lifecycle_maintenance, lifecycle_remove,
 };
 use crate::{
-    antigravity_host::Host,
-    antigravity_renewal::{self, Effect, Outcome},
-    antigravity_runtime::{self as runtime, LiveIdentity, ProfileRecord, RegistryState},
+    agent_transport::{Agents, Selector},
+    antigravity_agy::OWNER_HOST_ID,
+    antigravity_runtime::{self as runtime, LiveIdentity, RegistryState},
     public_auth::storage,
-    signin_callbacks,
 };
-use aac_core::signin::ErrorCode;
-use aac_files::{profile_staging, profile_writes::AntigravityMaintenanceLease, read};
+use aac_agent::antigravity_profile;
+use aac_core::signin::{ErrorCode, Remark};
+use aac_files::{
+    profile_staging,
+    profile_writes::{AntigravityMaintenanceLease, antigravity_holder_record},
+    read,
+};
+use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
-use std::path::{Path, PathBuf};
+use std::{
+    collections::BTreeSet,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 pub(crate) const CREDENTIAL: &str = ".gemini/antigravity-cli/antigravity-oauth-token";
-pub(crate) const FORMAT: &str = "antigravity-consumer-json";
 pub(crate) const ORIGIN: &str = "https://accounts.google.com";
-pub(crate) const BUS: &str = r#"<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN"
- "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
-<busconfig>
-  <type>session</type>
-  <listen>unix:tmpdir=/tmp</listen>
-  <auth>EXTERNAL</auth>
-  <policy context="default">
-    <allow send_destination="*" eavesdrop="true"/>
-    <allow eavesdrop="true"/>
-    <allow own="*"/>
-  </policy>
-</busconfig>
-"#;
+const VERB: &str = "antigravity-signin";
 
-pub(super) struct Stage {
+struct Marker {
     root: PathBuf,
-    directory: String,
-    marker: String,
+    name: String,
     device: u64,
     inode: u64,
 }
 
-impl Drop for Stage {
+impl Drop for Marker {
     fn drop(&mut self) {
-        let _ = profile_staging::cleanup_antigravity(&self.root, &self.directory);
         let _ = profile_staging::remove_antigravity_marker(
             &self.root,
-            &self.marker,
+            &self.name,
             self.device,
             self.inode,
         );
     }
 }
 
-impl Stage {
-    pub(super) fn prepare(
-        root: PathBuf,
-        job: &str,
-        profile: &str,
-    ) -> Result<(Self, Value), ErrorCode> {
-        let home = std::env::home_dir().ok_or(ErrorCode::WriteFailed)?;
-        if let Some(reason) = antigravity_preflight(Some(&home)) {
-            return Err(if reason == "tool_missing" {
-                ErrorCode::ToolMissing
-            } else {
-                ErrorCode::WriteFailed
-            });
-        }
-        let directory = format!(
-            ".staging-{}",
-            job.strip_prefix("job_").ok_or(ErrorCode::WriteFailed)?
-        );
-        let marker = format!("{profile}.running");
-        let parent = root.join("antigravity-signin");
-        let path = parent.join(&marker);
+impl Marker {
+    fn claim(root: PathBuf, profile: &str) -> Result<Self, ErrorCode> {
+        let name = format!("{profile}.running");
+        let path = root.join("antigravity-signin").join(&name);
         let temporary = format!(
             ".marker-{}",
             storage::hex(&storage::random::<8>().map_err(|_| ErrorCode::WriteFailed)?)
         );
-        let holder = lifecycle_maintenance::holder_record().ok_or(ErrorCode::WriteFailed)?;
+        let holder = antigravity_holder_record().ok_or(ErrorCode::WriteFailed)?;
         profile_staging::antigravity_root(&root).map_err(|_| ErrorCode::WriteFailed)?;
         if let Ok((device, inode)) = profile_staging::marker_identity(&path)
             && !lifecycle_maintenance::antigravity_signin_running(&root, profile)
         {
-            let _ = profile_staging::remove_antigravity_marker(&root, &marker, device, inode);
+            let _ = profile_staging::remove_antigravity_marker(&root, &name, device, inode);
         }
-        if !profile_staging::claim_antigravity_marker(&root, &marker, &temporary, holder.as_bytes())
+        if !profile_staging::claim_antigravity_marker(&root, &name, &temporary, holder.as_bytes())
             .map_err(|_| ErrorCode::WriteFailed)?
         {
             return Err(ErrorCode::WriteFailed);
         }
         let (device, inode) =
             profile_staging::marker_identity(&path).map_err(|_| ErrorCode::WriteFailed)?;
-        let stage = Self {
+        Ok(Self {
             root,
-            directory,
-            marker,
+            name,
             device,
             inode,
+        })
+    }
+}
+
+pub(super) fn computer_configured(here: Option<&str>, root: &Path) -> bool {
+    if crate::dashboard_host::names(here, OWNER_HOST_ID) {
+        return crate::dashboard_host::this_os() == "linux";
+    }
+    aac_status::computers::resolve_ssh_route(root, OWNER_HOST_ID)
+        .is_ok_and(|route| route.os == "linux")
+}
+
+#[derive(Clone)]
+pub(super) struct SignIn {
+    pub(super) name: String,
+    pub(super) add: bool,
+    held: Held,
+    marker: Option<Arc<Marker>>,
+}
+
+impl SignIn {
+    #[cfg(test)]
+    pub(super) fn on_this_computer(name: &str, ccs: &Path) -> Self {
+        Self {
+            name: name.to_owned(),
+            add: false,
+            held: Held::new(
+                VERB,
+                false,
+                Selector::usage("ubuntu", None),
+                ccs,
+                json!({"account": "a".repeat(64), "identity": "a".repeat(64)}),
+            ),
+            marker: None,
+        }
+    }
+
+    pub(super) async fn locate(
+        native: &NativeOwners,
+        name: &str,
+        add: bool,
+        identity: Option<String>,
+    ) -> Option<Self> {
+        let account = format!("antigravity:profile:{name}");
+        let row_host = match (&native.usage, add) {
+            (Some(usage), false) => {
+                let cache = usage.cache.clone();
+                let account = account.clone();
+                tokio::task::spawn_blocking(move || lifecycle_held::row_host(&cache, &account))
+                    .await
+                    .ok()
+                    .flatten()
+            }
+            _ => None,
         };
-        profile_staging::prepare_antigravity(&stage.root, &stage.directory, BUS.as_bytes())
-            .map_err(|_| ErrorCode::WriteFailed)?;
-        let args = stage.command(&home).ok_or(ErrorCode::WriteFailed)?;
-        Ok((stage, args))
+        let host = row_host.unwrap_or_else(|| OWNER_HOST_ID.to_owned());
+        Self::on(native, name, add, identity, host).await
     }
 
-    fn staging_home(&self) -> PathBuf {
-        self.root
-            .join("antigravity-signin")
-            .join(&self.directory)
-            .join("home")
-    }
-
-    fn command(&self, home: &Path) -> Option<Value> {
-        let stage = self.staging_home();
-        let parent = stage.parent()?;
-        let leaf = "/sys/kernel/security/apparmor/.access";
-        let runtime_dir = format!("/run/user/{}", crate::antigravity_probes::current_uid()?);
-        let env = Value::Object(
-            std::env::vars_os()
-                .filter_map(|(key, value)| {
-                    Some((key.into_string().ok()?, json!(value.into_string().ok()?)))
-                })
-                .collect(),
-        );
-        let sandbox = signin_callbacks::antigravity_sandbox(
-            parent.join("session-bus.conf").to_str()?,
-            stage.join(".gemini").to_str()?,
-            parent.join("browser-stubs").to_str()?,
-            home.to_str()?,
-            home.join(".local/bin/agy").to_str()?,
-            read::stat(Path::new(leaf))
-                .is_ok_and(|stat| stat.file)
-                .then_some(leaf),
-            read::stat(Path::new(&runtime_dir))
-                .is_ok_and(|stat| stat.dir)
-                .then_some(runtime_dir.as_str()),
-            &env,
-        )?;
-        let args = sandbox["sandboxArgs"].as_array()?;
-        Some(json!({
-            "file": "/usr/bin/bwrap",
-            "args": args,
-            "env": sandbox["env"],
-            "pty": false,
-            "antigravityDriver": {
-                "tokenPath": stage.join(CREDENTIAL).to_str()?,
-                "origin": ORIGIN,
+    pub(super) async fn discard_on_every_computer(native: &NativeOwners, name: &str, job: &str) {
+        let mut hosts: BTreeSet<String> = native
+            .agents
+            .linux_usage_computers()
+            .await
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect();
+        hosts.insert(OWNER_HOST_ID.to_owned());
+        futures_util::future::join_all(hosts.into_iter().map(|host| async move {
+            if let Some(signin) = Self::on(native, name, false, None, host).await {
+                signin.discard(&native.agents, job).await;
             }
         }))
+        .await;
     }
 
-    fn credential(&self) -> Option<Vec<u8>> {
-        profile_staging::antigravity_token(&self.root, &self.directory)
+    async fn on(
+        native: &NativeOwners,
+        name: &str,
+        add: bool,
+        identity: Option<String>,
+        host: String,
+    ) -> Option<Self> {
+        let account = format!("antigravity:profile:{name}");
+        let named = Selector::usage("ubuntu", Some(&host));
+        let here = native.usage.as_ref().map_or_else(
+            || {
+                named.ssh_host.as_deref().is_none_or(|alias| {
+                    crate::dashboard_host::names(crate::dashboard_host::this_computer(), alias)
+                })
+            },
+            |usage| usage.producer.is_this_computer(&named),
+        );
+        let computer = if here {
+            (crate::dashboard_host::this_os() == "linux")
+                .then(|| Selector::usage("ubuntu", None))?
+        } else {
+            let root = native.agents.root().to_owned();
+            let route = tokio::task::spawn_blocking(move || {
+                aac_status::computers::resolve_ssh_route(&root, &host)
+            })
+            .await
+            .ok()?
+            .ok()?;
+            (route.os == "linux").then(|| Selector::usage("ubuntu", Some(&route.id)))?
+        };
+        let mut request = json!({"account": aac_core::sha256_hex(&account)});
+        if let Some(identity) = identity {
+            request["identity"] = json!(identity);
+        }
+        Some(Self {
+            name: name.to_owned(),
+            add,
+            held: Held::new(VERB, false, computer, native.agents.root(), request),
+            marker: None,
+        })
+    }
+
+    pub(super) fn computer_name(&self) -> String {
+        self.held.computer_name()
+    }
+
+    pub(super) async fn command(
+        &mut self,
+        agents: &Arc<Agents>,
+        job: &str,
+    ) -> Result<Value, ErrorCode> {
+        let root = agents.root().to_owned();
+        let name = self.name.clone();
+        let marker = tokio::task::spawn_blocking(move || Marker::claim(root, &name))
+            .await
+            .map_err(|_| ErrorCode::WriteFailed)??;
+        self.marker = Some(Arc::new(marker));
+        self.held.command(agents, job).await
+    }
+
+    pub(super) async fn install(
+        &self,
+        native: &NativeOwners,
+        jobs: Arc<Jobs>,
+        job: &str,
+    ) -> Result<(Value, Option<Remark>), ErrorCode> {
+        if !self.add && !jobs.commit(job) {
+            return Err(ErrorCode::Timeout);
+        }
+        let reply = self.held.ask(&native.agents, Step::Install, job).await?;
+        let proven = reply["credential"]
+            .as_str()
+            .and_then(|encoded| STANDARD.decode(encoded).ok())
+            .zip(LiveIdentity::from_value(&json!({
+                "email": reply["email"],
+                "subject": reply["subject"],
+                "verifiedAt": reply["verifiedAt"],
+                "source": "provider-userinfo",
+            })));
+        let after = |code: ErrorCode| {
+            if self.add {
+                code
+            } else {
+                ErrorCode::SavedCopyNotUpdated
+            }
+        };
+        let (bytes, identity) = proven.ok_or_else(|| after(ErrorCode::UnexpectedOutput))?;
+        let email = identity.email.clone();
+        let root = native.agents.root().to_owned();
+        let name = self.name.clone();
+        let add = self.add;
+        let id = job.to_owned();
+        tokio::task::spawn_blocking(move || {
+            save(&root, &name, add, &identity, &bytes, || jobs.commit(&id))
+        })
+        .await
+        .map_err(|_| after(ErrorCode::WriteFailed))?
+        .map_err(after)?;
+        Ok((
+            json!({"accountId":format!("antigravity:profile:{}", self.name), "email":email}),
+            reply["notRenewed"].as_str().and_then(Remark::from_word),
+        ))
+    }
+
+    pub(super) async fn discard(self, agents: &Arc<Agents>, job: &str) {
+        self.held.discard(agents, job).await;
+        let marker = self.marker;
+        let _ = tokio::task::spawn_blocking(move || drop(marker)).await;
     }
 }
 
@@ -167,28 +276,19 @@ pub(super) fn current(root: &Path) -> Result<(Value, Option<RegistryState>), Err
     }
 }
 
-pub(super) fn install(
-    native: &NativeOwners,
-    stage: &Stage,
+fn save(
+    root: &Path,
     profile: &str,
     add: bool,
-    stopped: impl Fn() -> bool,
-) -> Result<LiveIdentity, ErrorCode> {
-    let root = native.agents.root();
-    let host = native
-        .usage
-        .as_ref()
-        .and_then(|usage| usage.antigravity.as_ref())
-        .ok_or(ErrorCode::WriteFailed)?;
-    let bytes = stage.credential().ok_or(ErrorCode::WriteFailed)?;
-    let holder = lifecycle_maintenance::holder_record().ok_or(ErrorCode::WriteFailed)?;
+    identity: &LiveIdentity,
+    bytes: &[u8],
+    commit: impl Fn() -> bool,
+) -> Result<(), ErrorCode> {
+    let holder = antigravity_holder_record().ok_or(ErrorCode::WriteFailed)?;
     AntigravityMaintenanceLease::initialize(root).map_err(|_| ErrorCode::WriteFailed)?;
     let lease = AntigravityMaintenanceLease::claim(root, holder.as_bytes())
         .map_err(|_| ErrorCode::WriteFailed)?;
     let (previous, parsed) = current(root)?;
-    if stopped() {
-        return Err(ErrorCode::WriteFailed);
-    }
     let profiles = parsed
         .as_ref()
         .map_or(&[][..], |parsed| parsed.profiles.as_slice());
@@ -196,9 +296,7 @@ pub(super) fn install(
     if add && (existing.is_some() || profiles.len() >= 16) || !add && existing.is_none() {
         return Err(ErrorCode::WriteFailed);
     }
-    let identity = host
-        .validate_credential(&bytes)
-        .ok_or(ErrorCode::WriteFailed)?;
+    aac_files::antigravity_store::parse_credential(bytes).map_err(|_| ErrorCode::WriteFailed)?;
     let now = storage::now();
     if identity
         .age_ms(now)
@@ -215,96 +313,42 @@ pub(super) fn install(
     }) {
         return Err(ErrorCode::DuplicateIdentity);
     }
-    let live = existing.and_then(|record| live_to_renew(root, host, record));
-    if stopped() {
-        return Err(ErrorCode::Timeout);
-    }
     let started = storage::iso(now).ok_or(ErrorCode::WriteFailed)?;
-    let fingerprint = runtime::sha256_hex(&bytes);
+    let fingerprint = runtime::sha256_hex(bytes);
     let mut next = previous.clone();
     let rows = next["profiles"]
         .as_array_mut()
         .ok_or(ErrorCode::WriteFailed)?;
-    runtime::replace_profile_row(
+    antigravity_profile::replace_profile_row(
         rows,
         profile,
         json!({
             "id":profile,"email":identity.email,"identityKey":key,
-            "credential":{"fingerprint":fingerprint,"format":FORMAT,
-                "identity":{"email":identity.email,"subject":identity.subject,
-                    "verifiedAt":identity.verified_at,"source":identity.source},
-                "savedAt":started}
+            "credential": antigravity_profile::credential_record(
+                &json!({"email":identity.email,"subject":identity.subject,
+                    "verifiedAt":identity.verified_at,"source":identity.source}),
+                bytes,
+                &started,
+            ),
         }),
     );
-    let save = || -> Result<bool, ErrorCode> {
-        lease
-            .writer()
-            .antigravity_credential(root, profile, &fingerprint, &bytes)
-            .map_err(|_| ErrorCode::WriteFailed)?;
-        if stopped() {
-            return Err(ErrorCode::Timeout);
-        }
-        publish(root, &lease, next.clone()).ok_or(ErrorCode::WriteFailed)?;
-        let previous = existing.map(|record| record.credential.fingerprint.as_str());
-        if let Ok(left) = lease
-            .writer()
-            .antigravity_prune(root, profile, &fingerprint, previous)
-            && left > 0
-        {
-            eprintln!("accounts.antigravity.credentials.left_in_place count={left}");
-        }
-        Ok(true)
-    };
-    if let Some(expected) = live {
-        let outcome =
-            tokio::runtime::Handle::current().block_on(antigravity_renewal::run(|step| {
-                std::future::ready(match step {
-                    Effect::Save => save(),
-                    Effect::Install => Ok(host.install_native_credential(&bytes, &expected)),
-                    Effect::Verify => Ok(host
-                        .read_native_credential()
-                        .is_some_and(|(_, value)| value == fingerprint)),
-                    Effect::Restore => {
-                        if existing
-                            .and_then(|record| runtime::read_credential_bytes(root, record))
-                            .is_none()
-                        {
-                            return std::future::ready(Ok(false));
-                        }
-                        let mut restore = previous.clone();
-                        restore["revision"] =
-                            json!(next["revision"].as_i64().unwrap_or_default() + 1);
-                        Ok(publish(root, &lease, restore).is_some())
-                    }
-                })
-            }))?;
-        match outcome {
-            Outcome::Renewed => {}
-            Outcome::Restored => return Err(ErrorCode::WriteFailed),
-            Outcome::ProfileOnly => return Err(ErrorCode::LiveLoginNotUpdated),
-        }
-    } else {
-        save()?;
+    if !commit() {
+        return Err(ErrorCode::Timeout);
     }
-    Ok(identity)
-}
-
-fn live_to_renew(root: &Path, host: &Host, profile: &ProfileRecord) -> Option<String> {
-    let (bytes, fingerprint) = host.read_native_credential()?;
-    if fingerprint == profile.credential.fingerprint {
-        return Some(fingerprint);
+    lease
+        .writer()
+        .antigravity_credential(root, profile, &fingerprint, bytes)
+        .map_err(|_| ErrorCode::WriteFailed)?;
+    publish(root, &lease, next).ok_or(ErrorCode::WriteFailed)?;
+    let previous = existing.map(|record| record.credential.fingerprint.as_str());
+    if let Ok(left) = lease
+        .writer()
+        .antigravity_prune(root, profile, &fingerprint, previous)
+        && left > 0
+    {
+        eprintln!("accounts.antigravity.credentials.left_in_place count={left}");
     }
-    if let Some(identity) = host.validate_credential(&bytes) {
-        return (identity.identity_key() == profile.identity_key).then_some(fingerprint);
-    }
-    let saved = runtime::read_credential_bytes(root, profile)?;
-    storage::same(&grant_digest(&bytes)?, &grant_digest(&saved)?).then_some(fingerprint)
-}
-
-fn grant_digest(bytes: &[u8]) -> Option<String> {
-    let json: Value = serde_json::from_slice(bytes).ok()?;
-    let token = json["token"]["refresh_token"].as_str()?;
-    (!token.is_empty()).then(|| storage::sha(token))
+    Ok(())
 }
 
 pub(super) fn review(native: &NativeOwners, name: &str) -> Result<String, RemoveError> {
@@ -363,13 +407,12 @@ fn guard(
             .and_then(|usage| usage.antigravity.as_ref())
             .ok_or(RemoveError::Failed)?;
         let (credential, fingerprint) = host.read_native_credential().ok_or(RemoveError::Failed)?;
-        if fingerprint == profile.credential.fingerprint {
-            return Err(RemoveError::Active);
-        }
-        let identity = host
-            .validate_credential(&credential)
-            .ok_or(RemoveError::Failed)?;
-        if identity.identity_key() == profile.identity_key {
+        if holds_the_account(
+            &credential,
+            &fingerprint,
+            &profile.email,
+            &profile.credential.fingerprint,
+        )? {
             return Err(RemoveError::Active);
         }
     }
@@ -382,13 +425,26 @@ fn guard(
     Ok(())
 }
 
+fn holds_the_account(
+    signed_in: &[u8],
+    signed_in_fingerprint: &str,
+    email: &str,
+    saved_fingerprint: &str,
+) -> Result<bool, RemoveError> {
+    if signed_in_fingerprint == saved_fingerprint {
+        return Ok(true);
+    }
+    let named = aac_files::antigravity_store::named_email(signed_in).ok_or(RemoveError::Failed)?;
+    Ok(named.eq_ignore_ascii_case(email))
+}
+
 fn fingerprint(document: &Value) -> String {
     storage::sha(&document.to_string())
 }
 
 pub(super) fn remove(native: &NativeOwners, name: &str, reviewed: &str) -> Result<(), RemoveError> {
     let root = native.agents.root();
-    let record = lifecycle_maintenance::holder_record().ok_or(RemoveError::Failed)?;
+    let record = antigravity_holder_record().ok_or(RemoveError::Failed)?;
     let lease = AntigravityMaintenanceLease::claim(root, record.as_bytes())
         .map_err(|_| RemoveError::Busy)?;
     let (mut document, state, _) = document(root, name)?;
@@ -409,7 +465,7 @@ pub(super) fn remove(native: &NativeOwners, name: &str, reviewed: &str) -> Resul
 }
 
 pub(super) fn rename(root: &Path, name: &str, label: Option<String>) -> Result<Value, RemoveError> {
-    let holder = lifecycle_maintenance::holder_record().ok_or(RemoveError::Failed)?;
+    let holder = antigravity_holder_record().ok_or(RemoveError::Failed)?;
     AntigravityMaintenanceLease::initialize(root).map_err(|_| RemoveError::Failed)?;
     let lease = AntigravityMaintenanceLease::claim(root, holder.as_bytes())
         .map_err(|_| RemoveError::Busy)?;
@@ -440,19 +496,15 @@ pub(super) fn rename(root: &Path, name: &str, label: Option<String>) -> Result<V
     }))
 }
 
-fn publish(root: &Path, lease: &AntigravityMaintenanceLease, mut document: Value) -> Option<()> {
-    let generation = document["revision"].as_i64()?.checked_add(1)?;
-    document["revision"] = json!(generation);
-    document["transaction"] = Value::Null;
+fn publish(root: &Path, lease: &AntigravityMaintenanceLease, document: Value) -> Option<()> {
+    let document = antigravity_profile::next_generation(document)?;
     runtime::validate_state(&document)?;
-    lease
-        .writer()
-        .antigravity_index(
-            root,
-            &format!("{generation:012}"),
-            &aac_views::js_json::write(&document),
-        )
-        .ok()
+    antigravity_profile::write_generation(
+        root,
+        lease,
+        &document,
+        &aac_views::js_json::write(&document),
+    )
 }
 
 #[cfg(test)]
@@ -480,6 +532,40 @@ mod tests {
         }
         fs::write(path, bytes).unwrap();
         set_mode(path, 0o600);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn remove_tells_whose_the_login_is_that_agy_itself_wrote() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = fs::canonicalize(dir.path()).unwrap();
+        set_mode(&home, 0o700);
+        let written = json!({"auth_method":"consumer","id_token_email":"Alpha@Example.com",
+            "token":{"access_token":"a","refresh_token":"r","token_type":"Bearer",
+                "expiry":"2026-01-01T00:00:00Z","expires_in":3599}})
+        .to_string();
+        write_private(&home.join(CREDENTIAL), written.as_bytes());
+
+        let read = aac_files::antigravity_store::UbuntuFileStore::with_probe(&home, || {
+            aac_files::antigravity_store::UbuntuBackendProbe {
+                store: "fallback-file",
+                service_running: false,
+                unlocked_matches: 0,
+                locked_matches: 0,
+            }
+        })
+        .read_current()
+        .expect("the file as agy writes it");
+        let bytes = read.credential.raw();
+        let revision = read.credential.revision();
+
+        assert!(holds_the_account(bytes, revision, "alpha@example.com", "other").unwrap());
+        assert!(!holds_the_account(bytes, revision, "beta@example.com", "other").unwrap());
+        assert!(holds_the_account(bytes, revision, "beta@example.com", revision).unwrap());
+        assert!(matches!(
+            holds_the_account(b"{}", "a", "alpha@example.com", "b"),
+            Err(RemoveError::Failed)
+        ));
     }
 
     #[test]
@@ -521,7 +607,7 @@ mod tests {
                     "plan": "Google AI Pro",
                     "credential": {
                         "fingerprint": fp_a,
-                        "format": FORMAT,
+                        "format": "antigravity-consumer-json",
                         "identity": id_a,
                         "savedAt": "2026-10-01T16:40:00.000Z"
                     }
@@ -533,7 +619,7 @@ mod tests {
                     "plan": "Google AI Pro",
                     "credential": {
                         "fingerprint": fp_b,
-                        "format": FORMAT,
+                        "format": "antigravity-consumer-json",
                         "identity": id_b,
                         "savedAt": "2026-10-01T16:40:00.000Z"
                     }
@@ -621,7 +707,7 @@ mod tests {
             "version": 1, "revision": 1,
             "profiles": [{
                 "id": "alpha", "email": "alpha@example.com", "identityKey": key, "plan": "Google AI Pro",
-                "credential": {"fingerprint": fingerprint, "format": FORMAT, "identity": identity,
+                "credential": {"fingerprint": fingerprint, "format": "antigravity-consumer-json", "identity": identity,
                     "savedAt": "2026-10-01T16:40:00.000Z"}
             }],
             "active": null, "transaction": null
@@ -665,37 +751,5 @@ mod tests {
             rename(&root, "alpha", Some("Later".into())),
             Err(RemoveError::Busy)
         ));
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn stage_command_uses_native_bwrap_and_antigravity_driver_with_zero_python() {
-        let dir = tempfile::tempdir().unwrap();
-        let home = dir.path().join("home");
-        let root = dir.path().join(".ccs");
-        fs::create_dir_all(&home).unwrap();
-        fs::create_dir_all(&root).unwrap();
-        let stage = Stage {
-            root: root.clone(),
-            directory: ".staging-0123456789abcdef".into(),
-            marker: "work.running".into(),
-            device: 0,
-            inode: 0,
-        };
-        let cmd = stage.command(&home).expect("command built");
-        assert_eq!(cmd["file"], "/usr/bin/bwrap");
-        assert_eq!(cmd["pty"], false);
-        assert!(
-            !cmd.to_string().contains("python3") && !cmd.to_string().contains("signin_driver"),
-            "unexpected python reference in command: {cmd}"
-        );
-        assert_eq!(cmd["antigravityDriver"]["origin"], ORIGIN);
-        assert!(
-            cmd["antigravityDriver"]["tokenPath"]
-                .as_str()
-                .unwrap()
-                .ends_with(".gemini/antigravity-cli/antigravity-oauth-token")
-        );
-        std::mem::forget(stage);
     }
 }

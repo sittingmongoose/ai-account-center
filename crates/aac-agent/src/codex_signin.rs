@@ -6,7 +6,10 @@ use aac_core::{
     Cause, Failure, UtcMs,
     signin::{ErrorCode, valid_job_id},
 };
-use aac_files::{profile_staging, profile_writes};
+use aac_files::{
+    profile_staging::{self, SignInTool},
+    profile_writes,
+};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::path::PathBuf;
@@ -80,7 +83,7 @@ pub(crate) fn run(args: &Value) -> Result<Value, Failure> {
         Action::Prepare => signin.prepare(),
         Action::Install => {
             let answer = signin.install();
-            signin.discard()?;
+            let _ = signin.discard();
             Ok(answer)
         }
         Action::Discard => {
@@ -100,12 +103,17 @@ impl SignIn {
     }
 
     fn discard(&self) -> Result<(), Failure> {
-        profile_staging::discard_codex_signin(&self.ccs, &self.identity, &self.job)?;
+        profile_staging::discard_signin(&self.ccs, SignInTool::Codex, &self.identity, &self.job)?;
         Ok(())
     }
 
     fn prepare(&self) -> Result<Value, Failure> {
-        profile_staging::sweep_codex_signins(&self.ccs, &self.identity, UtcMs::now()?.get())?;
+        profile_staging::sweep_signins(
+            &self.ccs,
+            SignInTool::Codex,
+            Some(&self.identity),
+            UtcMs::now()?.get(),
+        )?;
         if let Err(code) = self.target() {
             return Ok(refused(code));
         }
@@ -113,7 +121,12 @@ impl SignIn {
         let Some(codex) = installed_codex(&self.home, path.as_deref()) else {
             return Ok(refused(ErrorCode::CodexMissing));
         };
-        let staging = profile_staging::prepare_codex_signin(&self.ccs, &self.identity, &self.job)?;
+        let staging = profile_staging::prepare_signin(
+            &self.ccs,
+            SignInTool::Codex,
+            &self.identity,
+            &self.job,
+        )?;
         let (Some(staging), Some(codex)) = (staging.to_str(), codex.to_str()) else {
             self.discard()?;
             return Ok(refused(ErrorCode::WriteFailed));
@@ -125,15 +138,16 @@ impl SignIn {
     }
 
     fn install(&self) -> Value {
-        let staged = profile_staging::codex_signin_path(&self.ccs, &self.identity, &self.job)
-            .ok()
-            .and_then(|folder| {
-                aac_files::read_bounded(
-                    &folder.join("auth.json"),
-                    profile_writes::MAX_PROFILE_BYTES,
-                )
+        let staged =
+            profile_staging::signin_path(&self.ccs, SignInTool::Codex, &self.identity, &self.job)
                 .ok()
-            });
+                .and_then(|folder| {
+                    aac_files::read_bounded(
+                        &folder.join("auth.json"),
+                        profile_writes::MAX_PROFILE_BYTES,
+                    )
+                    .ok()
+                });
         let Some(staged) = staged else {
             return refused(ErrorCode::UnexpectedOutput);
         };

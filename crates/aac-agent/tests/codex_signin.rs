@@ -261,6 +261,30 @@ fn the_same_account_replaces_the_instance_login_and_leaves_nothing_staged() {
 }
 
 #[test]
+fn a_clean_up_that_fails_does_not_replace_the_installs_answer() {
+    let computer = Computer::new();
+    computer.sign_in_instance("work", &login("work", "old"));
+    let issued = login("work", "new");
+    file(&computer.home.join("issued.json"), &issued);
+    assert!(computer.run_cli(computer.prepared("work", JOB)));
+    let staged = std::fs::read_dir(computer.home.join(".ccs/codex-signin"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let kept = staged.join("kept");
+    file(&kept.join("file"), "x");
+    private(&kept, 0o500);
+
+    let reply = computer.step("install", "work", JOB);
+
+    private(&kept, 0o700);
+    assert_eq!(reply["status"], "ok", "{reply}");
+    assert_eq!(computer.read_instance("work").unwrap(), issued);
+}
+
+#[test]
 fn another_account_is_refused_and_the_instance_stays_byte_for_byte() {
     let computer = Computer::new();
     computer.sign_in_instance("work", &login("work", "old"));

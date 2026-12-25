@@ -492,6 +492,79 @@ fn watch_lock(
         .ok()
 }
 
+/// The record the holder of the Antigravity profile lock leaves in it, which lets a later
+/// holder tell an abandoned lock from a live one.
+pub fn antigravity_holder_record() -> Option<String> {
+    let pid = std::process::id();
+    let now = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .ok()?
+        .as_millis();
+    let started = aac_num::ecma::to_iso_string(i64::try_from(now).ok()?)?;
+    let marker = serde_json::json!({
+        "pid": pid,
+        "startedAt": started,
+        "processStart": process_start_ticks(pid),
+        "bootId": recorded_boot_id(),
+    });
+    Some(marker.to_string())
+}
+
+/// The start time of process `pid` in clock ticks since boot, where `/proc` tells it.
+pub fn process_start_ticks(pid: u32) -> Option<String> {
+    let bytes = read_bounded(Path::new(&format!("/proc/{pid}/stat")), 8192).ok()?;
+    let stat = std::str::from_utf8(&bytes).ok()?;
+    let start = stat.rsplit_once(')')?.1.split_whitespace().nth(19)?;
+    ((1..=20).contains(&start.len()) && start.bytes().all(|byte| byte.is_ascii_digit()))
+        .then(|| start.to_owned())
+}
+
+/// One program of this computer: its number, its start time where the system tells it, and the
+/// boot it ran in. A number alone names whichever program has it now.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ProcessMark {
+    /// The process number.
+    pub pid: u32,
+    /// The start time in clock ticks since boot, where `/proc` tells it.
+    pub process_start: Option<String>,
+    /// The boot the program ran in, where the system tells it.
+    pub boot_id: Option<String>,
+}
+
+impl ProcessMark {
+    /// The mark of the program that has number `pid` now.
+    pub fn of(pid: u32) -> Self {
+        Self {
+            pid,
+            process_start: process_start_ticks(pid),
+            boot_id: crate::process::boot_id(),
+        }
+    }
+
+    /// Whether the program this mark was taken of still runs.
+    pub fn still_runs(&self) -> bool {
+        i32::try_from(self.pid).is_ok_and(|pid| pid > 0)
+            && !crate::process::is_dead(self.pid)
+            && *self == Self::of(self.pid)
+    }
+}
+
+/// Whether `value` is a boot id as the lock record writes it.
+pub fn boot_id_shape(value: &str) -> bool {
+    value.len() == 36
+        && value
+            .bytes()
+            .all(|byte| byte == b'-' || byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
+/// This boot's id as the lock record writes it, where `/proc` tells it.
+pub fn recorded_boot_id() -> Option<String> {
+    let bytes = read_bounded(Path::new("/proc/sys/kernel/random/boot_id"), 64).ok()?;
+    let id = std::str::from_utf8(&bytes).ok()?.trim();
+    boot_id_shape(id).then(|| id.to_owned())
+}
+
 /// A short maintenance transaction using the provider's existing directory lock.
 pub struct AntigravityMaintenanceLease {
     marker: PathBuf,
@@ -1662,7 +1735,7 @@ fn publish_at(
 const CODEX_WRITE_LOCKS: [&str; 2] = ["auth.lock", "auth.json.lock"];
 
 #[cfg(unix)]
-fn hold_codex_lock(home: &File, name: &str) -> io::Result<File> {
+fn hold_login_lock(home: &File, name: &str) -> io::Result<File> {
     use rustix::fs::OFlags;
     let file = File::from(
         rustix::fs::openat(
@@ -1691,19 +1764,30 @@ pub fn replace_codex_login(
     home: &Path,
     next: impl FnOnce(Option<&[u8]>) -> Option<Vec<u8>>,
 ) -> io::Result<bool> {
+    replace_login(home, "auth.json", &CODEX_WRITE_LOCKS, next)
+}
+
+/// Replaces one tool's login file in a folder this user owns, never through a link: `next` sees
+/// the file as it is and returns what belongs there, or nothing to leave it as it is.
+#[cfg(unix)]
+pub fn replace_login(
+    home: &Path,
+    file: &str,
+    locks: &[&str],
+    next: impl FnOnce(Option<&[u8]>) -> Option<Vec<u8>>,
+) -> io::Result<bool> {
     use super::read::{Owner, Read, ReadPolicy};
     let folder = open_owned_dir(home)?;
-    let mut held = Vec::with_capacity(CODEX_WRITE_LOCKS.len());
-    for name in CODEX_WRITE_LOCKS {
-        held.push(hold_codex_lock(&folder, name)?);
+    let mut held = Vec::with_capacity(locks.len());
+    for name in locks {
+        held.push(hold_login_lock(&folder, name)?);
     }
     let policy = ReadPolicy::capped(MAX_PROFILE_BYTES as u64).owner(Owner::Mine);
-    let current = match super::read::read_at(&folder, OsStr::new("auth.json"), &policy) {
+    let current = match super::read::read_at(&folder, OsStr::new(file), &policy) {
         Read::Absent => None,
         Read::Bytes(current, _) => {
-            let named =
-                rustix::fs::statat(&folder, "auth.json", rustix::fs::AtFlags::SYMLINK_NOFOLLOW)
-                    .map_err(io::Error::from)?;
+            let named = rustix::fs::statat(&folder, file, rustix::fs::AtFlags::SYMLINK_NOFOLLOW)
+                .map_err(io::Error::from)?;
             if named.st_nlink != 1 {
                 return Err(refused());
             }
@@ -1714,10 +1798,7 @@ pub fn replace_codex_login(
     let Some(replacement) = next(current.as_deref()) else {
         return Ok(false);
     };
-    replace(
-        stage_at(folder, home, &replacement)?,
-        &home.join("auth.json"),
-    )?;
+    replace(stage_at(folder, home, &replacement)?, &home.join(file))?;
     Ok(true)
 }
 

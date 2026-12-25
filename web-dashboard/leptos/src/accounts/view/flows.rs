@@ -60,11 +60,11 @@ pub fn job_error_text(job: &Value) -> String {
         "timeout" => "The code expired before it was approved. Start again for a new code.".into(),
         "provider_denied" => "The sign-in was refused or cancelled at the provider. Nothing was saved.".into(),
         "write_failed" => "The new sign-in could not be saved safely. Nothing was changed.".into(),
-        "live_login_not_updated" => "The new sign-in was saved to its profile, but the live login on that computer could not be updated. Sign in again.".into(),
         "server_restarted" => "The dashboard restarted during the sign-in. Start again.".into(),
         "still_running" => "The sign-in tool is still running or being stopped. Nothing was saved. Try again in a moment.".into(),
         "computer_unreachable" | "codex_missing" | "instance_missing" | "logins_unreadable"
-        | "agent_outdated" | "install_unconfirmed" => job
+        | "agent_outdated" | "install_unconfirmed" | "agy_missing" | "account_unconfirmed"
+        | "agy_logins_unreadable" | "saved_copy_not_updated" | "live_login_not_updated" => job
             .get("error")
             .map(|error| text(error, "message"))
             .unwrap_or_default()
@@ -375,12 +375,16 @@ pub fn flow_view(
                         }
                     )
                 };
-                v.body = if again {
-                    format!("{who} refreshes on the next cycle.")
-                } else {
-                    format!(
+                let remark = job
+                    .and_then(|job| job.get("remark"))
+                    .map(|remark| text(remark, "message"))
+                    .filter(|message| !message.is_empty());
+                v.body = match remark {
+                    Some(message) => message.into(),
+                    None if again => format!("{who} refreshes on the next cycle."),
+                    None => format!(
                         "It joins the {label} list as an inactive account; its first reading arrives with the next refresh."
-                    )
+                    ),
                 };
                 v.actions = vec![done];
                 return v;
@@ -1844,6 +1848,33 @@ mod tests {
     }
 
     #[test]
+    fn a_sign_in_that_left_a_login_behind_is_a_success_that_says_so() {
+        let body = |job: Value| {
+            let flow = json!({"type":"job-again","email":"fresh@example.test","job":job});
+            let view = flow_view(
+                "antigravity",
+                Some(&flow),
+                &ctx(),
+                &clock(1_763_121_600_000.0),
+                "",
+                &Value::Null,
+            );
+            assert_eq!(view.done, "Signed in again");
+            assert_eq!(view.error, "");
+            view.body
+        };
+        assert_eq!(
+            body(json!({"state":"succeeded",
+                "remark":{"code":"other_login_kept","message":"the remark"}})),
+            "the remark"
+        );
+        assert_eq!(
+            body(json!({"state":"succeeded"})),
+            "fresh@example.test refreshes on the next cycle."
+        );
+    }
+
+    #[test]
     fn a_sign_in_on_another_computer_says_what_stopped_it_in_the_servers_words() {
         for code in [
             "computer_unreachable",
@@ -1852,6 +1883,11 @@ mod tests {
             "logins_unreadable",
             "agent_outdated",
             "install_unconfirmed",
+            "agy_missing",
+            "account_unconfirmed",
+            "agy_logins_unreadable",
+            "saved_copy_not_updated",
+            "live_login_not_updated",
         ] {
             let job = json!({"provider":"codex","state":"failed",
                 "error":{"code":code,"message":format!("sentence for {code}")}});

@@ -141,21 +141,21 @@ fn newest(shown: impl IntoIterator<Item = Value>) -> Option<Value> {
         .map(|(_, _, row)| row)
 }
 
-fn login<'a>(inventory: &'a Option<Value>, account: &Account) -> Option<&'a Value> {
-    inventory
-        .as_ref()?
-        .get("candidates")?
-        .as_array()?
-        .iter()
+fn logins<'a>(inventory: &'a Option<Value>, account: &Account) -> Vec<&'a Value> {
+    let candidates = inventory
+        .as_ref()
+        .and_then(|inventory| inventory["candidates"].as_array())
+        .map_or(&[][..], Vec::as_slice);
+    let identity = account.identity["key"].as_str().unwrap_or_default();
+    aac_agent::failover_special::antigravity_logins_of(candidates, identity)
+        .into_iter()
         .filter(|row| {
             valid_candidate(row, "antigravity")
-                && row["identity"]["kind"] == KIND
-                && row["identity"]["key"] == account.identity["key"]
                 && row["email"]
                     .as_str()
                     .is_some_and(|email| email.eq_ignore_ascii_case(&account.email))
         })
-        .min_by(|a, b| a["locator"].as_str().cmp(&b["locator"].as_str()))
+        .collect()
 }
 
 struct Found<'a> {
@@ -231,37 +231,39 @@ impl Producer {
         now: i64,
     ) -> Option<Search<'a>> {
         let mut best = None;
-        for computer in computers {
+        'computers: for computer in computers {
             let inventory = self.fallback_inventory(computer, "antigravity").await;
-            let Some(login) = login(&inventory, account) else {
-                continue;
-            };
-            let (sample, failure) = self
-                .read_primary_reply("ubuntu", Some(&computer.id), "antigravity", login, now)
-                .await;
-            if failure.as_deref() == Some("inactive_subscription") {
-                return Some(Search::NoQuota(computer));
-            }
-            let grade = reading::grade(sample.as_ref(), failure.as_deref());
-            if grade == Grade::Refused {
-                self.forget_observation(key.to_owned(), &account.identity, now, |host| {
-                    host["id"] == computer.id.as_str()
-                })
-                .await;
-            }
-            let limited = failure.as_deref() == Some("rate_limited");
-            let found = Found {
-                computer,
-                sample: sample.filter(|_| grade >= Grade::Stale),
-                grade,
-                limited,
-            };
-            if grade == Grade::Fresh {
-                return Some(Search::Reading(found));
-            }
-            best = Some(better(best, found));
-            if limited {
-                break;
+            for login in logins(&inventory, account) {
+                let (sample, failure) = self
+                    .read_primary_reply("ubuntu", Some(&computer.id), "antigravity", login, now)
+                    .await;
+                if failure.as_deref() == Some("inactive_subscription") {
+                    return Some(Search::NoQuota(computer));
+                }
+                let grade = reading::grade(sample.as_ref(), failure.as_deref());
+                if grade == Grade::Refused {
+                    self.forget_observation(key.to_owned(), &account.identity, now, |host| {
+                        host["id"] == computer.id.as_str()
+                    })
+                    .await;
+                }
+                let limited = failure.as_deref() == Some("rate_limited");
+                let found = Found {
+                    computer,
+                    sample: sample.filter(|_| grade >= Grade::Stale),
+                    grade,
+                    limited,
+                };
+                if grade == Grade::Fresh {
+                    return Some(Search::Reading(found));
+                }
+                best = Some(better(best, found));
+                if limited {
+                    break 'computers;
+                }
+                if grade != Grade::Refused {
+                    break;
+                }
             }
         }
         best.map(Search::Reading)
@@ -605,6 +607,59 @@ pub(super) mod tests {
             "{row}"
         );
         assert_eq!(row["hostLabel"], "1070ti", "{row}");
+        assert_eq!(computers.calls(), SEARCH);
+    }
+
+    fn t3_login_and_another(t3_answers: &'static str) -> Reply {
+        let identity = identity_key(EMAIL, SUBJECT);
+        Arc::new(move |host, verb, args| match (host, verb) {
+            ("1070ti", "failover-inventory") => {
+                let login = |locator: &str, selector: &str| {
+                    json!({"locator":locator.repeat(64),"selectors":[selector],
+                        "revision":"2".repeat(64),"email":EMAIL,
+                        "identity":{"kind":"antigravity-subject","key":identity}})
+                };
+                Ok(json!({"version":1,"action":"inventory",
+                    "candidates":[login("1", "discover"), login("3", "t3")]}))
+            }
+            ("1070ti", "failover-collect") => {
+                let t3 = args["candidate"]["locator"] == "3".repeat(64);
+                let at = iso(now_ms());
+                Ok(json!({
+                    "version":1,"action":"collect","candidate":args["candidate"],
+                    "failureCode":if t3 { json!(t3_answers) } else { Value::Null },
+                    "sample":if t3 { Value::Null } else {
+                        json!({"status":"ok","email":EMAIL,"sampledAt":at,"fetchedAt":at,
+                            "quotaMethod":"agy-usage","windows":[{"key":"cli-gemini-5h",
+                            "label":"Gemini Models · 5-hour","usedPercent":41.0}]})
+                    }
+                }))
+            }
+            (_, "failover-inventory") => {
+                Ok(json!({"version":1,"action":"inventory","candidates":[]}))
+            }
+            _ => panic!("unexpected call {host} {verb}"),
+        })
+    }
+
+    #[tokio::test]
+    async fn a_signed_out_t3_login_is_passed_over_for_a_living_login_of_the_account() {
+        let (_dir, root) = fixture_root();
+        let computers = Computers::new(&root, t3_login_and_another("needs_sign_in"));
+        let row = computers.shown(quota_row("error", None, 0.0)).await;
+        assert_eq!(row["status"], "ok", "{row}");
+        assert_eq!(row["windows"][0]["usedPercent"], 41.0, "{row}");
+        let mut calls = SEARCH.to_vec();
+        calls.push("1070ti:collect");
+        assert_eq!(computers.calls(), calls);
+    }
+
+    #[tokio::test]
+    async fn a_t3_login_that_only_failed_to_answer_is_not_passed_over() {
+        let (_dir, root) = fixture_root();
+        let computers = Computers::new(&root, t3_login_and_another("provider_error"));
+        let row = computers.shown(quota_row("error", None, 0.0)).await;
+        assert_ne!(row["status"], "ok", "{row}");
         assert_eq!(computers.calls(), SEARCH);
     }
 

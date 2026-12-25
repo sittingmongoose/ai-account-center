@@ -1,6 +1,7 @@
 #![doc = "The aac-http integration test suite."]
 
 mod account_reads;
+mod antigravity_signin;
 mod app_updates;
 mod boot_files;
 mod codex_signin;
@@ -19,6 +20,8 @@ mod profile_reads;
 mod public_auth_endpoints;
 mod read_numbers;
 mod reset_http_invariants;
+#[cfg(target_os = "linux")]
+mod signin_world;
 mod socket;
 #[cfg(unix)]
 #[path = "../support/socket_write.rs"]

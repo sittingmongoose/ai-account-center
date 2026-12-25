@@ -12,6 +12,7 @@ use crate::signin_session::jobs::{self, ErrorCode, Kind, SessionEvent, Spec, Sta
 use crate::signin_session::journal::{Entry, Journal};
 use crate::signin_session::process::{self, Command};
 use aac_core::{Cause, Failure, UtcMs};
+use aac_files::profile_writes::ProcessMark;
 use aac_protocol::{Control, Event, PROTOCOL_VERSION, Request};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -119,44 +120,13 @@ fn ccs_root(args: &Value) -> Result<PathBuf, Failure> {
     Ok(path)
 }
 
-fn parse_antigravity_driver(
-    value: Option<&Value>,
-) -> Result<Option<crate::signin_session::antigravity_driver::DriverSpec>, Failure> {
-    let Some(value) = value.filter(|v| !v.is_null()) else {
-        return Ok(None);
-    };
-    let object = value
-        .as_object()
-        .ok_or_else(|| refused("invalid sign-in driver"))?;
-    if object.len() != 2
-        || object
-            .keys()
-            .any(|key| !["tokenPath", "origin"].contains(&key.as_str()))
-    {
-        return Err(refused("invalid sign-in driver"));
-    }
-    let token_path = ascii_text(&value["tokenPath"], 1024)
-        .map(PathBuf::from)
-        .filter(|path| path.is_absolute())
-        .ok_or_else(|| refused("invalid sign-in driver"))?;
-    let origin = ascii_text(&value["origin"], 256)
-        .filter(|o| {
-            o.strip_prefix("https://")
-                .is_some_and(|h| !h.is_empty() && !h.contains('/'))
-        })
-        .ok_or_else(|| refused("invalid sign-in driver"))?;
-    Ok(Some(
-        crate::signin_session::antigravity_driver::DriverSpec { token_path, origin },
-    ))
-}
-
 fn parse_command(value: &Value) -> Result<Command, Failure> {
     let object = value
         .as_object()
         .ok_or_else(|| refused("invalid sign-in command"))?;
     if object
         .keys()
-        .any(|key| !["file", "args", "env", "pty", "antigravityDriver"].contains(&key.as_str()))
+        .any(|key| !["file", "args", "env", "pty"].contains(&key.as_str()))
     {
         return Err(refused("invalid sign-in command"));
     }
@@ -195,13 +165,11 @@ fn parse_command(value: &Value) -> Result<Command, Failure> {
     let pty = value["pty"]
         .as_bool()
         .ok_or_else(|| refused("invalid sign-in pty"))?;
-    let antigravity_driver = parse_antigravity_driver(object.get("antigravityDriver"))?;
     Ok(Command {
         file,
         args: argv,
         env: environment,
         pty,
-        antigravity_driver,
     })
 }
 
@@ -459,46 +427,49 @@ fn cancel(journal: &Journal, job_id: &str) -> Result<Value, Failure> {
 
 #[cfg(unix)]
 fn kill_and_verify(journal: &Journal, entry: &Entry) {
-    use crate::signin_session::process::{STOP_ANSWER, group_alive, process_alive, signal_group};
+    use crate::signin_session::process::{STOP_ANSWER, group_alive, signal_group};
     let mut current = entry.clone();
     let wait_until = std::time::Instant::now() + std::time::Duration::from_millis(1_000);
-    while current.relay_pid.is_none() && std::time::Instant::now() < wait_until {
+    while current.relay.is_none() && std::time::Instant::now() < wait_until {
         std::thread::sleep(std::time::Duration::from_millis(50));
         if let Some(fresh) = entry.job["id"].as_str().and_then(|id| journal.read(id)) {
             current = fresh;
         }
     }
-    let Some(relay) = current.relay_pid else {
+    let Some(relay) = current.relay.clone() else {
         return;
     };
-    let mut cli_pid = current.cli_pid;
-    if cli_pid.is_none() {
-        cli_pid = linux_children(relay).into_iter().next();
-    }
-    if group_alive(relay) {
-        signal_group(relay, nix::sys::signal::Signal::SIGTERM);
+    let running = relay.still_runs();
+    let cli = current.cli.clone().or_else(|| {
+        running
+            .then(|| linux_children(relay.pid).into_iter().next())
+            .flatten()
+            .map(ProcessMark::of)
+    });
+    if running && group_alive(relay.pid) {
+        signal_group(relay.pid, nix::sys::signal::Signal::SIGTERM);
         let deadline = std::time::Instant::now() + STOP_ANSWER;
-        while group_alive(relay) && std::time::Instant::now() < deadline {
+        while group_alive(relay.pid) && std::time::Instant::now() < deadline {
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
-        if !current.has_relay() && group_alive(relay) {
-            signal_group(relay, nix::sys::signal::Signal::SIGKILL);
+        if !current.has_relay() && group_alive(relay.pid) {
+            signal_group(relay.pid, nix::sys::signal::Signal::SIGKILL);
             let deadline = std::time::Instant::now() + std::time::Duration::from_millis(1_000);
-            while group_alive(relay) && std::time::Instant::now() < deadline {
+            while group_alive(relay.pid) && std::time::Instant::now() < deadline {
                 std::thread::sleep(std::time::Duration::from_millis(50));
             }
         }
     }
-    if let Some(pid) = cli_pid {
-        if process_alive(pid) {
-            signal_group(pid, nix::sys::signal::Signal::SIGKILL);
+    if let Some(cli) = cli {
+        if cli.still_runs() {
+            signal_group(cli.pid, nix::sys::signal::Signal::SIGKILL);
             let deadline = std::time::Instant::now() + std::time::Duration::from_millis(500);
-            while process_alive(pid) && std::time::Instant::now() < deadline {
+            while cli.still_runs() && std::time::Instant::now() < deadline {
                 std::thread::sleep(std::time::Duration::from_millis(50));
             }
         }
         let mut updated = current.clone();
-        updated.cli_pid = Some(pid);
+        updated.cli = Some(cli);
         let _ = journal.record(&updated);
     }
 }
@@ -596,17 +567,17 @@ pub async fn run_session(
             "updatedAt": jobs::iso(now),
             "expiresAt": jobs::iso(now + spec.timeout_ms as i64),
         }),
-        relay_pid: None,
-        cli_pid: None,
-        owner_pid: std::process::id(),
-        front_door_pid,
+        relay: None,
+        cli: None,
+        owner: ProcessMark::of(std::process::id()),
+        front_door: front_door_pid.map(ProcessMark::of),
         install_pending: false,
         cancel_requested: false,
         finished_at: None,
     };
     let _ = journal.record(&entry);
 
-    let pty = spec.command.pty;
+    let relayed = spec.command.starts_a_relay();
     let (handle, mut events) = jobs::start(
         id.clone(),
         spec,
@@ -639,21 +610,21 @@ pub async fn run_session(
             }
             _ = tokio::time::sleep(std::time::Duration::from_millis(100)) => {
                 let mut changed = false;
-                if entry.relay_pid.is_none()
+                if entry.relay.is_none()
                     && let Ok(slot) = pid_slot.lock()
-                    && slot.is_some()
+                    && let Some(pid) = *slot
                 {
-                    entry.relay_pid = *slot;
+                    entry.relay = Some(ProcessMark::of(pid));
                     changed = true;
                 }
-                if entry.cli_pid.is_none() && entry.relay_pid.is_some() {
-                    let cli = if pty {
-                        entry.relay_pid.and_then(|relay| linux_children(relay).into_iter().next())
+                if entry.cli.is_none() && let Some(relay) = &entry.relay {
+                    let cli = if relayed {
+                        linux_children(relay.pid).into_iter().next().map(ProcessMark::of)
                     } else {
-                        entry.relay_pid
+                        Some(relay.clone())
                     };
                     if cli.is_some() {
-                        entry.cli_pid = cli;
+                        entry.cli = cli;
                         changed = true;
                     }
                 }

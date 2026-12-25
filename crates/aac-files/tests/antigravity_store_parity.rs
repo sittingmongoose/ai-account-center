@@ -12,7 +12,7 @@ use aac_files::antigravity_store::{
     read_masked_credential, runtime_health, sha256_hex,
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use serde_json::json;
+use serde_json::{Value, json};
 use std::fs;
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -100,6 +100,42 @@ fn parse_credential_validates_schema_and_redacts_debug() {
     );
     assert!(parse_credential(&sample_cred("bad token", "r", "2026-11-26T22:00:00Z")).is_err());
     assert!(parse_credential(&sample_cred("a", "r", "2026-11-26T22:00:00")).is_err());
+}
+
+#[test]
+fn parse_credential_accepts_the_login_as_agy_writes_it() {
+    let written = |email: Value, seconds: Value| {
+        json!({"auth_method":"consumer","id_token_email":email,"token":{"access_token":"a",
+            "refresh_token":"r","token_type":"Bearer","expiry":"2026-11-26T22:00:00.5+01:00",
+            "expires_in":seconds}})
+        .to_string()
+    };
+    let raw = written(json!("person@example.com"), json!(3599));
+
+    let parsed = parse_credential(raw.as_bytes()).unwrap();
+
+    assert_eq!(parsed.access_token, "a");
+    assert_eq!(
+        PrivateCredential::new(raw.clone().into_bytes())
+            .unwrap()
+            .revision(),
+        sha256_hex(raw.as_bytes())
+    );
+    for (why, email, seconds) in [
+        ("an email that is no address", json!("person"), json!(3599)),
+        ("an email that is no text", json!(7), json!(3599)),
+        (
+            "seconds as text",
+            json!("person@example.com"),
+            json!("3599"),
+        ),
+        ("negative seconds", json!("person@example.com"), json!(-1)),
+    ] {
+        assert!(
+            parse_credential(written(email, seconds).as_bytes()).is_err(),
+            "{why}"
+        );
+    }
 }
 
 #[test]
@@ -259,7 +295,7 @@ fn native_credential_worker_protocol_round_trip() {
         "credentialBase64": STANDARD.encode(&raw_b),
         "expectedFingerprint": sha256_hex(&raw_a),
     });
-    let installed: serde_json::Value = serde_json::from_slice(
+    let installed: Value = serde_json::from_slice(
         &execute_native_bytes(&serde_json::to_vec(&install_req).unwrap(), &store, now_ms).unwrap(),
     )
     .unwrap();

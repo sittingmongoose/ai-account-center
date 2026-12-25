@@ -1,9 +1,9 @@
-use super::{NativeOwners, lifecycle_login::Flow};
+use super::{NativeOwners, lifecycle_antigravity as antigravity, lifecycle_login::Flow};
 use crate::{
     agent_transport::{Agents, Selector},
     public_auth::{
-        DashboardAccess, DashboardEvent, DashboardSignInJob, Method, Reply, Request, error,
-        lifecycle, now, response, storage,
+        DashboardAccess, DashboardEvent, DashboardSignInJob, Method, Reply, Request, SignInError,
+        error, lifecycle, now, response, storage,
     },
 };
 use aac_agent::signin_session::process::STOP_ANSWER;
@@ -43,6 +43,7 @@ struct Record {
     job: DashboardSignInJob,
     code_sent: bool,
     installing: bool,
+    committed: bool,
     stop_requested: bool,
     finished_at: Option<i64>,
 }
@@ -104,6 +105,7 @@ impl Jobs {
         let previous = jobs.get(&id).and_then(Option::as_ref);
         let code_sent = previous.is_some_and(|record| record.code_sent);
         let installing = finish.is_none() && previous.is_some_and(|record| record.installing);
+        let committed = previous.is_some_and(|record| record.committed);
         let stop_requested = previous.is_some_and(|record| record.stop_requested);
         if previous.is_some_and(|record| record.finished_at.is_some()) && finish.is_none() {
             return;
@@ -114,6 +116,7 @@ impl Jobs {
                 job,
                 code_sent,
                 installing,
+                committed,
                 stop_requested,
                 finished_at: finish,
             }),
@@ -230,7 +233,7 @@ impl Jobs {
                 return answer(record.job.clone(), secure);
             }
             let first = !std::mem::replace(&mut record.stop_requested, true);
-            if record.installing {
+            if record.installing || record.committed {
                 return answer(record.job.clone(), secure);
             }
             first
@@ -265,7 +268,7 @@ impl Jobs {
     fn unconfirmed(&self, native: &NativeOwners, id: &str) -> Option<DashboardSignInJob> {
         let mut jobs = self.0.lock().ok()?;
         let record = jobs.get_mut(id)?.as_mut()?;
-        if !finished(&record.job.state) {
+        if !finished(&record.job.state) && !record.committed {
             record.job = failure(record.job.clone(), ErrorCode::StillRunning);
             record.finished_at = Some(now());
             if let Some(at) = storage::iso(now()) {
@@ -326,9 +329,9 @@ impl Jobs {
                 record.job.updated_at = at;
             }
             let code = ErrorCode::WriteFailed;
-            record.job.error = Some(crate::public_auth::SignInError {
+            record.job.error = Some(SignInError {
                 code: code.word().into(),
-                message: code.message().into(),
+                message: code.message(),
             });
             events.publish(DashboardEvent::SigninJob {
                 job: Box::new(record.job.clone()),
@@ -400,9 +403,22 @@ fn recovered_job(value: &Value, id: &str) -> Option<DashboardSignInJob> {
     job.redact();
     if let Some(error) = &mut job.error {
         let code = ErrorCode::from_word(&error.code)?;
-        error.message = code.message().into();
+        error.message = code.message();
     }
     Some(job)
+}
+
+pub(super) async fn discard_ended_signins(native: NativeOwners) {
+    let Some(reply) = journal(&native.agents, json!({"action":"list"})).await else {
+        return;
+    };
+    for job in reply["ended"].as_array().into_iter().flatten() {
+        if job["provider"] == "antigravity"
+            && let (Some(id), Some(name)) = (job["id"].as_str(), job["profileName"].as_str())
+        {
+            antigravity::SignIn::discard_on_every_computer(&native, name, id).await;
+        }
+    }
 }
 
 impl Jobs {
@@ -418,6 +434,36 @@ impl Jobs {
         }
         record.installing = true;
         true
+    }
+
+    pub(super) fn commit(&self, id: &str) -> bool {
+        let Ok(mut jobs) = self.0.lock() else {
+            return false;
+        };
+        let Some(record) = jobs.get_mut(id).and_then(Option::as_mut) else {
+            return false;
+        };
+        if stopped(record) {
+            return false;
+        }
+        record.committed = true;
+        true
+    }
+
+    fn replaced_by_the_sign_in(&self, id: &str) {
+        if let Ok(mut jobs) = self.0.lock()
+            && let Some(record) = jobs.get_mut(id).and_then(Option::as_mut)
+        {
+            record.committed = true;
+        }
+    }
+
+    fn committed(&self, id: &str) -> bool {
+        self.0.lock().is_ok_and(|jobs| {
+            jobs.get(id)
+                .and_then(Option::as_ref)
+                .is_some_and(|record| record.committed)
+        })
     }
 
     pub(super) fn stopped(&self, id: &str) -> bool {
@@ -477,6 +523,7 @@ impl Jobs {
                     job: job.clone(),
                     code_sent: false,
                     installing: false,
+                    committed: false,
                     stop_requested: false,
                     finished_at: None,
                 }),
@@ -515,11 +562,18 @@ impl Jobs {
             Ok(_) => (failure(initial, ErrorCode::Timeout), false),
             Err(err) => (failure(initial, err), false),
         };
+        if install && flow.sign_in_replaces_the_login() {
+            self.replaced_by_the_sign_in(&id);
+        }
         if install && self.begin_install(&id) {
             self.publish(native, job.clone());
             job = match flow.install(native, self.clone(), &id).await {
-                Ok(result) => {
+                Ok((result, remark)) => {
                     job.result = serde_json::from_value(result).ok();
+                    job.remark = remark.map(|remark| SignInError {
+                        code: remark.word().into(),
+                        message: remark.message_on(&flow.computer_name()),
+                    });
                     job.state = "succeeded".into();
                     job.verification = None;
                     job
@@ -531,12 +585,21 @@ impl Jobs {
             .error
             .as_ref()
             .is_some_and(|error| error.code == ErrorCode::StillRunning.word());
-        if job.state != "succeeded" && !unconfirmed && self.cancel_requested(&id) {
+        if job.state != "succeeded"
+            && !unconfirmed
+            && self.cancel_requested(&id)
+            && !self.committed(&id)
+        {
             job.state = "cancelled".into();
             job.error = None;
             job.verification = None;
         } else if install && job.state == "verifying" {
             job = failure(job, ErrorCode::Timeout);
+        }
+        if let Some(error) = &mut job.error
+            && let Some(code) = ErrorCode::from_word(&error.code)
+        {
+            error.message = code.message_on(&flow.computer_name());
         }
         if let Some(at) = storage::iso(now()) {
             job.updated_at = at;
@@ -663,9 +726,10 @@ fn incoming(frame: &Value, expected: &DashboardSignInJob) -> Option<DashboardSig
 }
 
 fn stopped(record: &Record) -> bool {
-    record.stop_requested
-        || record.finished_at.is_some()
-        || storage::timestamp(&record.job.expires_at).is_none_or(|end| end <= now())
+    record.finished_at.is_some()
+        || !record.committed
+            && (record.stop_requested
+                || storage::timestamp(&record.job.expires_at).is_none_or(|end| end <= now()))
 }
 
 fn terminal(frame: &Value, expected: &DashboardSignInJob) -> Option<(DashboardSignInJob, bool)> {
@@ -690,9 +754,9 @@ fn failure(mut job: DashboardSignInJob, code: ErrorCode) -> DashboardSignInJob {
     .into();
     job.verification = None;
     job.result = None;
-    job.error = Some(crate::public_auth::SignInError {
+    job.error = Some(SignInError {
         code: code.word().into(),
-        message: code.message().into(),
+        message: code.message(),
     });
     job
 }
@@ -742,12 +806,16 @@ if [ "$1" = --version ]; then
 fi
 IFS= read -r request
 case $request in
-*'"verb":"codex-signin"'*)
+*'"verb":"codex-signin"'*|*'"verb":"antigravity-signin"'*)
   call=$(printf '%s' "$request" | sed -n 's/.*"id":"\([^"]*\)","deadlineMs".*/\1/p')
   action=$(printf '%s' "$request" | sed -n 's/.*"action":"\([a-z]*\)".*/\1/p')
   echo "$action" >> "$here/codex-calls"
   answer="$here/codex-$action"
   [ -f "$answer" ] || exit 1
+  if [ "$action" = install ] && [ -p "$here/install-asked" ]; then
+    echo asked > "$here/install-asked"
+    read -r released < "$here/hold-install"
+  fi
   if [ "$action" = discard ] && [ -p "$here/hold-discard" ]; then
     read -r released < "$here/hold-discard"
     echo released >> "$here/codex-calls"
@@ -764,13 +832,13 @@ case $request in
 esac
 id=$(printf '%s' "$request" | sed -n 's/.*"jobId":"\(job_[0-9a-f]*\)".*/\1/p')
 result() { printf '{"type":"result","protocol":1,"id":"%s","value":%s}\n' "$id" "$1"; }
-mode=add
+word() { printf '%s' "$request" | sed -n "s/.*\"$1\":\"\([^\"]*\)\".*/\1/p"; }
 account=null
-case $request in
-*'"mode":"signin-again"'*) mode=signin-again; account='"codex:fixture"' ;;
-esac
+case $request in *'"accountId":"'*) account="\"$(word accountId)\"" ;; esac
+platform=ubuntu
+case $request in *'"platform":"mac"'*) platform=mac ;; esac
 job() {
-  printf '{"job":{"id":"%s","provider":"codex","kind":"device-code","mode":"%s","accountId":%s,"profileName":"fixture","platform":"ubuntu","state":"%s","verification":null,"result":null,"error":%s,"startedAt":"2026-12-23T00:00:00.000Z","updatedAt":"2026-12-23T00:00:00.000Z","expiresAt":"2026-12-23T00:15:00.000Z"},"installPending":false}' "$id" "$mode" "$account" "$1" "$2"
+  printf '{"job":{"id":"%s","provider":"%s","kind":"%s","mode":"%s","accountId":%s,"profileName":"%s","platform":"%s","state":"%s","verification":null,"result":null,"error":%s,"startedAt":"2026-12-23T00:00:00.000Z","updatedAt":"2026-12-23T00:00:00.000Z","expiresAt":"2026-12-23T00:15:00.000Z"},"installPending":%s}' "$id" "$(word provider)" "$(word kind)" "$(word mode)" "$account" "$(word profileName)" "$platform" "$1" "$2" "$3"
 }
 if [ -f "$here/running" ] && kill -0 "$(cat "$here/running")" 2>/dev/null; then
   result '{"conflict":{"code":"job_running","jobId":null}}'
@@ -778,16 +846,20 @@ if [ -f "$here/running" ] && kill -0 "$(cat "$here/running")" 2>/dev/null; then
 fi
 echo $$ > "$here/running"
 if [ -f "$here/approved" ]; then
-  printf '{"type":"result","protocol":1,"id":"%s","value":{"job":{"id":"%s","provider":"codex","kind":"device-code","mode":"signin-again","accountId":"codex:fixture","profileName":"fixture","platform":"ubuntu","state":"verifying","verification":null,"result":null,"error":null,"startedAt":"2026-12-23T00:00:00.000Z","updatedAt":"2026-12-23T00:00:00.000Z","expiresAt":"2026-12-23T00:15:00.000Z"},"installPending":true}}\n' "$id" "$id"
+  result "$(job verifying null true)"
   exit
 fi
-printf '{"type":"progress","protocol":1,"id":"%s","data":%s}\n' "$id" "$(job waiting null)"
+printf '{"type":"progress","protocol":1,"id":"%s","data":%s}\n' "$id" "$(job waiting null false)"
 IFS= read -r control
+if [ -f "$here/succeeds-anyway" ]; then
+  result "$(job verifying null true)"
+  exit
+fi
 if [ -f "$here/silent" ]; then
   exec sleep 100000
 fi
 if [ -f "$here/unconfirmed" ]; then
-  result "$(job failed '{"code":"still_running","message":"fixture"}')"
+  result "$(job failed '{"code":"still_running","message":"fixture"}' false)"
   exit
 fi
 printf '{"type":"failure","protocol":1,"id":"%s","failure":{"cause":"cancelled","reason":null,"detail":"fixture","retry":{"kind":"never"},"at":null}}\n' "$id"
@@ -810,7 +882,25 @@ exit 1
                 let root = folder.path().canonicalize().unwrap();
                 std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).unwrap();
                 let package = tempfile::tempdir().unwrap();
-                let computers = json!({"ubuntu":{"label":"Ubuntu","os":"linux"}}).to_string();
+                let computers = json!({"ubuntu":{"label":"Ubuntu","os":"linux"},
+                    "mac":{"label":"Mac","os":"mac","sshAlias":"fixture-mac.invalid"}})
+                .to_string();
+                let ssh = json!({"agentTransportSsh":{
+                    "identityFile":root.join("fixture-key"),
+                    "knownHostsFile":root.join("fixture-known-hosts")}});
+                std::os::unix::fs::DirBuilderExt::mode(&mut std::fs::DirBuilder::new(), 0o700)
+                    .create(root.join("run"))
+                    .unwrap();
+                for (name, text) in [
+                    ("fixture-key", "fixture identity".to_owned()),
+                    ("fixture-known-hosts", "fixture host pin".to_owned()),
+                    ("config.yaml", ssh.to_string()),
+                ] {
+                    let file = root.join(name);
+                    std::fs::write(&file, text).unwrap();
+                    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600))
+                        .unwrap();
+                }
                 let agent = package.path().join("fake-agent");
                 aac_test_support::write_executable(&agent, FAKE_AGENT, 0o755).unwrap();
                 let catalog = json!({"artifacts":[{
@@ -867,6 +957,34 @@ exit 1
                 .await
             }
 
+            fn antigravity_flow(&self) -> Flow {
+                Flow::Antigravity(Box::new(
+                    super::super::super::lifecycle_antigravity::SignIn::on_this_computer(
+                        "fixture",
+                        self.native.agents.root(),
+                    ),
+                ))
+            }
+
+            async fn muse_flow(&self) -> Flow {
+                use std::os::unix::fs::PermissionsExt;
+                let root = self.native.agents.root().to_owned();
+                let file = root.join("account-usage-sources.json");
+                let sources = json!({"version":1,"sources":[
+                    {"provider":"muse","platform":"mac","sshHost":"fixture-mac.invalid"}]});
+                std::fs::write(&file, sources.to_string()).unwrap();
+                std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+                let found = crate::account_usage::producer::recheck::lookup(root, "muse:usage")
+                    .await
+                    .unwrap()
+                    .unwrap();
+                Flow::Muse {
+                    source: Box::new(found.source),
+                    alias: "fixture-mac.invalid".into(),
+                    home_id: None,
+                }
+            }
+
             fn codex_instance_flow(&self) -> Flow {
                 Flow::CodexInstance(Box::new(
                     super::super::super::lifecycle_codex_instance::Instance::on_this_computer(
@@ -914,7 +1032,77 @@ exit 1
             }
         }
 
+        struct SavedAntigravityLogin {
+            root: std::path::PathBuf,
+        }
+
+        impl SavedAntigravityLogin {
+            fn renewed(&self) -> String {
+                let login = json!({"auth_method":"consumer","token":{"access_token":"a",
+                    "refresh_token":"new","token_type":"Bearer","expiry":"2099-01-01T00:00:00Z"}});
+                json!({"status":"ok","email":"fixture@example.test","subject":"1234",
+                    "verifiedAt":storage::iso(now()).unwrap(),
+                    "credential":base64::Engine::encode(
+                        &base64::engine::general_purpose::STANDARD, login.to_string())})
+                .to_string()
+            }
+
+            fn revision(&self) -> i64 {
+                super::super::super::lifecycle_antigravity::current(&self.root)
+                    .unwrap()
+                    .0["revision"]
+                    .as_i64()
+                    .unwrap()
+            }
+        }
+
         impl FrontDoor {
+            fn save_an_antigravity_login(&self) -> SavedAntigravityLogin {
+                use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+                let root = self.native.agents.root().to_owned();
+                let identity = json!({"email":"fixture@example.test","subject":"1234",
+                    "verifiedAt":"2026-12-01T00:00:00.000Z","source":"provider-userinfo"});
+                let key = crate::antigravity_runtime::LiveIdentity::from_value(&identity)
+                    .unwrap()
+                    .identity_key();
+                let login = "{}";
+                let fingerprint = aac_core::sha256_hex(login.as_bytes());
+                let registry = json!({"version":1,"revision":1,"active":null,"transaction":null,
+                    "profiles":[{"id":"fixture","email":"fixture@example.test","identityKey":key,
+                        "credential":{"fingerprint":fingerprint,
+                            "format":"antigravity-consumer-json","identity":identity,
+                            "savedAt":"2026-12-01T00:00:00.000Z"}}]});
+                for (file, text) in [
+                    (
+                        format!(
+                            "antigravity-instances/fixture/ubuntu/credential-{fingerprint}.bin"
+                        ),
+                        login.to_owned(),
+                    ),
+                    (
+                        "antigravity-profiles/registry-000000000001.json".to_owned(),
+                        registry.to_string(),
+                    ),
+                ] {
+                    let file = root.join(file);
+                    std::fs::DirBuilder::new()
+                        .recursive(true)
+                        .mode(0o700)
+                        .create(file.parent().unwrap())
+                        .unwrap();
+                    std::fs::write(&file, text).unwrap();
+                    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600))
+                        .unwrap();
+                }
+                SavedAntigravityLogin { root }
+            }
+
+            fn run_out_of_time(&self, id: &str) {
+                let mut jobs = self.jobs.0.lock().unwrap();
+                let record = jobs.get_mut(id).and_then(Option::as_mut).unwrap();
+                record.job.expires_at = "2000-01-01T00:00:00.000Z".into();
+            }
+
             async fn ended(&mut self, id: &str) -> (String, Option<String>) {
                 loop {
                     let job = self.next(id).await;
@@ -1067,6 +1255,82 @@ exit 1
                     door.ended(&id).await,
                     ("failed".into(), Some(expected.into())),
                     "{step} {answer:?}"
+                );
+            }
+        }
+
+        #[tokio::test(flavor = "multi_thread")]
+        async fn a_cancel_as_muses_own_tool_finishes_is_not_reported_as_cancelled() {
+            let mut door = FrontDoor::open();
+            std::fs::write(door.package.path().join("succeeds-anyway"), "").unwrap();
+            let flow = door.muse_flow().await;
+            let id = door.start_flow(flow).await;
+            assert_eq!(door.next(&id).await, ("waiting".into(), None));
+
+            let answer = door.cancel(&id).await;
+
+            assert_eq!(state(&answer), ("failed", Some("write_failed")));
+        }
+
+        #[tokio::test(flavor = "multi_thread")]
+        async fn time_running_out_while_saving_keeps_a_renewal() {
+            let mut door = FrontDoor::open();
+            let package = door.package.path().to_owned();
+            let saved = door.save_an_antigravity_login();
+            std::fs::write(package.join("approved"), "").unwrap();
+            std::fs::write(package.join("codex-prepare"), PREPARED).unwrap();
+            std::fs::write(package.join("codex-install"), saved.renewed()).unwrap();
+            std::fs::write(package.join("codex-discard"), r#"{"status":"ok"}"#).unwrap();
+            for name in ["install-asked", "hold-install"] {
+                let made = std::process::Command::new("/usr/bin/mkfifo")
+                    .arg(package.join(name))
+                    .status()
+                    .unwrap();
+                assert!(made.success());
+            }
+            let id = door.start_flow(door.antigravity_flow()).await;
+            let asked = tokio::net::unix::pipe::OpenOptions::new()
+                .read_write(true)
+                .open_receiver(package.join("install-asked"))
+                .unwrap();
+            assert_eq!(door.next(&id).await, ("verifying".into(), None));
+            tokio::time::timeout(Duration::from_secs(60), asked.readable())
+                .await
+                .expect("the install request")
+                .unwrap();
+
+            door.run_out_of_time(&id);
+            let release = package.join("hold-install");
+            tokio::task::spawn_blocking(move || std::fs::write(release, "go\n"))
+                .await
+                .unwrap()
+                .unwrap();
+
+            assert_eq!(door.ended(&id).await, ("succeeded".into(), None));
+            assert_eq!(saved.revision(), 2);
+        }
+
+        #[tokio::test(flavor = "multi_thread")]
+        async fn an_antigravity_computer_that_cannot_take_the_sign_in_is_named() {
+            for (answer, expected) in [
+                (None, "computer_unreachable"),
+                (Some("unsupported"), "agent_outdated"),
+                (
+                    Some(r#"{"status":"refused","code":"agy_missing"}"#),
+                    "agy_missing",
+                ),
+            ] {
+                let mut door = FrontDoor::open();
+                if let Some(answer) = answer {
+                    std::fs::write(door.package.path().join("codex-prepare"), answer).unwrap();
+                }
+
+                let id = door.start_flow(door.antigravity_flow()).await;
+
+                assert_eq!(
+                    door.ended(&id).await,
+                    ("failed".into(), Some(expected.into())),
+                    "{answer:?}"
                 );
             }
         }

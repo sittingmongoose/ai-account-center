@@ -1327,7 +1327,7 @@ pub(crate) fn agy_binary(home: &Path, binary_override: Option<&Path>) -> Option<
 mod tests {
     use super::{
         AGY_CHILD_KILLPG_CALLS, AgyChild, AgyUsageOutcome, AgyWaitModel, ObserveDrain, PipeRead,
-        read_pipe, run_agy_usage_stoppable_inner, stop_flag,
+        read_pipe, run_agy_usage_for_home, run_agy_usage_stoppable_inner, stop_flag,
     };
     use std::cell::Cell;
     use std::fs;
@@ -1601,6 +1601,41 @@ usleep(5_000) while -d $dir && !-e $release;
             matches!(outcome, AgyUsageOutcome::Ok { .. }),
             "a read that exits at the deadline edge answers its finished output: {outcome:?}"
         );
+    }
+
+    #[test]
+    fn the_limits_of_agys_own_login_are_read_from_the_file_agy_writes() {
+        let dir = must(tempfile::tempdir(), "create the agy fixture directory");
+        let home = dir.path().join("home");
+        let native = home.join(".gemini/antigravity-cli");
+        must(fs::create_dir_all(&native), "create the agy fixture home");
+        let written = serde_json::json!({
+            "auth_method": "consumer",
+            "id_token_email": "person@example.com",
+            "token": {
+                "access_token": "fixture-access",
+                "refresh_token": "fixture-refresh",
+                "token_type": "Bearer",
+                "expiry": "2026-12-03T10:00:00Z",
+                "expires_in": 3599
+            }
+        });
+        must(
+            fs::write(native.join("antigravity-oauth-token"), written.to_string()),
+            "write the login",
+        );
+        must(
+            fs::write(dir.path().join("ok.json"), ok_usage_json()),
+            "write the agy usage fixture",
+        );
+        let bin = fake_agy(
+            dir.path(),
+            "#!/bin/sh\nexec cat \"${0%/bin/agy}/ok.json\"\n",
+        );
+
+        let outcome = run_agy_usage_for_home(&home, Some(&bin), "fixture-access", None, 0, 30_000);
+
+        assert!(matches!(outcome, AgyUsageOutcome::Ok { .. }), "{outcome:?}");
     }
 
     #[test]

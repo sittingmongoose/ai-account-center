@@ -118,7 +118,7 @@ impl Controller {
 
     fn start_job(&mut self, provider: &str, flow: Value, job: Value) -> Vec<Effect> {
         let mut object = flow.as_object().cloned().unwrap_or_default();
-        if provider == "codex"
+        if matches!(provider, "codex" | "antigravity")
             && text(&flow, "type") == "job-again"
             && let Some(account) = self.account_of(text(&flow, "accountId"))
         {
