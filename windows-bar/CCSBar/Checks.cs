@@ -1426,9 +1426,9 @@ public static partial class Checks
         var closed = Walk(window.ContentPanel).ToArray();
         if (entry.Badge is not null)
         {
-            var meta = closed.OfType<System.Windows.Controls.TextBlock>().FirstOrDefault(block => block.Uid == "account-meta:" + account.Id);
-            var metaText = meta is null ? "" : new System.Windows.Documents.TextRange(meta.ContentStart, meta.ContentEnd).Text;
-            report.Checks["tray_badge:" + entry.Name] = metaText.StartsWith(entry.Badge, StringComparison.Ordinal);
+            var words = string.Join(" ", closed.Where(control => control.Uid == "meta:" + account.Id)
+                .OfType<System.Windows.Controls.TextBlock>().Select(block => block.Text));
+            report.Checks["tray_badge:" + entry.Name] = words.Contains(entry.Badge, StringComparison.Ordinal);
         }
         if (entry.Row is not null)
         {

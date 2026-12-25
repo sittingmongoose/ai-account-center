@@ -1133,6 +1133,7 @@ public partial class MainWindow : Window
         {
             var meta = accounts.Length > 1 ? $"{ShortName(representative)} · 1 of {accounts.Length}" : StatusWord(representative) + " " + Formatting.Relative(representative.SampledAt ?? representative.FetchedAt);
             var metaText = Ui.Text(meta.Trim(), 11.5, "Ink3", trim: true);
+            metaText.Uid = "meta:" + representative.Id;
             if (accounts.Length > 1) metaText.ToolTip = Ui.Tip($"These meters are {representative.Email ?? representative.Label} ({StatusWord(representative).ToLowerInvariant()} {Formatting.Relative(representative.SampledAt)}). Details lists all {accounts.Length} accounts.");
             identity.Children.Add(metaText);
         }
