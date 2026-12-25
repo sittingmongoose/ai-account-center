@@ -812,12 +812,12 @@ enum SignedOut {
 
 /// What a name says about the address it belongs to: `None` when it names no address at all.
 fn names_address(label: &str, address: &str) -> Option<bool> {
-    let addresses = addresses_in(label);
-    (!addresses.is_empty()).then(|| {
-        addresses
-            .iter()
-            .any(|held| held.eq_ignore_ascii_case(address))
-    })
+    let mut addresses = label
+        .split(|c: char| c.is_whitespace() || "()<>[],;".contains(c))
+        .filter(|word| word.contains('@'))
+        .peekable();
+    addresses.peek()?;
+    Some(addresses.any(|held| held.eq_ignore_ascii_case(address)))
 }
 
 /// An instance's home AAC may sign into for `identity`: the home this account was last seen in
@@ -1055,13 +1055,10 @@ fn what_the_bytes_hold(raw: &Value, now: Option<i64>) -> WhatAHomeHolds {
         return WhatAHomeHolds::Keyed;
     }
     let tokens = &raw["tokens"];
-    let has_tokens = tokens.as_object().is_some_and(|tokens| {
-        ["id_token", "access_token"].iter().any(|field| {
-            tokens
-                .get(*field)
-                .and_then(Value::as_str)
-                .is_some_and(|value| !value.is_empty())
-        })
+    let has_tokens = ["id_token", "access_token"].iter().any(|field| {
+        tokens[field]
+            .as_str()
+            .is_some_and(|value| !value.is_empty())
     });
     if !has_tokens {
         return WhatAHomeHolds::Empty;
@@ -1134,12 +1131,7 @@ fn remember_what_was_seen(home: &Path, read: &[ReadHome]) {
                 identity: held.identity.clone(),
                 address: held.address.clone(),
             }),
-            WhatAHomeHolds::Keyed
-            | WhatAHomeHolds::NoFolder
-            | WhatAHomeHolds::NoFile
-            | WhatAHomeHolds::Empty
-            | WhatAHomeHolds::Unaccounted
-            | WhatAHomeHolds::Unreadable { .. } => None,
+            _ => None,
         })
         .collect();
     codex_renew::remember_seen_homes(&home.join(".ccs"), &seen);
@@ -1507,7 +1499,6 @@ pub(crate) struct AHomeAndTheAccountsItOffers {
     pub(crate) folder: PathBuf,
     pub(crate) terminal: bool,
     pub(crate) locator: String,
-    holds: WhatAHomeHolds,
     pub(crate) offer: Option<AccountAHomeMayServe>,
 }
 
@@ -1517,12 +1508,12 @@ pub(crate) struct CodexHomes {
     pub(crate) damaged_saved_home_selectors: Vec<String>,
 }
 
-fn addresses_in(label: &str) -> Vec<String> {
-    label
-        .split(|c: char| c.is_whitespace() || "()<>[],;".contains(c))
-        .filter(|word| word.contains('@'))
-        .map(str::to_owned)
-        .collect()
+/// Whether a home is one the page cannot read: a damaged file, or tokens without an account.
+fn unreadable_here(holds: &WhatAHomeHolds) -> bool {
+    matches!(
+        holds,
+        WhatAHomeHolds::Unreadable { .. } | WhatAHomeHolds::Unaccounted
+    )
 }
 
 /// Whether AAC may replace a home's login file: the one answer `prepare`, an offer and `install`
@@ -1562,32 +1553,6 @@ fn written_homes(home: &Path, ccs: &Path) -> Vec<(PathBuf, String)> {
         .collect()
 }
 
-/// A home is offered to an account when an instance writes there, AAC may write there, and that
-/// account was the last one seen in it; an ended login that cannot be renewed is offered by its
-/// own identity. A name is no evidence for an offer.
-fn offer_of(
-    holds: &WhatAHomeHolds,
-    written: bool,
-    seen: Option<&codex_renew::SeenHome>,
-) -> Option<AccountAHomeMayServe> {
-    if let WhatAHomeHolds::Held(held) = holds
-        && held.ended
-        && (held.refused || !held.renewable)
-    {
-        return Some(AccountAHomeMayServe {
-            identity: held.identity.clone(),
-            needs_signin: true,
-            proof: "login",
-        });
-    }
-    let seen = seen.filter(|_| written && aac_may_write_here(holds, None))?;
-    Some(AccountAHomeMayServe {
-        identity: seen.identity.clone(),
-        needs_signin: true,
-        proof: "memory",
-    })
-}
-
 fn codex_homes(home: &Path, ccs: &Path, read: Vec<ReadHome>) -> CodexHomes {
     let terminal = home.join(".codex");
     let seen = codex_renew::seen_homes(&home.join(".ccs"));
@@ -1607,14 +1572,8 @@ fn codex_homes(home: &Path, ccs: &Path, read: Vec<ReadHome>) -> CodexHomes {
     let mut unreadable: Vec<String> = Vec::new();
     let mut damaged_saved_home_selectors: Vec<String> = read
         .iter()
-        .filter(|read| {
-            matches!(
-                read.state,
-                WhatAHomeHolds::Unreadable { .. } | WhatAHomeHolds::Unaccounted
-            )
-        })
-        .flat_map(|read| read.selectors.iter())
-        .cloned()
+        .filter(|read| unreadable_here(&read.state))
+        .flat_map(|read| read.selectors.iter().cloned())
         .collect();
     let mut read: std::collections::BTreeMap<PathBuf, ReadHome> = read
         .into_iter()
@@ -1624,17 +1583,26 @@ fn codex_homes(home: &Path, ccs: &Path, read: Vec<ReadHome>) -> CodexHomes {
         let Some(here) = read.remove(folder) else {
             continue;
         };
-        let written_here = written.iter().any(|(written, _)| written == folder);
-        let offer = offer_of(
-            &here.state,
-            written_here,
-            seen.get(&codex_renew::tag_of(&folder.join("auth.json"))),
-        );
+        let seen = seen
+            .get(&codex_renew::tag_of(&folder.join("auth.json")))
+            .filter(|_| {
+                written.iter().any(|(written, _)| written == folder)
+                    && aac_may_write_here(&here.state, None)
+            });
+        let offer = match (&here.state, seen) {
+            (WhatAHomeHolds::Held(held), _) if held.ended && (held.refused || !held.renewable) => {
+                Some((held.identity.clone(), "login"))
+            }
+            (_, Some(seen)) => Some((seen.identity.clone(), "memory")),
+            _ => None,
+        }
+        .map(|(identity, proof)| AccountAHomeMayServe {
+            identity,
+            needs_signin: true,
+            proof,
+        });
         let key = the_key_a_page_names_a_home_back_by(folder);
-        if matches!(
-            &here.state,
-            WhatAHomeHolds::Unreadable { .. } | WhatAHomeHolds::Unaccounted
-        ) {
+        if unreadable_here(&here.state) {
             unreadable.push(key.clone());
         }
         list.push(AHomeAndTheAccountsItOffers {
@@ -1642,7 +1610,6 @@ fn codex_homes(home: &Path, ccs: &Path, read: Vec<ReadHome>) -> CodexHomes {
             folder: here.folder,
             terminal: *folder == terminal,
             locator: home_locator(folder),
-            holds: here.state,
             offer,
         });
     }

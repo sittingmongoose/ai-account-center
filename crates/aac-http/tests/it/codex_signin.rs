@@ -200,17 +200,16 @@ fn login_ending_in(seconds: i64) -> String {
     value.to_string()
 }
 
+/// The reading pass renews an ended login inside a round, so the round's own line is the wait.
 async fn renewed_after(login_on: LoginOn, ends_in: i64, waited: u64) -> Option<u64> {
+    let started = Instant::now();
     let world = World::open_with(login_on, RENEWING_CODEX, login_ending_in(ends_in)).await;
-    for second in 0..waited {
-        if fs::read_to_string(world.instance.join("auth.json"))
-            .is_ok_and(|text| text.contains("renewed"))
-        {
-            return Some(second);
-        }
-        tokio::time::sleep(Duration::from_secs(1)).await;
+    if !world.wait_for_round(1, Duration::from_secs(waited)).await {
+        return None;
     }
-    None
+    fs::read_to_string(world.instance.join("auth.json"))
+        .is_ok_and(|text| text.contains("renewed"))
+        .then(|| started.elapsed().as_secs())
 }
 
 fn shared_login_ended_for_good() -> String {
