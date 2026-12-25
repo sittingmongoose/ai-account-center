@@ -1722,6 +1722,13 @@
       ]
     },
     {
+      "file": "crates/aac-http/src/public_auth/tests/busy.rs",
+      "kind": "safety",
+      "evidence": [
+        "safety"
+      ]
+    },
+    {
       "file": "crates/aac-http/src/public_auth/tls.rs",
       "kind": "safety",
       "evidence": [

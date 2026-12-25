@@ -27,6 +27,7 @@ mod service_link;
 mod static_ui;
 mod storage;
 mod tls;
+mod turns;
 mod websocket;
 
 use axum::{
@@ -49,7 +50,7 @@ use std::{
     time::Duration,
 };
 use storage::{Config, DAY, Files, Overrides, Sessions, Setup, StoreError, now};
-use tokio::sync::{Semaphore, broadcast, watch};
+use tokio::sync::{broadcast, watch};
 
 pub use dashboard_events::{
     AppUpdateHostProgress, AppUpdateProgress, DashboardEvent, DashboardEvents, DashboardSignInJob,
@@ -213,7 +214,7 @@ pub struct PublicPeer {
 #[derive(Clone)]
 struct Dashboard {
     runtime: Arc<Mutex<AuthRuntime>>,
-    permits: Arc<Semaphore>,
+    turns: turns::Turns,
     events: DashboardEvents,
 }
 
@@ -269,7 +270,7 @@ impl DashboardAuth {
                 password_server: Limits::default(),
                 rotation: Limits::default(),
             })),
-            permits: Arc::new(Semaphore::new(16)),
+            turns: turns::Turns::new(),
             events: DashboardEvents(events),
         }))
     }
@@ -422,7 +423,7 @@ impl DashboardAuth {
                 .get::<static_ui::AssetResponse>()
                 .is_none()
                 && let Some((peer, headers, cookie)) = session
-                && let Ok(permit) = dashboard.permits.clone().try_acquire_owned()
+                && let Some(permit) = dashboard.turns.try_take()
                 && let Some(cookie) = tokio::task::spawn_blocking(move || {
                     let _permit = permit;
                     let mut state = dashboard.runtime.lock().ok()?;
@@ -1659,7 +1660,7 @@ async fn front_door(State(dashboard): State<Dashboard>, request: Request, next: 
         bytes: length,
         peer,
     };
-    let Ok(permit) = dashboard.permits.clone().try_acquire_owned() else {
+    let Some(permit) = dashboard.turns.take().await else {
         return error(503, "auth_busy", "The dashboard is busy. Try again later.");
     };
     let runtime = dashboard.runtime.clone();
@@ -1750,6 +1751,7 @@ mod tests {
     };
 
     mod analytics;
+    mod busy;
 
     type TestServer = (
         tempfile::TempDir,
