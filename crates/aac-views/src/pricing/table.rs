@@ -180,3 +180,103 @@ pub fn known_table_models() -> Vec<String> {
         .map(|(k, _)| k.clone())
         .collect()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The moments the table's three dated rows hold from: Pacific midnight of the day each maker
+    /// names, written as instants.
+    const FLASH_DAY: i64 = 1_798_790_400_000;
+    const SWE_DAY: i64 = 1_801_382_400_000;
+    const ARGON_DAY: i64 = 1_796_112_000_000;
+    const FAR_BEFORE: i64 = 946_684_800_000;
+    const FAR_AFTER: i64 = 4_102_444_800_000;
+
+    fn at(name: &str, at_ms: i64) -> [f64; 4] {
+        let row = Table::get().direct(name).expect("a table row");
+        let rates = row.rates_at(at_ms);
+        [
+            rates.input_per_million,
+            rates.output_per_million,
+            rates.cache_creation_per_million,
+            rates.cache_read_per_million,
+        ]
+    }
+
+    #[test]
+    fn a_price_holds_from_its_moment_and_not_before() {
+        assert_eq!(
+            at("gemini-3.8-flash", FLASH_DAY - 1),
+            [0.75, 3.75, 0.0, 0.075]
+        );
+        assert_eq!(at("gemini-3.8-flash", FLASH_DAY), [1.5, 7.5, 0.0, 0.15]);
+        assert_eq!(at("swe-2-1", SWE_DAY - 1), [0.5, 2.5, 0.0, 0.05]);
+        assert_eq!(at("swe-2-1", SWE_DAY), [2.0, 10.0, 0.0, 0.2]);
+        assert_eq!(at("gemini-4-argon", ARGON_DAY - 1), [2.0, 10.0, 0.0, 0.1]);
+        assert_eq!(at("gemini-4-argon", ARGON_DAY), [4.0, 20.0, 0.0, 0.2]);
+    }
+
+    #[test]
+    fn a_price_that_never_changed_holds_at_every_moment() {
+        for moment in [FAR_BEFORE, FLASH_DAY - 1, FLASH_DAY, FAR_AFTER] {
+            assert_eq!(at("claude-sonnet-4-6", moment), [3.0, 15.0, 3.75, 0.3]);
+        }
+        assert_eq!(at("gemini-3.8-flash", FAR_BEFORE), [0.75, 3.75, 0.0, 0.075]);
+        assert_eq!(at("gemini-3.8-flash", FAR_AFTER), [1.5, 7.5, 0.0, 0.15]);
+        assert_eq!(at("gemini-4-argon", FAR_BEFORE), [2.0, 10.0, 0.0, 0.1]);
+        assert_eq!(at("gemini-4-argon", FAR_AFTER), [4.0, 20.0, 0.0, 0.2]);
+    }
+
+    #[test]
+    fn the_dated_rows_carry_their_segments_oldest_first() {
+        let flash = Table::get().direct("gemini-3.8-flash").expect("row");
+        assert_eq!(flash.segments.len(), 2);
+        assert_eq!(flash.segments[0].0, None);
+        assert_eq!(flash.segments[0].1.input_per_million, 0.75);
+        assert_eq!(flash.segments[1].0, Some(FLASH_DAY));
+        assert_eq!(flash.segments[1].1.input_per_million, 1.5);
+        assert_eq!(flash.rates.input_per_million, 1.5);
+        let plain = Table::get().direct("claude-sonnet-4-6").expect("row");
+        assert_eq!(plain.segments.len(), 1);
+    }
+
+    #[test]
+    fn a_models_dev_row_is_dated_when_it_states_the_newest_price() {
+        let flash = Table::get().direct("gemini-3.8-flash").expect("row");
+        let newest = Rates {
+            input_per_million: 1.5,
+            output_per_million: 7.5,
+            cache_creation_per_million: 0.0,
+            cache_read_per_million: 0.15,
+        };
+        assert_eq!(
+            dated_price_of(&flash, newest, FLASH_DAY - 1).map(|rates| rates.input_per_million),
+            Some(0.75)
+        );
+        assert_eq!(
+            dated_price_of(&flash, newest, FLASH_DAY).map(|rates| rates.input_per_million),
+            Some(1.5)
+        );
+    }
+
+    #[test]
+    fn a_models_dev_row_with_its_own_price_is_left_alone() {
+        let flash = Table::get().direct("gemini-3.8-flash").expect("row");
+        let reseller = Rates {
+            input_per_million: 1.05,
+            output_per_million: 5.25,
+            cache_creation_per_million: 0.0,
+            cache_read_per_million: 0.105,
+        };
+        assert!(dated_price_of(&flash, reseller, FLASH_DAY).is_none());
+        let plain = Table::get().direct("claude-sonnet-4-6").expect("row");
+        let newest = Rates {
+            input_per_million: 1.5,
+            output_per_million: 7.5,
+            cache_creation_per_million: 0.0,
+            cache_read_per_million: 0.15,
+        };
+        assert!(dated_price_of(&plain, newest, FLASH_DAY).is_none());
+    }
+}

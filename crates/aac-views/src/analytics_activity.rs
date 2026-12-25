@@ -2971,6 +2971,22 @@ mod tests {
     }
 
     #[test]
+    fn an_hour_without_a_saved_cost_is_priced_at_its_own_hour() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let mut resolver = crate::pricing::Resolver::over(root.path().join("no-cache.json"));
+        let facts = resolver.facts_table(&["gemini-3.8-flash".to_owned()], &[], 1_798_790_400_000);
+        let value = Value::Object(facts);
+        let pricing = Pricing::decode(Some(&value)).expect("the filed facts decode");
+        let tokens = [1_000_000.0, 1_000_000.0, 0.0, 1_000_000.0];
+        let (old, _) = listed(&pricing, "", "gemini-3.8-flash", tokens, 1_798_786_800_000)
+            .expect("the old hour");
+        let (new, _) = listed(&pricing, "", "gemini-3.8-flash", tokens, 1_798_790_400_000)
+            .expect("the new hour");
+        assert!((old - (0.75 + 3.75 + 0.075)).abs() < 1e-9, "{old}");
+        assert!((new - (1.5 + 7.5 + 0.15)).abs() < 1e-9, "{new}");
+    }
+
+    #[test]
     fn an_empty_session_id_is_counted_but_not_sampled() {
         let fixture: Value = serde_json::from_str(include_str!(
             "../../../tests/fixtures/analytics-empty-session.json"

@@ -307,6 +307,39 @@ mod tests {
     }
 
     #[test]
+    fn the_page_names_the_price_that_holds_now() {
+        let november = 1_795_910_400_000;
+        let january = 1_798_790_400_000;
+        let february = 1_801_468_800_000;
+        for (model, moment, rates) in [
+            ("gemini-3.8-flash", NOW, [0.75, 3.75, 0.0, 0.075]),
+            ("gemini-3.8-flash", january, [1.5, 7.5, 0.0, 0.15]),
+            ("gemini-4-argon-a", november, [2.0, 10.0, 0.0, 0.1]),
+            ("gemini-4-argon-a", NOW, [4.0, 20.0, 0.0, 0.2]),
+            ("swe-2-1-max", NOW, [0.5, 2.5, 0.0, 0.05]),
+            ("swe-2-1-max", february, [2.0, 10.0, 0.0, 0.2]),
+            ("claude-sonnet-4-6", november, [3.0, 15.0, 3.75, 0.3]),
+            ("claude-sonnet-4-6", february, [3.0, 15.0, 3.75, 0.3]),
+        ] {
+            let got = model_rates(model, moment);
+            assert_eq!(
+                [got.input, got.output, got.cache_write, got.cache_read],
+                rates,
+                "modelRates({model:?}) at {moment}"
+            );
+            assert_eq!(got.source, "builtin", "modelRates({model:?}) source");
+        }
+        assert_eq!(
+            model_rates("muse-wonder-full-1.0", november).source,
+            "fallback"
+        );
+        assert_eq!(
+            model_rates("muse-wonder-full-1.0", february).source,
+            "fallback"
+        );
+    }
+
+    #[test]
     fn the_date_and_effort_suffixes_price_at_the_model() {
         assert_eq!(
             model_rates("claude-opus-4-7-20260101", NOW).source,

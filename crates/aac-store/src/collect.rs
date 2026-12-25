@@ -782,6 +782,137 @@ mod tests {
         }
     }
 
+    /// A price that doubles at one moment, the way a maker's does. The change is the same for every
+    /// model, so what the tests below show is the moment each record brings, not a model's name.
+    struct StepChange {
+        from: i64,
+    }
+
+    impl Pricing for StepChange {
+        fn resolve(&self, _model: &str, _provider: Option<&str>, at: i64) -> PricingResolution {
+            let input = if at < self.from { 1.0 } else { 2.0 };
+            PricingResolution {
+                rates: Rates {
+                    input,
+                    output: 0.0,
+                    cache_creation: 0.0,
+                    cache_read: 0.0,
+                },
+                source: "builtin".to_owned(),
+            }
+        }
+    }
+
+    const CHANGE: i64 = 1_798_790_400_000;
+
+    fn changed_hour(at: i64) -> ScanRow {
+        let label = iso(at.div_euclid(HOUR) * HOUR)[..16].replace('T', " ");
+        ScanRow {
+            kind: Arc::from("agy"),
+            model: Arc::from("a-model-whose-price-changed"),
+            file: Arc::from("a".repeat(64)),
+            session: Some(Arc::from("0123456789abcdef")),
+            tokens: [1_000_000, 0, 0, 0],
+            events: 1,
+            hour: Some(label.into()),
+            ..ScanRow::default()
+        }
+    }
+
+    #[test]
+    fn each_hour_costs_the_price_of_its_own_hour() {
+        let rows = [changed_hour(CHANGE - HOUR), changed_hour(CHANGE)];
+        let refs: Vec<&ScanRow> = rows.iter().collect();
+        let worker = worker_from_rows(&refs, &[], "ubuntu", CHANGE + 30 * HOUR, &StepChange { from: CHANGE });
+        let mut costs: Vec<f64> = worker["cells"]
+            .as_array()
+            .expect("cells")
+            .iter()
+            .map(|cell| cell["costUsd"].as_f64().expect("a finite cost"))
+            .collect();
+        costs.sort_by(|a, b| a.partial_cmp(b).expect("finite"));
+        assert_eq!(costs, vec![1.0, 2.0]);
+    }
+
+    #[test]
+    fn a_record_filed_late_costs_its_own_hour() {
+        let rows = [changed_hour(CHANGE - HOUR)];
+        let refs: Vec<&ScanRow> = rows.iter().collect();
+        let on_the_day = worker_from_rows(&refs, &[], "ubuntu", CHANGE - HOUR, &StepChange { from: CHANGE });
+        let a_month_later = worker_from_rows(
+            &refs,
+            &[],
+            "ubuntu",
+            CHANGE + 30 * 24 * HOUR,
+            &StepChange { from: CHANGE },
+        );
+        assert_eq!(on_the_day, a_month_later);
+        assert_eq!(on_the_day["cells"][0]["costUsd"], 1.0);
+    }
+
+    #[test]
+    fn a_session_that_spans_a_change_is_priced_by_its_hourly_rows() {
+        let rows = [changed_hour(CHANGE - HOUR), changed_hour(CHANGE)];
+        let refs: Vec<&ScanRow> = rows.iter().collect();
+        let session = ScanRow {
+            first: Some(CHANGE - HOUR),
+            last: Some(CHANGE + 60_000),
+            hour: None,
+            ..changed_hour(CHANGE)
+        };
+        let worker = worker_from_rows(
+            &refs,
+            &[&session],
+            "ubuntu",
+            CHANGE + 30 * HOUR,
+            &StepChange { from: CHANGE },
+        );
+        let breakdown = &worker["session"][0]["modelBreakdowns"][0];
+        assert_eq!(breakdown["inputTokens"], 2_000_000);
+        assert_eq!(breakdown["cost"], 3.0);
+    }
+
+    #[test]
+    fn a_session_that_lies_on_one_side_of_a_change_is_exact() {
+        let rows = [changed_hour(CHANGE - 3 * HOUR), changed_hour(CHANGE - HOUR)];
+        let refs: Vec<&ScanRow> = rows.iter().collect();
+        let session = ScanRow {
+            first: Some(CHANGE - 3 * HOUR),
+            last: Some(CHANGE - 60_000),
+            hour: None,
+            ..changed_hour(CHANGE - HOUR)
+        };
+        let worker = worker_from_rows(
+            &refs,
+            &[&session],
+            "ubuntu",
+            CHANGE + 30 * HOUR,
+            &StepChange { from: CHANGE },
+        );
+        let breakdown = &worker["session"][0]["modelBreakdowns"][0];
+        assert_eq!(breakdown["inputTokens"], 2_000_000);
+        assert_eq!(breakdown["cost"], 2.0);
+    }
+
+    #[test]
+    fn a_session_without_hourly_rows_still_costs_its_tokens() {
+        let session = ScanRow {
+            first: Some(CHANGE - HOUR),
+            last: Some(CHANGE + 60_000),
+            hour: None,
+            ..changed_hour(CHANGE)
+        };
+        let worker = worker_from_rows(
+            &[],
+            &[&session],
+            "ubuntu",
+            CHANGE + 30 * HOUR,
+            &StepChange { from: CHANGE },
+        );
+        let breakdown = &worker["session"][0]["modelBreakdowns"][0];
+        assert_eq!(breakdown["cost"], 2.0);
+    }
+
     #[test]
     fn typed_grok_rows_publish_and_trim_like_the_value_report() {
         use crate::activity::IngestResult;

@@ -1348,3 +1348,47 @@ fn a_claude_answer_without_its_session_list_is_refused() {
         );
     }
 }
+
+#[test]
+fn a_backfill_over_a_price_change_prices_each_hour_at_its_own_price() {
+    use aac_store::scan_row::{Interner, ScanRow};
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let ccs = tmp.path().join("ccs");
+    std::fs::create_dir_all(&ccs).expect("ccs dir");
+    let change = 1_798_790_400_000u64;
+    let hours = [change - H, change];
+    let label = |hour: u64| {
+        let text = iso(hour);
+        format!("{} {}", &text[..10], &text[11..13])
+    };
+    let answer = json!({
+        "rows": hours
+            .iter()
+            .map(|&hour| json!({"k":"antigravity","f":"file-a","m":"gemini-3.8-flash","h":label(hour),
+                                "i":1_000_000,"o":0,"cr":0,"cw":0,"c":0.0,"n":1}))
+            .collect::<Vec<_>>(),
+    });
+    let mut interner = Interner::default();
+    let rows_all: Vec<ScanRow> = answer["rows"]
+        .as_array()
+        .expect("rows")
+        .iter()
+        .map(|row| ScanRow::from_value(row, &mut interner))
+        .collect();
+    let rows: Vec<&ScanRow> = rows_all.iter().collect();
+    let worker = aac_store::collect::worker_from_rows(
+        &rows,
+        &[],
+        "ubuntu",
+        change + 30 * D,
+        &TestPricing::new(&ccs),
+    );
+    let mut costs: Vec<f64> = worker["cells"]
+        .as_array()
+        .expect("cells")
+        .iter()
+        .map(|cell| cell["costUsd"].as_f64().expect("a finite cost"))
+        .collect();
+    costs.sort_by(|a, b| a.partial_cmp(b).expect("finite"));
+    assert_eq!(costs, vec![0.75, 1.5]);
+}

@@ -935,6 +935,193 @@ mod tests {
         );
     }
 
+    /// 2027-01-01T08:00:00Z, the moment Gemini 3.8 Flash doubles, and the hour before it: 23:00
+    /// Pacific on December 31, the last hour at the old price.
+    const FLASH_DAY: i64 = 1_798_790_400_000;
+    const LAST_OLD_HOUR: i64 = 1_798_786_800_000;
+    /// 2027-01-31T08:00:00Z, the moment SWE-2.1 goes to list.
+    const SWE_DAY: i64 = 1_801_382_400_000;
+    /// 2026-12-01T08:00:00Z, the moment Gemini 4 Argon's introductory price ended.
+    const ARGON_DAY: i64 = 1_796_112_000_000;
+
+    fn named(rates: Rates) -> [f64; 4] {
+        [
+            rates.input_per_million,
+            rates.output_per_million,
+            rates.cache_creation_per_million,
+            rates.cache_read_per_million,
+        ]
+    }
+
+    #[test]
+    fn the_same_tokens_cost_the_price_of_their_hour() {
+        let mut resolver = cacheless();
+        let million = [1_000_000.0, 1_000_000.0, 0.0, 1_000_000.0];
+        let old = resolver.calculate_cost(&million, "gemini-3.8-flash", None, None, LAST_OLD_HOUR);
+        let new = resolver.calculate_cost(&million, "gemini-3.8-flash", None, None, FLASH_DAY);
+        assert!((old - (0.75 + 3.75 + 0.075)).abs() < 1e-9, "{old}");
+        assert!((new - (1.5 + 7.5 + 0.15)).abs() < 1e-9, "{new}");
+        let swe_old =
+            resolver.calculate_cost(&million, "swe-2-1-max", None, None, SWE_DAY - 3_600_000);
+        let swe_new = resolver.calculate_cost(&million, "swe-2-1-max", None, None, SWE_DAY);
+        assert!((swe_old - (0.5 + 2.5 + 0.05)).abs() < 1e-9, "{swe_old}");
+        assert!((swe_new - (2.0 + 10.0 + 0.2)).abs() < 1e-9, "{swe_new}");
+    }
+
+    #[test]
+    fn a_memoised_answer_does_not_cross_a_change() {
+        let mut resolver = cacheless();
+        let january = resolver
+            .memoised_default_account_analytics_pricing("gemini-3.8-flash", None, FLASH_DAY)
+            .expect("a January price");
+        let december = resolver
+            .memoised_default_account_analytics_pricing("gemini-3.8-flash", None, LAST_OLD_HOUR)
+            .expect("a December price");
+        assert_eq!(january.input_per_million, 1.5);
+        assert_eq!(december.input_per_million, 0.75);
+        let again = resolver
+            .memoised_default_account_analytics_pricing("gemini-3.8-flash", None, FLASH_DAY)
+            .expect("the January price again");
+        assert_eq!(again, january);
+    }
+
+    #[test]
+    fn the_filed_facts_carry_every_price_an_hour_can_need() {
+        let mut resolver = cacheless();
+        let models = vec![
+            "gemini-3.8-flash".to_owned(),
+            "claude-sonnet-4-6".to_owned(),
+        ];
+        let facts = resolver.facts_table(&models, &[], FLASH_DAY);
+        let flash = &facts["gemini-3.8-flash\u{0}"];
+        assert_eq!(flash["inputPerMillion"], 1.5);
+        let segments = flash["holdsFrom"].as_array().expect("the row's segments");
+        assert_eq!(segments.len(), 2);
+        assert!(segments[0]["at"].is_null());
+        assert_eq!(segments[0]["inputPerMillion"], 0.75);
+        assert_eq!(segments[1]["at"].as_i64(), Some(FLASH_DAY));
+        assert_eq!(segments[1]["inputPerMillion"], 1.5);
+        let plain = &facts["claude-sonnet-4-6\u{0}"];
+        assert!(plain.get("holdsFrom").is_none());
+    }
+
+    #[test]
+    fn an_alias_reads_the_price_of_the_hour() {
+        let mut resolver = cacheless();
+        for (model, before, after) in [
+            (
+                "gemini-3.8-flash-n",
+                [0.75, 3.75, 0.0, 0.075],
+                [1.5, 7.5, 0.0, 0.15],
+            ),
+            (
+                "gemini-4-argon-a",
+                [2.0, 10.0, 0.0, 0.1],
+                [4.0, 20.0, 0.0, 0.2],
+            ),
+            ("swe-2-1-max", [0.5, 2.5, 0.0, 0.05], [2.0, 10.0, 0.0, 0.2]),
+        ] {
+            let moment = if model.starts_with("gemini-4") {
+                ARGON_DAY
+            } else if model.starts_with("swe") {
+                SWE_DAY
+            } else {
+                FLASH_DAY
+            };
+            let old = resolver
+                .get_model_pricing_with_source(model, None, None, moment - 3_600_000)
+                .pricing
+                .rates;
+            let new = resolver
+                .get_model_pricing_with_source(model, None, None, moment)
+                .pricing
+                .rates;
+            assert_eq!(named(old), before, "{model} before");
+            assert_eq!(named(new), after, "{model} after");
+        }
+    }
+
+    fn over_priced_rows(rows: &[(&str, &[(&str, f64, f64)])]) -> (tempfile::TempDir, Resolver) {
+        let providers: Map<String, Value> = rows
+            .iter()
+            .map(|(provider, models)| {
+                let models: Map<String, Value> = models
+                    .iter()
+                    .map(|(id, input, output)| {
+                        let id = id.to_lowercase();
+                        let cost = serde_json::json!({ "input": input, "output": output });
+                        let model = serde_json::json!({ "id": id, "cost": cost });
+                        (id, model)
+                    })
+                    .collect();
+                (
+                    (*provider).to_owned(),
+                    serde_json::json!({ "models": models }),
+                )
+            })
+            .collect();
+        let root = tempfile::tempdir().expect("tempdir");
+        let file = root.path().join("cache.json");
+        RegistryCache::new(file.clone()).write(&providers, 0.0);
+        (root, Resolver::over(file))
+    }
+
+    #[test]
+    fn a_models_dev_row_that_states_the_newest_price_holds_from_its_day() {
+        let (_root, mut resolver) = over_priced_rows(&[
+            (
+                "google",
+                &[
+                    ("gemini-3.8-flash", 1.5, 7.5),
+                    ("gemini-4-argon", 4.0, 20.0),
+                ],
+            ),
+            (
+                "a-reseller",
+                &[("gemini-3.8-flash", 1.05, 5.25), ("gpt-5.5", 4.0, 20.0)],
+            ),
+        ]);
+        let december = resolver
+            .get_model_pricing_with_source("gemini-3.8-flash", Some("google"), None, DECEMBER)
+            .pricing
+            .rates;
+        assert_eq!(december.input_per_million, 0.75);
+        let january = resolver
+            .get_model_pricing_with_source("gemini-3.8-flash", Some("google"), None, FLASH_DAY)
+            .pricing
+            .rates;
+        assert_eq!(january.input_per_million, 1.5);
+        let november = resolver
+            .get_model_pricing_with_source(
+                "gemini-4-argon",
+                Some("google"),
+                None,
+                DECEMBER - 21 * 86_400_000,
+            )
+            .pricing
+            .rates;
+        assert_eq!(november.input_per_million, 2.0);
+        let december_argon = resolver
+            .get_model_pricing_with_source("gemini-4-argon", Some("google"), None, DECEMBER)
+            .pricing
+            .rates;
+        assert_eq!(december_argon.input_per_million, 4.0);
+        for moment in [DECEMBER, FLASH_DAY] {
+            let reseller = resolver.get_model_pricing_with_source(
+                "gemini-3.8-flash",
+                Some("a-reseller"),
+                None,
+                moment,
+            );
+            assert_eq!(reseller.pricing.rates.input_per_million, 1.05);
+            assert_eq!(reseller.source, Source::ModelsDev);
+            let undated =
+                resolver.get_model_pricing_with_source("gpt-5.5", Some("a-reseller"), None, moment);
+            assert_eq!(undated.pricing.rates.input_per_million, 4.0);
+            assert_eq!(undated.source, Source::ModelsDev);
+        }
+    }
+
     #[test]
     fn a_model_without_a_published_price_keeps_the_stand_in() {
         let mut resolver = cacheless();
