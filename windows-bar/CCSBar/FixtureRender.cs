@@ -259,7 +259,6 @@ public static class FixtureRender
             noReading.Message = "The provider no longer accepts the key saved in OpenCode; replace it there.";
             noReading.Windows.Clear();
             window.ApplyDashboardSample(refusedOnly);
-            await Settle(window);
             window.ToggleDetailsForCheck("opencode-go:acct:2e034ec2");
             await Settle(window);
             window.ContentScroll.ScrollToEnd();
@@ -277,7 +276,6 @@ public static class FixtureRender
             noBadge.Badge = null;
             noBadge.Windows.Clear();
             window.ApplyDashboardSample(signedOutOnly);
-            await Settle(window);
             window.ToggleDetailsForCheck("opencode-go:acct:2e034ec2");
             await Settle(window);
             report.Notes[$"{name}_signed_out_details"] = DetailsText();
