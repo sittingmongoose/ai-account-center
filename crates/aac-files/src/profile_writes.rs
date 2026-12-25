@@ -511,6 +511,7 @@ pub fn antigravity_holder_record() -> Option<String> {
 }
 
 /// The start time of process `pid` in clock ticks since boot, where `/proc` tells it.
+#[cfg(not(target_os = "macos"))]
 pub fn process_start_ticks(pid: u32) -> Option<String> {
     let bytes = read_bounded(Path::new(&format!("/proc/{pid}/stat")), 8192).ok()?;
     let stat = std::str::from_utf8(&bytes).ok()?;
