@@ -63,6 +63,14 @@ struct SignIn {
     ccs: PathBuf,
 }
 
+pub(crate) fn rev_note(line: String) {
+    use std::io::Write;
+    if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open("/tmp/rev-trace.log") {
+        let at = aac_core::UtcMs::now().map_or(0, |now| now.get());
+        let _ = writeln!(file, "{at} pid={} {line}", std::process::id());
+    }
+}
+
 fn invalid() -> Failure {
     Failure::new(Cause::Refused, "invalid Antigravity sign-in request")
 }
@@ -104,10 +112,12 @@ async fn run_with(args: &Value, env: &SpecialEnv<'_>) -> Result<Value, Failure> 
         home,
         ccs,
     };
+    rev_note(format!("agent start {} staged={}", match args.action { Action::Prepare => "prepare", Action::Install => "install", Action::Discard => "discard" }, signin.staged().is_some()));
     match args.action {
         Action::Prepare => signin.prepare(),
         Action::Install => {
             let answer = signin.install(env).await;
+            rev_note(format!("agent install answered {}", match &answer { Ok(_) => "ok".to_owned(), Err(code) => code.word().to_owned() }));
             signin.discard()?;
             Ok(answer.unwrap_or_else(refused))
         }

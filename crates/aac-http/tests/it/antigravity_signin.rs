@@ -316,6 +316,8 @@ async fn install_held_open(cancel: bool) -> (String, Value, i64, bool) {
     .unwrap();
     lock.lock().unwrap();
     let id = world.antigravity_waiting_for_the_code().await;
+    let _ = fs::remove_file("/tmp/rev-trace.log");
+    let began = std::time::Instant::now();
     world.paste(&id, "good-code").await;
     within("the login's replacement", async {
         while world.held_login() != antigravity_login(AGY_EMAIL, "new") {
@@ -323,6 +325,7 @@ async fn install_held_open(cancel: bool) -> (String, Value, i64, bool) {
         }
     })
     .await;
+    eprintln!("replaced after {}ms", began.elapsed().as_millis());
     if cancel {
         let (status, body) = world
             .post(&format!("/api/accounts/signin-jobs/{id}/cancel"))
@@ -331,6 +334,7 @@ async fn install_held_open(cancel: bool) -> (String, Value, i64, bool) {
     }
     lock.unlock().unwrap();
     let job = world.job(&id, &["cancelled", "succeeded", "failed"]).await;
+    eprintln!("ended after {}ms\n{}", began.elapsed().as_millis(), fs::read_to_string("/tmp/rev-trace.log").unwrap_or_default());
     let replaced = world.held_login() == antigravity_login(AGY_EMAIL, "new");
     let (revision, _) = world.saved_copy();
     (

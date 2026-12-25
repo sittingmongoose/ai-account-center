@@ -80,6 +80,7 @@ impl Held {
         if let Some(ccs) = &self.ccs {
             args["ccsDir"] = json!(ccs);
         }
+        let began = std::time::Instant::now();
         let answer = agents
             .call_verb(
                 self.verb,
@@ -90,6 +91,18 @@ impl Held {
                 REPLY_CAP,
             )
             .await;
+        {
+            use std::io::Write;
+            if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open("/tmp/rev-trace.log") {
+                let kind = match &answer {
+                    VerbAnswer::Value(reply) => format!("value status={} code={}", reply["status"], reply["code"]),
+                    VerbAnswer::Outdated => "outdated".to_owned(),
+                    VerbAnswer::Failed => "failed".to_owned(),
+                    VerbAnswer::Unanswered => "unanswered".to_owned(),
+                };
+                let _ = writeln!(file, "dashboard {} after {}ms: {kind}", step.word(), began.elapsed().as_millis());
+            }
+        }
         match answer {
             VerbAnswer::Value(reply) if reply["status"] == "ok" => Ok(reply),
             VerbAnswer::Value(reply) => Err(reply["code"]
