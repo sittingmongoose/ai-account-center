@@ -1058,7 +1058,14 @@ fn codex_home_state(raw: &Value, folder: &Path, ccs: &Path, now: Option<i64>) ->
         tokens: tokens.clone(),
         ended: now.is_some_and(|now| ends_at.is_some_and(|ends| ends <= now)),
         renewable,
-        refused: crate::codex_renew::the_memory_refused_this_exact_login(ccs, folder),
+        refused: ends_at.is_some_and(|expires| {
+            crate::codex_renew::the_memory_refused_this_login(
+                ccs,
+                folder,
+                expires,
+                raw["last_refresh"].as_str(),
+            )
+        }),
     }))
 }
 

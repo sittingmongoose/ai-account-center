@@ -103,7 +103,7 @@ struct RenewState {
     renewed_end: Option<i64>,
     renewed_login: Option<String>,
     renewed_at: Option<i64>,
-    account: Option<String>,
+    identity: Option<String>,
     address: Option<String>,
 }
 
@@ -128,7 +128,7 @@ impl RenewState {
             renewed_end: raw["renewedEnd"].as_i64(),
             renewed_login: raw["renewedLogin"].as_str().map(str::to_owned),
             renewed_at: raw["renewedAt"].as_i64(),
-            account: raw["account"].as_str().map(str::to_owned),
+            identity: raw["identity"].as_str().map(str::to_owned),
             address: raw["address"].as_str().map(str::to_owned),
         }
     }
@@ -143,16 +143,15 @@ impl RenewState {
             "renewedEnd": self.renewed_end,
             "renewedLogin": self.renewed_login,
             "renewedAt": self.renewed_at,
-            "account": self.account,
+            "identity": self.identity,
             "address": self.address,
         });
         let text = format!("{body}\n");
         let _ = aac_files::share::write_atomically(parent, name, &text, 0o600);
     }
 
-    fn refused(&self, before: &AuthFile) -> bool {
-        self.refused_end == Some(before.expires)
-            && self.refused_login.as_deref() == before.last_refresh.as_deref()
+    fn refused(&self, expires: i64, last_refresh: Option<&str>) -> bool {
+        self.refused_end == Some(expires) && self.refused_login.as_deref() == last_refresh
     }
 
     fn renewed_for_refusal(&self, before: &AuthFile, now: i64) -> bool {
@@ -171,11 +170,11 @@ impl RenewState {
         self.renewed_at = Some(now);
     }
 
-    fn forgot_the_renewal_kept_the_account(&mut self) {
-        let account = self.account.take();
+    fn forgot_the_renewal_kept_the_identity(&mut self) {
+        let identity = self.identity.take();
         let address = self.address.take();
         *self = Self::default();
-        self.account = account;
+        self.identity = identity;
         self.address = address;
     }
 
@@ -468,19 +467,18 @@ fn tag_of(auth: &Path) -> String {
 pub(crate) fn home_account(ccs: &Path, folder: &Path) -> Option<(String, String)> {
     let auth = folder.join("auth.json");
     let state = RenewState::read(&ccs.join(format!("codex-renew-{}.json", tag_of(&auth))));
-    Some((state.account?, state.address?))
+    Some((state.identity?, state.address?))
 }
 
-pub(crate) fn the_memory_refused_this_exact_login(ccs: &Path, folder: &Path) -> bool {
+pub(crate) fn the_memory_refused_this_login(
+    ccs: &Path,
+    folder: &Path,
+    expires: i64,
+    last_refresh: Option<&str>,
+) -> bool {
     let auth = folder.join("auth.json");
     let state = RenewState::read(&ccs.join(format!("codex-renew-{}.json", tag_of(&auth))));
-    if state.refused_end.is_none() {
-        return false;
-    }
-    let Some(before) = AuthFile::snapshot(&auth, folder) else {
-        return false;
-    };
-    state.refused(&before)
+    state.refused(expires, last_refresh)
 }
 
 struct Terms<'a> {
@@ -517,13 +515,13 @@ fn renew(login: &ToolCodexLogin, ccs: &Path, terms: &Terms<'_>, others: &[String
     };
     let state_name = format!("codex-renew-{tag}.json");
     let mut state = RenewState::read(&terms.state_dir.join(&state_name));
-    if state.account.as_deref() != Some(login.account.as_str())
+    if state.identity.as_deref() != Some(login.identity.as_str())
         || !state
             .address
             .as_deref()
             .is_some_and(|address| address.eq_ignore_ascii_case(&login.email))
     {
-        state.account = Some(login.identity.clone());
+        state.identity = Some(login.identity.clone());
         state.address = Some(login.email.to_lowercase());
         state.write(terms.state_dir, &state_name);
     }
@@ -539,7 +537,7 @@ fn renew(login: &ToolCodexLogin, ccs: &Path, terms: &Terms<'_>, others: &[String
     if terms.refused && state.renewed_for_refusal(&before, terms.now) {
         return failed("renewed-before");
     }
-    if state.refused(&before) {
+    if state.refused(before.expires, before.last_refresh.as_deref()) {
         return answer("signed-out", Some(before.expires));
     }
     if !due(&before, terms.now, terms.refused) {
@@ -609,7 +607,7 @@ fn renew(login: &ToolCodexLogin, ccs: &Path, terms: &Terms<'_>, others: &[String
             state.write(terms.state_dir, &state_name);
         }
         Some("renewed") => {
-            state.forgot_the_renewal_kept_the_account();
+            state.forgot_the_renewal_kept_the_identity();
             state.write(terms.state_dir, &state_name);
         }
         Some("signed-out") => {
