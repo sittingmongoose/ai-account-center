@@ -766,7 +766,8 @@ fn retry(value: Option<&str>, now: f64) -> f64 {
         PLAN_RETRY_AFTER.ceiling_s as f64,
     )
 }
-pub(crate) const OPENCODE_GO_URL: &str = "https://opencode.ai/zen/go/v1/usage";
+/// The OpenCode Go usage address AAC asks.
+pub const OPENCODE_GO_URL: &str = "https://opencode.ai/zen/go/v1/usage";
 /// The words one refused usage request carries.
 pub struct Refusal {
     /// Whether the provider rejected the credential itself rather than the request.
