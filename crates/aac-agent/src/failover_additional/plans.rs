@@ -2318,6 +2318,7 @@ mod rev1_plan_body {
     }
 
     const EXPIRED: &[u8] = br#"{"error":{"code":"api_key_expired","message":"API key expired."}}"#;
+    const ENTITLEMENT: &[u8] = br#"{"error":{"type":"EntitlementError"}}"#;
 
     fn serve(status: &'static str, extra: &'static str, body: Body) -> String {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -2333,7 +2334,7 @@ mod rev1_plan_body {
                 Body::Expired => EXPIRED.len(),
                 Body::Huge => 2 * 1024 * 1024,
                 Body::BrokenOff | Body::Stalled => 100,
-                Body::Late => EXPIRED.len(),
+                Body::Late => ENTITLEMENT.len(),
             };
             let head = format!(
                 "HTTP/1.1 {status}\r\n{extra}Content-Length: {length}\r\nConnection: close\r\n\r\n"
@@ -2360,7 +2361,7 @@ mod rev1_plan_body {
                 Body::Late => {
                     let _ = socket.flush();
                     std::thread::sleep(std::time::Duration::from_millis(1_500));
-                    let _ = socket.write_all(EXPIRED);
+                    let _ = socket.write_all(ENTITLEMENT);
                 }
             }
             let _ = socket.flush();
@@ -2443,7 +2444,7 @@ mod rev1_plan_body {
         limited(Body::Whole);
     }
     #[test]
-    fn r1b_a_403_is_classified_by_a_body_that_arrives_after_a_second_and_a_half() {
+    fn r1b_a_403_keeps_the_wait_it_had_for_a_body_after_a_second_and_a_half() {
         let url = serve("403 Forbidden", "", Body::Late);
         let transport = ReqwestPlanTransport::new(7, None).unwrap();
         let started = Instant::now();
@@ -2451,13 +2452,18 @@ mod rev1_plan_body {
             .err()
             .unwrap();
         println!("held {:?}", started.elapsed());
-        assert_eq!(error.status, "needs_sign_in", "{}", error.message);
-        assert!(error.credential_rejected, "{}", error.message);
-        assert!(
-            error.credential_expired,
-            "the 403's body names the expired key, so the 403 keeps the wait it had: {}",
+        assert_eq!(
+            error.failure_code.as_deref(),
+            Some("inactive_subscription"),
+            "the 403's late body still names the ended plan: {}",
             error.message
         );
+        assert_eq!(
+            error.message,
+            "The configured account subscription is inactive."
+        );
+        assert_eq!(error.status, "error", "{}", error.message);
+        assert!(!error.credential_rejected, "{}", error.message);
     }
     #[test]
     fn r2_a_401_that_stalls_holds_the_reading_a_second_and_is_still_the_refusal() {
