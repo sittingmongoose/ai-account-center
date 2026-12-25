@@ -830,6 +830,8 @@ pub fn confirmed_native_login(home: &Path, now_ms: f64) -> Option<ConfirmedAccou
     })
 }
 
+/// The account one raw login belongs to, confirmed with Google by the same step a page sign-in's
+/// account goes through.
 pub async fn confirm_login_account(
     home: &Path,
     raw: &[u8],

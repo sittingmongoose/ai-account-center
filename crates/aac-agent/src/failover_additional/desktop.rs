@@ -75,10 +75,6 @@ impl ReadTracker {
         self.total_failures
     }
 
-    pub(crate) fn note_incomplete(&mut self, selector: &str) {
-        self.incomplete_selectors.insert(selector.to_owned());
-    }
-
     pub(crate) fn note_unconfirmed(&mut self, selector: &str) {
         self.unconfirmed_selectors.insert(selector.to_owned());
     }
