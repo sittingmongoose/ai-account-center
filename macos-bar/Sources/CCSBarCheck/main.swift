@@ -1524,12 +1524,12 @@ private func checkSharedTrayTable() throws {
   }
   var refusedKey = try TrayTable.object("muse-signed-out")
   refusedKey["badge"] = "New key needed"
-  try expect(try groupWord(refusedKey) == "New key needed",
-    "a refused key's group shows \(try groupWord(refusedKey))")
+  let refusedWord = try groupWord(refusedKey)
+  try expect(refusedWord == "New key needed", "a refused key's group shows \(refusedWord)")
   var realSignIn = try TrayTable.object("muse-signed-out")
   realSignIn["badge"] = NSNull()
-  try expect(try groupWord(realSignIn) == "Sign-in needed",
-    "a real sign-in's group shows \(try groupWord(realSignIn))")
+  let signInWord = try groupWord(realSignIn)
+  try expect(signInWord == "Sign-in needed", "a real sign-in's group shows \(signInWord)")
   print("mac tray badges: a refused key reads New key needed, a real sign-in Sign-in needed")
 }
 
