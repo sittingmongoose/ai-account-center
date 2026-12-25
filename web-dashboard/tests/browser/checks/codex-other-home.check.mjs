@@ -9,6 +9,7 @@ const withHome = (kind) => {
 const stubDash = async (t, fixture) => {
 	await t.app.stub('/api/accounts/dashboard', fixture);
 	await t.app.stub('/api/accounts/registry', { providers: [], accounts: [], jobs: [], trash: [] });
+	await t.app.stub('/api/auth/devices', { devices: [] });
 	await t.app.noResets();
 };
 
@@ -101,8 +102,8 @@ export const tests = {
 		await t.newContext({ viewport: { width: 1600, height: 1000 }, deviceScaleFactor: 1, serviceWorkers: 'block' });
 		await stubDash(t, withHome('terminal'));
 		await openAccounts(t);
-		await t.page.route((u) => u.includes('/signin-again'), (r) => r.fulfill({ json: { job: CODE_JOB } }));
-		await t.page.route((u) => new URL(u).pathname === '/api/accounts/signin-jobs/job-there', (r) => r.fulfill({ json: CODE_JOB }));
+		await t.page.route((u) => String(u).includes('/signin-again'), (r) => r.fulfill({ json: { job: CODE_JOB } }));
+		await t.page.route((u) => new URL(String(u)).pathname === '/api/accounts/signin-jobs/job-there', (r) => r.fulfill({ json: CODE_JOB }));
 		await t.page.click('.route:not([hidden]) .acc-item[data-row="codex:one"] .row-line .rl-acts button');
 		await t.until('the sign-in panel is open', () => !!document.querySelector('.flow .flow-body'), null, { timeout: 15000 });
 		await t.step('the panel names the terminal\'s Codex on its computer', async () => {
