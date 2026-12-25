@@ -1486,8 +1486,8 @@ private func checkSharedTrayTable() throws {
       let datum = try JSONSerialization.data(withJSONObject: [
         "schemaVersion": 1, "updatedAt": table.now, "accounts": [try TrayTable.object(entry.name)],
       ])
-      let row = try JSONDecoder().decode(AccountDashboard.self, from: datum).providerGroups.flatMap(\.trayRows).first
-      same("\(entry.name) badge", row?.accountMeta(now: TrayFormat.now)?.state ?? "", badge)
+      let row = try JSONDecoder().decode(AccountDashboard.self, from: datum).providerGroups.first
+      same("\(entry.name) badge", row?.statusLabel ?? "", badge)
     }
     if let note = entry.note, let row = entry.row {
       let glance = account.glanceWindows
