@@ -17,6 +17,36 @@ pub fn temp_root_without_links() -> PathBuf {
 }
 
 #[cfg(unix)]
+pub fn built_program(package: &str, program: &str) -> PathBuf {
+    let running = std::env::current_exe().expect("the running test program");
+    let profile = running
+        .ancestors()
+        .nth(2)
+        .expect("the build profile folder");
+    let target = profile.parent().expect("the target folder");
+    let mut build = Command::new(env!("CARGO"));
+    build
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .args([
+            "build",
+            "--locked",
+            "--quiet",
+            "--package",
+            package,
+            "--bin",
+            program,
+        ])
+        .arg("--target-dir")
+        .arg(target);
+    if profile.ends_with("release") {
+        build.arg("--release");
+    }
+    let status = build.status().expect("cargo runs");
+    assert!(status.success(), "{program} was not built");
+    profile.join(program)
+}
+
+#[cfg(unix)]
 pub fn write_executable(
     path: impl AsRef<Path>,
     body: impl AsRef<[u8]>,

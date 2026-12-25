@@ -84,7 +84,8 @@ fn listing(
     jobs: Vec<crate::public_auth::DashboardSignInJob>,
 ) -> Option<Value> {
     let home = std::env::home_dir();
-    listing_with_home(root, dashboard, jobs, home.as_deref())
+    let here = crate::dashboard_host::this_computer();
+    listing_with_home(root, dashboard, jobs, home.as_deref(), here)
 }
 
 fn listing_with_home(
@@ -92,6 +93,7 @@ fn listing_with_home(
     mut dashboard: Value,
     jobs: Vec<crate::public_auth::DashboardSignInJob>,
     home: Option<&Path>,
+    here: Option<&str>,
 ) -> Option<Value> {
     let entries = match sources::read_registry(root) {
         Ok(sources::Sources::V2(entries)) => entries,
@@ -111,11 +113,15 @@ fn listing_with_home(
     };
     let codex = super::lifecycle_codex::registry(root).ok();
     let codex_preflight = match codex_step3 {
-        super::lifecycle_codex::Step3State::Active => None,
+        super::lifecycle_codex::Step3State::Active => {
+            (!super::lifecycle_codex_instance::computer_configured(here, root))
+                .then_some(super::lifecycle_codex_instance::COMPUTER_UNAVAILABLE)
+        }
         super::lifecycle_codex::Step3State::Damaged => Some("step3_damaged"),
         super::lifecycle_codex::Step3State::Off => codex_cli().is_none().then_some("tool_missing"),
     };
     let providers = dashboard["providers"].as_array_mut()?;
+    apply_preflight(providers, "codex", codex_preflight);
     if codex_step3 == super::lifecycle_codex::Step3State::Active
         && let Some(provider) = providers.iter_mut().find(|entry| entry["id"] == "codex")
     {
@@ -125,11 +131,6 @@ fn listing_with_home(
         );
         provider["codexStep3"] = json!(true);
         provider["capabilities"]["add"] = json!(can_add);
-        provider["capabilities"]["signInAgain"] = json!(false);
-        provider["signIn"]["available"] = json!(false);
-        provider["signIn"]["unavailableReason"] = json!("step3_t3_signin");
-    } else {
-        apply_preflight(providers, "codex", codex_preflight);
     }
     apply_preflight(providers, "antigravity", antigravity);
     let providers = dashboard["providers"].as_array()?;
@@ -153,7 +154,8 @@ fn listing_with_home(
             Some("codex") if capabilities["codexProfile"].is_string() => {
                 let name = capabilities["codexProfile"].as_str().unwrap_or_default();
                 let refusal = codex_refusal(root, home, codex.as_ref(), name, row["isActive"] == true, running, step3_view);
-                let available = provider.is_some_and(|p| p["signIn"]["available"] == true);
+                let pinned = !matches!(step3_view, CodexStep3View::Active(pins) if !pins.contains_key(name));
+                let available = pinned && provider.is_some_and(|p| p["signIn"]["available"] == true);
                 return json!({"kind":"codex","row":row,"refusal":refusal,"available":available});
             }
             Some("claude") => {
@@ -534,7 +536,7 @@ mod tests {
     }
 
     #[test]
-    fn step3_codex_enables_add_and_keeps_signin_again_off_without_local_cli() {
+    fn step3_codex_offers_sign_in_again_on_pinned_rows_without_a_local_cli() {
         let scope = tempfile::tempdir().expect("tempdir");
         let root = scope.path().canonicalize().expect("canon").join("ccs");
         fs::create_dir_all(&root).expect("mkdir");
@@ -582,8 +584,8 @@ mod tests {
             "providers": [{
                 "id": "codex",
                 "accountCount": 1,
-                "capabilities": {"add": false, "signInAgain": false, "remove": true, "recheck": true},
-                "signIn": {"available": false, "unavailableReason": "tool_missing"}
+                "capabilities": {"add": true, "signInAgain": true, "remove": true, "recheck": true},
+                "signIn": {"available": true, "unavailableReason": null}
             }],
             "accounts": [{
                 "id": "codex:work",
@@ -592,10 +594,17 @@ mod tests {
                 "email": "work@example.test",
                 "isActive": false,
                 "capabilities": {"codexProfile": "work"}
+            }, {
+                "id": "codex:loose",
+                "provider": "codex",
+                "label": "loose",
+                "email": "loose@example.test",
+                "isActive": false,
+                "capabilities": {"codexProfile": "loose"}
             }]
         });
-        let listed =
-            listing_with_home(&root, dash, Vec::new(), Some(scope.path())).expect("listing");
+        let listed = listing_with_home(&root, dash, Vec::new(), Some(scope.path()), Some("ubuntu"))
+            .expect("listing");
         let codex = listed["providers"]
             .as_array()
             .expect("providers")
@@ -604,12 +613,52 @@ mod tests {
             .expect("ok");
         assert_eq!(codex["codexStep3"], true);
         assert_eq!(codex["capabilities"]["add"], true);
-        assert_eq!(codex["capabilities"]["signInAgain"], false);
-        assert_eq!(codex["signIn"]["available"], false);
-        assert_eq!(codex["signIn"]["unavailableReason"], "step3_t3_signin");
+        assert_eq!(codex["capabilities"]["signInAgain"], true);
+        assert_eq!(codex["signIn"]["available"], true);
         let row = &listed["accounts"][0];
-        assert_eq!(row["actions"]["signInAgain"], false);
+        assert_eq!(row["actions"]["signInAgain"], true);
+        assert_eq!(listed["accounts"][1]["actions"]["signInAgain"], false);
         assert_eq!(row["actions"]["remove"], true);
+    }
+
+    #[test]
+    fn step3_codex_says_when_the_login_computer_is_not_configured() {
+        let scope = tempfile::tempdir().expect("tempdir");
+        let root = scope.path().canonicalize().expect("canon").join("ccs");
+        fs::create_dir_all(&root).expect("mkdir");
+        set_mode(&root, 0o700);
+        let switch = root.join("logins-step3.json");
+        fs::write(
+            &switch,
+            json!({"version":1,"since":"2026-11-29T22:41:20Z","codex":{}}).to_string(),
+        )
+        .expect("switch");
+        set_mode(&switch, 0o600);
+        let computers = root.join("computers.json");
+        fs::write(
+            &computers,
+            json!({"mac":{"label":"Mac","os":"mac"}}).to_string(),
+        )
+        .expect("computers");
+        set_mode(&computers, 0o600);
+        let dash = json!({
+            "providers": [{
+                "id": "codex",
+                "accountCount": 0,
+                "capabilities": {"add": true, "signInAgain": true, "remove": true, "recheck": true},
+                "signIn": {"available": true, "unavailableReason": null}
+            }],
+            "accounts": []
+        });
+        let listed = listing_with_home(&root, dash, Vec::new(), Some(scope.path()), Some("mac"))
+            .expect("listing");
+        let codex = &listed["providers"][0];
+        assert_eq!(codex["signIn"]["available"], false);
+        assert_eq!(
+            codex["signIn"]["unavailableReason"],
+            "codex_computer_unavailable"
+        );
+        assert_eq!(codex["capabilities"]["signInAgain"], false);
     }
 
     #[test]
@@ -675,8 +724,8 @@ mod tests {
             "providers": [{
                 "id": "codex",
                 "accountCount": 2,
-                "capabilities": {"add": true, "signInAgain": false, "remove": true, "recheck": true},
-                "signIn": {"available": false, "unavailableReason": "step3_t3_signin"}
+                "capabilities": {"add": true, "signInAgain": true, "remove": true, "recheck": true},
+                "signIn": {"available": true, "unavailableReason": null}
             }],
             "accounts": [
                 {
@@ -697,8 +746,8 @@ mod tests {
                 }
             ]
         });
-        let listed =
-            listing_with_home(&root, dash, Vec::new(), Some(scope.path())).expect("listing");
+        let listed = listing_with_home(&root, dash, Vec::new(), Some(scope.path()), Some("ubuntu"))
+            .expect("listing");
         let rows = listed["accounts"].as_array().expect("accounts");
         let main_row = rows
             .iter()
@@ -767,8 +816,8 @@ mod tests {
             "providers": [{
                 "id": "codex",
                 "accountCount": 2,
-                "capabilities": {"add": true, "signInAgain": false, "remove": true, "recheck": true},
-                "signIn": {"available": false, "unavailableReason": "step3_t3_signin"}
+                "capabilities": {"add": true, "signInAgain": true, "remove": true, "recheck": true},
+                "signIn": {"available": true, "unavailableReason": null}
             }],
             "accounts": [
                 {
@@ -790,8 +839,8 @@ mod tests {
                 }
             ]
         });
-        let listed =
-            listing_with_home(&root, dash, Vec::new(), Some(scope.path())).expect("listing");
+        let listed = listing_with_home(&root, dash, Vec::new(), Some(scope.path()), Some("ubuntu"))
+            .expect("listing");
         let rows = listed["accounts"].as_array().expect("accounts");
         let main_row = rows
             .iter()

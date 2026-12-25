@@ -118,6 +118,12 @@ impl Controller {
 
     fn start_job(&mut self, provider: &str, flow: Value, job: Value) -> Vec<Effect> {
         let mut object = flow.as_object().cloned().unwrap_or_default();
+        if provider == "codex"
+            && text(&flow, "type") == "job-again"
+            && let Some(account) = self.account_of(text(&flow, "accountId"))
+        {
+            object.insert("computer".into(), json!(text(&account, "hostLabel")));
+        }
         object.insert("step".into(), Value::String("job".into()));
         object.insert("job".into(), job.clone());
         object.insert("busy".into(), Value::Bool(false));

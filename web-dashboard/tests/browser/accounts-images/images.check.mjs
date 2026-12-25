@@ -49,12 +49,8 @@ async function step3Shot(t, on) {
 	fs.mkdirSync(out, { recursive: true });
 	await t.goto('/app/accounts?e2e&safe=0,0,0,0', { settleMs: 300 });
 	await t.until('the native page is drawn', () => document.querySelectorAll('.prov[data-provider]').length >= 9 && document.querySelectorAll('.acc-item').length >= 12, null, { timeout: 60000, hard: true });
-	if (on) {
-		await t.until('Codex rows name T3', () => [...document.querySelectorAll('.acc-item[data-row^="codex:"] .acc-acts .quiet')].filter((el) => el.textContent === 'Signs in through T3 on this computer').length >= 2, null, { timeout: 15000, hard: true });
-		await t.equal('no AAC Codex sign-in control', await t.page.$$eval('.acc-item[data-row^="codex:"] [data-probe^="signin-again:"]', (els) => els.length), 0);
-	} else {
-		await t.until('Codex rows offer AAC sign-in', () => document.querySelectorAll('.acc-item[data-row^="codex:"] [data-probe^="signin-again:"]').length >= 2, null, { timeout: 15000, hard: true });
-	}
+	await t.until('Codex rows offer AAC sign-in', () => document.querySelectorAll('.acc-item[data-row^="codex:"] [data-probe^="signin-again:"]').length >= 2, null, { timeout: 15000, hard: true });
+	await t.equal('no note stands in for the control', await t.page.$$eval('.acc-item[data-row^="codex:"] .acc-acts .quiet', (els) => els.length), 0);
 	await t.page.waitForTimeout(400);
 	await t.page.evaluate(() => document.activeElement?.blur?.());
 	await t.page.addStyleTag({ content: UNPIN });

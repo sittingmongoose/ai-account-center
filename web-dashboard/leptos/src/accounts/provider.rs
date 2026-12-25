@@ -1,7 +1,7 @@
 use super::Page;
 use super::actions::{ActionControl, ReasonLine, RowLine, icon_name};
 use super::flow::FlowPanel;
-use super::model::{Action, Provider, Row};
+use super::model::{Provider, Row};
 use crate::ui::*;
 use leptos::prelude::*;
 
@@ -171,40 +171,14 @@ pub fn ProviderCard(page: Page, id: String) -> impl IntoView {
     }
 }
 
-fn shown_actions(row: &Row, logins_step3: bool) -> Vec<Action> {
-    let actions = row.actions.clone();
-    if !logins_step3 || row.provider != "codex" {
-        return actions;
-    }
-    let mut replaced = false;
-    actions
-        .into_iter()
-        .map(|action| {
-            if action.act == "signin-again" && !replaced {
-                replaced = true;
-                Action {
-                    kind: "quiet".into(),
-                    label: "Signs in through T3 on this computer".into(),
-                    ..Action::default()
-                }
-            } else {
-                action
-            }
-        })
-        .collect()
-}
-
 #[component]
 fn RowItem(page: Page, row: Memo<Option<Row>>) -> impl IntoView {
     let reason = RwSignal::new(String::new());
     let get = move || row.get().unwrap_or_default();
     let actions = Memo::new(move |_| {
-        let step3 = page
-            .view
-            .with(|view| view.as_ref().is_some_and(|view| view.logins_step3));
         row.with(|row| {
             row.as_ref()
-                .map(|row| shown_actions(row, step3))
+                .map(|row| row.actions.clone())
                 .unwrap_or_default()
         })
     });
@@ -394,74 +368,6 @@ fn field_keys(
         e.prevent_default();
         error.set(String::new());
         editing.set(false);
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::accounts::model::Action;
-
-    fn signin() -> Action {
-        Action {
-            act: "signin-again".into(),
-            value: "codex:one".into(),
-            label: "Sign in again".into(),
-            icon: "login".into(),
-            enabled: true,
-            probe: "signin-again:codex:one".into(),
-            ..Action::default()
-        }
-    }
-
-    fn remove() -> Action {
-        Action {
-            kind: "icon".into(),
-            act: "remove".into(),
-            value: "codex:one".into(),
-            icon: "trash".into(),
-            enabled: true,
-            probe: "remove:codex:one".into(),
-            ..Action::default()
-        }
-    }
-
-    #[test]
-    fn step_3_replaces_a_codex_sign_in_with_the_t3_note() {
-        let row = Row {
-            provider: "codex".into(),
-            actions: vec![signin(), remove()],
-            ..Row::default()
-        };
-        let shown = shown_actions(&row, true);
-        assert_eq!(shown.len(), 2);
-        assert_eq!(shown[0].kind, "quiet");
-        assert_eq!(shown[0].label, "Signs in through T3 on this computer");
-        assert!(!shown.iter().any(|a| a.act == "signin-again"));
-        assert_eq!(shown[1].icon, "trash");
-
-        let unchanged = shown_actions(&row, false);
-        assert_eq!(unchanged[0].act, "signin-again");
-        assert_eq!(unchanged[0].label, "Sign in again");
-    }
-
-    #[test]
-    fn step_3_never_rewrites_another_provider_or_a_missing_action() {
-        let antigravity = Row {
-            provider: "antigravity".into(),
-            actions: vec![signin(), remove()],
-            ..Row::default()
-        };
-        assert_eq!(shown_actions(&antigravity, true)[0].act, "signin-again");
-
-        let codex = Row {
-            provider: "codex".into(),
-            actions: vec![remove()],
-            ..Row::default()
-        };
-        let shown = shown_actions(&codex, true);
-        assert_eq!(shown.len(), 1);
-        assert_eq!(shown[0].icon, "trash");
     }
 }
 

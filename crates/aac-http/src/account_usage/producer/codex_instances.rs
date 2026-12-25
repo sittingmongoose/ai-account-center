@@ -231,7 +231,7 @@ pub(super) fn own_login<'a>(
                 && row["identity"]["kind"] == "codex-principal-v1"
                 && row["identity"]["key"] == pin.identity.as_str()
         })
-        .min_by(|a, b| a["locator"].as_str().cmp(&b["locator"].as_str()))
+        .min_by(|a, b| aac_agent::codex_login_order(a, b))
         .ok_or(Unavailable::NoLogin)
 }
 
@@ -302,8 +302,12 @@ pub(super) fn read_row(
     let mut row = rows::codex(name, active, refused, Some(login), sample, None, display);
     row["source"] = json!(SOURCE);
     if refused {
-        row["message"] =
-            json!("OpenAI refused this T3 instance's Codex login; sign in again in that instance.");
+        row["message"] = json!(
+            "OpenAI no longer accepts this Codex login, so it cannot be renewed. Use Sign in again."
+        );
+    }
+    if failure == Some("renewed-refused") {
+        row["message"] = json!("OpenAI refuses AAC's reading although Codex renewed the login.");
     }
     row
 }
@@ -540,7 +544,9 @@ mod tests {
             row["message"]
                 .as_str()
                 .unwrap_or_default()
-                .contains("T3 instance")
+                .contains("Use Sign in again"),
+            "{}",
+            row["message"]
         );
         let sample = json!({"status":"ok","windows":[{"key":"five_hour","label":"5h","usedPercent":24.0,
             "remainingPercent":76.0,"resetAt":"2026-11-27T20:00:00.000Z","windowMinutes":300}],

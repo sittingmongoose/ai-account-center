@@ -76,8 +76,47 @@ names, so no reader or refresher finds it). From then on each Codex row is read
 only through a login a tool owns on that computer, a T3 instance's own home or
 `~/.codex`, whose identity is the recorded one. A login of another account is
 never used, and neither is a saved copy or the local session files. A profile
-with no such login shows **unavailable** with the reason; nothing renews the T3
-logins (Codex does that itself).
+with no such login shows **unavailable** with the reason. Each of those logins is
+kept alive by its own round, apart from reading: two minutes after the server
+starts and then every six hours it takes each Linux usage computer in turn, the
+first one included, and on that computer asks Codex, through that computer's own
+agent, to renew every login of a pinned account that a tool owns, one after
+another, each with its own lock, backoff and clock. A computer that is off is
+skipped without a row and tried again in the next round. A login with less than
+three days of access token left is due.
+
+The inventory each agent answers carries a `logins` list beside `candidates`,
+one entry per login file (two paths to one file are one entry): its locator, the
+identity key, when the access token ends, and whether there is a refresh token.
+It holds no path, no secret and no email. The round and the reading path both ask
+that list, so an agent too old to answer it leaves nothing due and nothing asked.
+One order picks a login everywhere: a T3 instance's home before the computer's
+own `~/.codex`, then the lowest locator. Reading, reset claims, renewal and
+sign-in use it, so they always mean the same login.
+
+A reading asks for a renewal in the same pass when OpenAI refuses the login or its
+access token has ended. The request says why (`refused`), so Codex renews although
+days are left; the file, the backoff and an earlier refusal still count. After a
+renewal AAC takes that computer's inventory again and reads with the new row,
+because a renewed login is a new revision.
+
+Codex's own clocks bound the work: 20 seconds to start, then 50 seconds for the
+token request. Those two numbers give the verb's whole limit and the dashboard's
+deadline (70 seconds plus 5 for the answer), and the caller's deadline still ends
+everything.
+
+A row shows **needs sign-in** only when Codex calls the login ended: it answers
+with an auth method and no token, and a further read of the file shows it
+unchanged. Every other answer (busy, waiting, no answer, a missing `codex`
+program, a transport failure, an agent too old) is a failed reading: the last
+good reading stays shown and is not forgotten. After a refusal-driven renewal AAC
+remembers the login it produced; when OpenAI refuses that same login again it is
+not renewed again until the file changes or 24 hours pass, and the row says so
+plainly. A login whose refresh token another home on the same computer also holds
+is not renewed at all (the answer is `shared`), the same rule that protects saved
+logins above: spending it would sign the other copy out. AAC never contacts the
+token service itself and never writes a login; Codex does, with its own file and
+its own lock.
 
 To add a new Codex account while step 3 is active, sign in to the account in a
 T3 Codex instance first, then either use **Add account** under Codex in the

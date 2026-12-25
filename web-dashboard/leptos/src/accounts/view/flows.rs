@@ -63,6 +63,12 @@ pub fn job_error_text(job: &Value) -> String {
         "live_login_not_updated" => "The new sign-in was saved to its profile, but the live login on that computer could not be updated. Sign in again.".into(),
         "server_restarted" => "The dashboard restarted during the sign-in. Start again.".into(),
         "still_running" => "The sign-in tool is still running or being stopped. Nothing was saved. Try again in a moment.".into(),
+        "computer_unreachable" | "codex_missing" | "instance_missing" | "logins_unreadable"
+        | "agent_outdated" | "install_unconfirmed" => job
+            .get("error")
+            .map(|error| text(error, "message"))
+            .unwrap_or_default()
+            .into(),
         _ => {
             if text(job, "state") == "cancelled" {
                 "The sign-in was cancelled. Nothing was saved.".into()
@@ -330,9 +336,14 @@ pub fn flow_view(
                 } else {
                     format!("Signing in {who}")
                 };
+                let computer = text(f, "computer");
                 v.waiting = format!(
                     "Starting the {label} sign-in on {}",
-                    if provider == "muse" {
+                    if !computer.is_empty() {
+                        computer
+                    } else if provider == "muse"
+                        || job.is_some_and(|job| text(job, "platform") == "mac")
+                    {
                         "the Mac"
                     } else {
                         "Ubuntu"
@@ -399,7 +410,7 @@ pub fn flow_view(
                 } else {
                     format!("Signing in {who}")
                 };
-                v.waiting = "Approved. Saving the sign-in on the dashboard computer".into();
+                v.waiting = "Approved. Saving the sign-in".into();
                 v.actions = vec![cancel];
                 return v;
             }
@@ -1409,6 +1420,26 @@ mod tests {
     }
 
     #[test]
+    fn the_waiting_line_names_the_rows_computer_else_the_dashboards() {
+        for (computer, expected) in [
+            ("Nas1", "Starting the Codex sign-in on Nas1"),
+            ("", "Starting the Codex sign-in on Ubuntu"),
+        ] {
+            let starting = json!({ "type": "job-again", "step": "starting", "serial": 4,
+                "computer": computer, "email": "work@example.test" });
+            let flow = flow_view(
+                "codex",
+                Some(&starting),
+                &ctx(),
+                &clock(1_763_121_600_000.0),
+                "",
+                &Value::Null,
+            );
+            assert_eq!(flow.waiting, expected);
+        }
+    }
+
+    #[test]
     fn a_codex_job_flow_walks_naming_the_code_the_wait_and_a_failure() {
         let naming = json!({ "type": "job-add", "step": "name", "serial": 2, "name": "codex-2", "busy": false });
         let flow = flow_view(
@@ -1810,5 +1841,21 @@ mod tests {
             repair_view.body,
             "Restore fresh@example.test (pro) to the profile list under its existing step-3 pin fresh. Could not check these computers for T3 Codex sign-ins: Nas lab, Lab (lab-b)."
         );
+    }
+
+    #[test]
+    fn a_sign_in_on_another_computer_says_what_stopped_it_in_the_servers_words() {
+        for code in [
+            "computer_unreachable",
+            "codex_missing",
+            "instance_missing",
+            "logins_unreadable",
+            "agent_outdated",
+            "install_unconfirmed",
+        ] {
+            let job = json!({"provider":"codex","state":"failed",
+                "error":{"code":code,"message":format!("sentence for {code}")}});
+            assert_eq!(job_error_text(&job), format!("sentence for {code}"));
+        }
     }
 }

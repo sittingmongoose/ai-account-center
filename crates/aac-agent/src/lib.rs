@@ -6,8 +6,12 @@ mod antigravity;
 mod apps;
 mod claude_host;
 mod claude_usage;
+/// Codex login renewal: asks Codex itself to refresh a pinned T3 login before it ends.
+pub mod codex_renew;
 /// Step-3 Codex reset host (`--codex-reset`) and shared sanitized temp-home helpers.
 pub mod codex_reset;
+#[cfg(unix)]
+mod codex_signin;
 /// In-memory Codex update process runtime.
 pub mod codex_update;
 mod cursor_open;
@@ -15,7 +19,7 @@ mod cursor_open;
 pub mod desktop_usage;
 mod failover;
 /// Step 3 reset claims: the tool-owned Codex login with a pinned identity.
-pub use failover::{ToolCodexLogin, ToolLogin, codex_tool_login};
+pub use failover::{ToolCodexLogin, ToolLogin, codex_login_order, codex_tool_login};
 /// Own-host additional-provider failover discovery and collection.
 pub mod failover_additional;
 /// Own-host special-provider failover discovery and collection.
@@ -579,6 +583,7 @@ async fn dispatch(request: &Request) -> Result<serde_json::Value, Failure> {
             | "t3-pins"
             | "claude-history"
             | "failover-inventory"
+            | "codex-renew"
             | "signin-expiry"
             | "launch"
             | "muse-login-identity"
@@ -591,11 +596,13 @@ async fn dispatch(request: &Request) -> Result<serde_json::Value, Failure> {
     ) {
         let args = request.args.clone();
         let verb = request.verb.clone();
+        let deadline = request.deadline_ms;
         return blocking(move || match verb.as_str() {
             "key-store" => key_store::run(&args),
             "launch" => launch::run(&args),
             "t3-pins" => pins::run(&args),
             "failover-inventory" => failover::run(&args),
+            "codex-renew" => codex_renew::run(&args, deadline),
             "signin-expiry" => signin::run(&args),
             "muse-login-identity" => muse_login::run(&args),
             "login-inventory" | "login-put" | "login-remove" | "login-copy" | "login-apply"
@@ -603,6 +610,11 @@ async fn dispatch(request: &Request) -> Result<serde_json::Value, Failure> {
             _ => history::run(&args),
         })
         .await;
+    }
+    #[cfg(unix)]
+    if request.verb == "codex-signin" {
+        let args = request.args.clone();
+        return blocking(move || codex_signin::run(&args)).await;
     }
     if request.verb == "cursor-open" {
         return cursor_open::run(&request.args).await;
@@ -626,7 +638,7 @@ async fn dispatch(request: &Request) -> Result<serde_json::Value, Failure> {
         return inventory::run(&request.args).await;
     }
     if request.verb != "health" {
-        return Err(Failure::new(Cause::Refused, "unsupported agent verb"));
+        return Err(Failure::new(Cause::Refused, aac_protocol::UNSUPPORTED_VERB));
     }
     if request.args.as_object().is_none_or(|args| !args.is_empty()) {
         return Err(Failure::new(Cause::Refused, "health takes no arguments"));

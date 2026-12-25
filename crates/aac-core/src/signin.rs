@@ -27,6 +27,18 @@ pub enum ErrorCode {
     ServerRestarted,
     /// A sign-in tool has not confirmed its end.
     StillRunning,
+    /// The computer that keeps the login did not answer.
+    ComputerUnreachable,
+    /// The Codex CLI is absent on the computer that keeps the login.
+    CodexMissing,
+    /// No single tool instance on that computer can be told to be this account's.
+    InstanceMissing,
+    /// The logins on that computer could not be read.
+    LoginsUnreadable,
+    /// The helper on that computer predates this sign-in.
+    AgentOutdated,
+    /// The computer stopped answering while the login was being saved.
+    InstallUnconfirmed,
 }
 
 impl ErrorCode {
@@ -43,6 +55,12 @@ impl ErrorCode {
             Self::LiveLoginNotUpdated,
             Self::ServerRestarted,
             Self::StillRunning,
+            Self::ComputerUnreachable,
+            Self::CodexMissing,
+            Self::InstanceMissing,
+            Self::LoginsUnreadable,
+            Self::AgentOutdated,
+            Self::InstallUnconfirmed,
         ]
         .into_iter()
         .find(|kind| kind.word() == word)
@@ -61,6 +79,12 @@ impl ErrorCode {
             ErrorCode::LiveLoginNotUpdated => "live_login_not_updated",
             ErrorCode::ServerRestarted => "server_restarted",
             ErrorCode::StillRunning => "still_running",
+            ErrorCode::ComputerUnreachable => "computer_unreachable",
+            ErrorCode::CodexMissing => "codex_missing",
+            ErrorCode::InstanceMissing => "instance_missing",
+            ErrorCode::LoginsUnreadable => "logins_unreadable",
+            ErrorCode::AgentOutdated => "agent_outdated",
+            ErrorCode::InstallUnconfirmed => "install_unconfirmed",
         }
     }
 
@@ -93,6 +117,24 @@ impl ErrorCode {
             ErrorCode::StillRunning => {
                 "A sign-in tool is still running or being stopped. Nothing was changed. Try again in a moment."
             }
+            ErrorCode::ComputerUnreachable => {
+                "The computer with this login could not be reached. Nothing was changed."
+            }
+            ErrorCode::CodexMissing => {
+                "Codex is not installed on the computer with this login. Nothing was changed."
+            }
+            ErrorCode::InstanceMissing => {
+                "AAC could not tell which T3 Codex instance on that computer is this account's. Sign in to it in T3 once. Nothing was changed."
+            }
+            ErrorCode::LoginsUnreadable => {
+                "The Codex logins on that computer could not be read. Nothing was changed."
+            }
+            ErrorCode::AgentOutdated => {
+                "The AI Account Center helper on that computer is too old for this. Update it there. Nothing was changed."
+            }
+            ErrorCode::InstallUnconfirmed => {
+                "The computer with this login stopped answering while the sign-in was being saved. Check the account before signing in again."
+            }
         }
     }
 }
@@ -104,6 +146,20 @@ pub fn valid_code(code: &str) -> bool {
         && code
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"._~/-".contains(&b))
+}
+
+/// The longest one argument of a sign-in command may be.
+pub const MAX_COMMAND_ARGUMENT_BYTES: usize = 16_384;
+
+/// Whether `value` may be an argument of a sign-in command, for the dashboard that sends it and the
+/// helper that runs it: printable ASCII and line breaks (the relay program and the sign-in scripts
+/// have several lines), not empty and at most [`MAX_COMMAND_ARGUMENT_BYTES`].
+pub fn command_argument(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= MAX_COMMAND_ARGUMENT_BYTES
+        && value
+            .bytes()
+            .all(|b| b == b'\n' || (0x20..=0x7e).contains(&b))
 }
 
 /// The job id grammar (`JOB_ID_PATTERN`).
