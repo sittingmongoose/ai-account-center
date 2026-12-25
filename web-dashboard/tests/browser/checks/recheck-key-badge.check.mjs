@@ -6,7 +6,7 @@ const at = (hours) => new Date(NOW + hours * 3600_000).toISOString().replace(/\.
 
 const CASES = [
 	{ name: 'opencode refused key', row: 'opencode refused key', login: 'refused OpenCode key', refused: true },
-	{ name: 'opencode signed out', row: 'opencode signed out', login: 'refused OpenCode key', refused: false },
+	{ name: 'opencode signed out', row: 'opencode signed out', login: 'OpenCode signed out', refused: false },
 	{ name: 'cursor refused key', row: 'cursor refused key', login: 'refused Cursor key', refused: true },
 	{ name: 'cursor signed out', row: 'cursor signed out', login: 'Cursor signed out', refused: false },
 ];

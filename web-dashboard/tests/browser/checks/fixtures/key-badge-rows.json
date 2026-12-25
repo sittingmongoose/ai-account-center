@@ -138,6 +138,23 @@
 				"kind": "tool",
 				"renewer": "Cursor itself"
 			}
+		},
+		"OpenCode signed out": {
+			"account": {
+				"id": "opencode-go:usage",
+				"provider": "opencode-go",
+				"label": "OpenCode Go key",
+				"platform": "ubuntu",
+				"source": "OpenCode on Ubuntu",
+				"status": "needs_sign_in"
+			},
+			"row": {
+				"provider": "opencode-go",
+				"health": "needs_you",
+				"healthText": "Sign in again",
+				"kind": "static",
+				"renewer": "You, by hand"
+			}
 		}
 	}
 }
