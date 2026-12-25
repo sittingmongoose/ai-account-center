@@ -209,15 +209,18 @@ fn provider_facts(provider: &str) -> (&'static str, &'static str, &'static str, 
     }
 }
 
-/// What the card says about an account: a refused key is called by its own badge, still needing you.
-fn status_health(status: &str, badge: &str) -> (&'static str, String) {
+/// What the card says about an account, from its whole row: a refused key is called by its badge,
+/// still needing you, and only a row with no refused credential asks for a sign-in.
+fn status_health(status: &str, badge: &str) -> (&'static str, &'static str) {
     match aac_core::usage_words::next_step(status, badge) {
-        aac_core::usage_words::NextStep::ReplaceKey => ("needs_you", badge.to_owned()),
+        aac_core::usage_words::NextStep::ReplaceKey => {
+            ("needs_you", aac_core::usage_words::NEW_KEY_BADGE)
+        }
         _ => match status {
-            "ok" => ("ok", "Working".to_owned()),
-            "cached" => ("ok", "Working, cached".to_owned()),
-            "needs_sign_in" => ("needs_you", "Sign in again".to_owned()),
-            _ => ("unknown", "Not read".to_owned()),
+            "ok" => ("ok", "Working"),
+            "cached" => ("ok", "Working, cached"),
+            "needs_sign_in" => ("needs_you", "Sign in again"),
+            _ => ("unknown", "Not read"),
         },
     }
 }
