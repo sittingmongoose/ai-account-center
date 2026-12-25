@@ -282,11 +282,19 @@ async fn antigravity_signin_on_a_computer_without_agy_says_so() {
 }
 
 #[tokio::test]
-async fn antigravity_signin_again_is_accepted_while_a_clean_up_marker_is_still_there() {
+async fn antigravity_signin_again_is_accepted_over_this_dashboards_own_clean_up_marker() {
     let mut world = World::open(LoginOn::AnotherComputer).await;
+    let pid = world.dashboard_pid().expect("the dashboard runs");
+    let start = aac_files::profile_writes::process_start_ticks(pid).expect("its start time");
+    let started = now();
     let marker = world.ccs.join("antigravity-signin/alpha.running");
     fs::create_dir_all(marker.parent().expect("marker folder")).expect("marker folder");
-    fs::write(&marker, "a clean-up that has not answered yet").expect("the marker");
+    fs::write(
+        &marker,
+        json!({"pid": pid, "startedAt": started, "processStart": start, "bootId": null})
+            .to_string(),
+    )
+    .expect("the marker");
 
     let (status, body) = world
         .post("/api/accounts/antigravity:profile:alpha/signin-again")
@@ -294,15 +302,38 @@ async fn antigravity_signin_again_is_accepted_while_a_clean_up_marker_is_still_t
     assert_eq!(
         status,
         StatusCode::ACCEPTED,
-        "a marker left by an ended sign-in no longer refuses the next one: {body}"
+        "this dashboard's own clean-up no longer refuses the next sign-in: {body}"
     );
     let id = body["job"]["id"].as_str().expect("job id").to_owned();
-
     let job = world.job(&id, &["failed", "succeeded", "cancelled"]).await;
     assert_eq!(
         job["state"], "failed",
-        "two sign-ins of one account still never run at the same time: {job}"
+        "and the marker is still claimed by only one sign-in at a time: {job}"
     );
+    assert_eq!(
+        fs::read_to_string(&marker).expect("the marker stays"),
+        json!({"pid": pid, "startedAt": started, "processStart": start, "bootId": null})
+            .to_string(),
+        "the click did not release this dashboard's marker before its clean-up answered"
+    );
+}
+
+#[tokio::test]
+async fn antigravity_signin_again_still_refuses_a_marker_of_another_process() {
+    let world = World::open(LoginOn::AnotherComputer).await;
+    let marker = world.ccs.join("antigravity-signin/alpha.running");
+    fs::create_dir_all(marker.parent().expect("marker folder")).expect("marker folder");
+    fs::write(&marker, "the terminal command is signing in").expect("the marker");
+
+    let (status, body) = world
+        .post("/api/accounts/antigravity:profile:alpha/signin-again")
+        .await;
+    assert_eq!(
+        status,
+        StatusCode::CONFLICT,
+        "another process's sign-in is refused: {body}"
+    );
+    assert_eq!(body["code"], "signin_running", "{body}");
 }
 
 #[tokio::test]

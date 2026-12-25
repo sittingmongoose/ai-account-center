@@ -606,6 +606,10 @@ impl World {
         .unwrap();
     }
 
+    pub(crate) fn dashboard_pid(&self) -> Option<u32> {
+        self.dashboard.process.id()
+    }
+
     pub(crate) async fn restart_as(&mut self, numbering: Numbering) {
         self.stop_the_dashboard().await;
         self.launch.numbering = Some(numbering);

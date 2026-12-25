@@ -195,6 +195,27 @@ pub fn prepare_signin(
     Ok(path)
 }
 
+/// Whether this account's sign-in marker was claimed by this very process, which means its own
+/// clean-up is still going. A marker of any other process is somebody else's sign-in.
+pub fn antigravity_marker_of_this_process(root: &Path, name: &str) -> bool {
+    let file = format!("{name}.running");
+    if !marker_name(&file) {
+        return false;
+    }
+    let Ok(bytes) = super::read_bounded(&root.join("antigravity-signin").join(&file), 512) else {
+        return false;
+    };
+    let Ok(serde_json::Value::Object(held)) = serde_json::from_slice(&bytes) else {
+        return false;
+    };
+    let mine = std::process::id();
+    let Some(start) = super::profile_writes::process_start_ticks(mine) else {
+        return false;
+    };
+    held.get("pid").and_then(serde_json::Value::as_u64) == Some(u64::from(mine))
+        && held.get("processStart").and_then(serde_json::Value::as_str) == Some(start.as_str())
+}
+
 /// Removes that home; a home already removed by the sign-in itself is fine.
 pub fn discard_signin(root: &Path, tool: SignInTool, account: &str, job: &str) -> io::Result<()> {
     let parent = root.join(tool.folder());

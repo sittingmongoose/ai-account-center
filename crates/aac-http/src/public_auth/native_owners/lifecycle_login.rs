@@ -1,7 +1,7 @@
 use super::{
     NativeOwners, lifecycle_antigravity as antigravity, lifecycle_codex as codex,
     lifecycle_codex_instance as codex_instance, lifecycle_held, lifecycle_jobs::Jobs,
-    lifecycle_registry::codex_cli, recheck,
+    lifecycle_maintenance, lifecycle_registry::codex_cli, recheck,
 };
 use crate::{
     account_reads::public_account_id,
@@ -761,6 +761,15 @@ async fn antigravity_start(native: &NativeOwners, name: &str, add: bool, secure:
                         409,
                         "activation_running",
                         "Another change to these saved logins is running. Wait for it to finish.",
+                    ));
+                }
+                let ours =
+                    aac_files::profile_staging::antigravity_marker_of_this_process(&root, &name);
+                if !ours && lifecycle_maintenance::antigravity_signin_running(&root, &name) {
+                    return Err(error(
+                        409,
+                        "signin_running",
+                        "A sign-in for this account is running.",
                     ));
                 }
                 Ok(())
