@@ -4850,6 +4850,12 @@
       ]
     },
     {
+      "file": "web-dashboard/tests/browser/checks/refused-key-badge.check.mjs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
       "file": "web-dashboard/tests/browser/checks/reset-claims.check.mjs",
       "kind": "safety",
       "evidence": [
