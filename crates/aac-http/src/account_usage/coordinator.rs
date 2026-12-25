@@ -153,6 +153,18 @@ impl Refusal {
     }
 }
 
+impl State {
+    /// Forget the reading, what was refused with it, and the plan it observed. The answer stays: it is
+    /// what the row says about this attempt.
+    fn forget_reading(&mut self) {
+        self.saved = None;
+        self.refusal = std::mem::take(&mut self.refusal).without_credential();
+        self.observed_plan = None;
+        self.observed_plan_at = None;
+        self.observed_plan_peer = None;
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 struct State {
     identity: Option<UsageIdentity>,
@@ -1490,11 +1502,7 @@ impl FailoverCoordinator {
                 if saw_selected_mismatch {
                     state.identity = target.expected_identity.clone();
                     state.primary = None;
-                    state.saved = None;
-                    state.refusal = std::mem::take(&mut state.refusal).without_credential();
-                    state.observed_plan = None;
-                    state.observed_plan_at = None;
-                    state.observed_plan_peer = None;
+                    state.forget_reading();
                     return Ok(());
                 }
                 if all_hosts_cleanly_empty {
@@ -1508,11 +1516,7 @@ impl FailoverCoordinator {
                 .is_none_or(|id| !same_identity(Some(id), Some(&candidate.identity)))
             {
                 state.identity = Some(candidate.identity.clone());
-                state.saved = None;
-                state.refusal = std::mem::take(&mut state.refusal).without_credential();
-                state.observed_plan = None;
-                state.observed_plan_at = None;
-                state.observed_plan_peer = None;
+                state.forget_reading();
                 state.primary = Some(candidate.clone());
             } else if let Some(primary) = &state.primary
                 && primary.locator == candidate.locator
@@ -1573,11 +1577,7 @@ impl FailoverCoordinator {
             if let Some((host, candidate)) = chosen {
                 if !(configured_unreadable && different) {
                     if !same_identity(cached.as_ref(), Some(&candidate.identity)) {
-                        state.saved = None;
-                        state.refusal = std::mem::take(&mut state.refusal).without_credential();
-                        state.observed_plan = None;
-                        state.observed_plan_at = None;
-                        state.observed_plan_peer = None;
+                        state.forget_reading();
                     }
                     state.identity = Some(candidate.identity.clone());
                     state.primary = Some(candidate.clone());
@@ -1587,32 +1587,20 @@ impl FailoverCoordinator {
             } else if conflict || !configured_unreadable {
                 state.identity = None;
                 state.primary = None;
-                state.saved = None;
-                state.refusal = std::mem::take(&mut state.refusal).without_credential();
-                state.observed_plan = None;
-                state.observed_plan_at = None;
-                state.observed_plan_peer = None;
+                state.forget_reading();
                 return Ok(());
             } else if cached.is_none() {
                 return Ok(());
             }
         } else if let Some(identity) = signed_out_peer {
             if !same_identity(state.identity.as_ref(), Some(&identity)) {
-                state.saved = None;
-                state.refusal = std::mem::take(&mut state.refusal).without_credential();
-                state.observed_plan = None;
-                state.observed_plan_at = None;
-                state.observed_plan_peer = None;
+                state.forget_reading();
             }
             state.identity = Some(identity);
         } else if primaries.is_empty() && missing_primary && target.expected_identity.is_none() {
             state.identity = None;
             state.primary = None;
-            state.saved = None;
-            state.refusal = std::mem::take(&mut state.refusal).without_credential();
-            state.observed_plan = None;
-            state.observed_plan_at = None;
-            state.observed_plan_peer = None;
+            state.forget_reading();
             return Ok(());
         }
         let Some(identity) = state.identity.as_ref() else {
@@ -1878,11 +1866,7 @@ impl FailoverCoordinator {
         {
             state.identity = target.expected_identity.clone();
             state.primary = None;
-            state.saved = None;
-            state.refusal = std::mem::take(&mut state.refusal).without_credential();
-            state.observed_plan = None;
-            state.observed_plan_at = None;
-            state.observed_plan_peer = None;
+            state.forget_reading();
             return "done";
         }
         let resp_candidate = response.get("candidate").and_then(parse_candidate);
@@ -2251,21 +2235,16 @@ impl FailoverCoordinator {
         let mut account = account;
         let code = state.refusal.answer.clone();
         let refused = state.refusal.credential.as_ref();
-        let refusal = aac_core::usage_words::refusal_row(
+        let words = aac_core::usage_words::row_words(
             code.as_deref(),
             refused.map(|refused| refused.word.as_str()),
             refused.is_some_and(|refused| refused.expired),
         );
-        let requires_sign_in = refusal.is_some()
-            || code
-                .as_deref()
-                .is_some_and(|c| ["no_browser_cookie", "choose_team"].contains(&c));
+        let requires_sign_in = refused.is_some()
+            || code.as_deref().is_some_and(|c| {
+                ["needs_sign_in", "no_browser_cookie", "choose_team"].contains(&c)
+            });
         let subscription_ended = code.as_deref() == Some("inactive_subscription");
-        let words = refusal.or_else(|| {
-            code.as_deref()
-                .and_then(aac_core::usage_words::answer_sentence)
-                .map(|sentence| (sentence, None))
-        });
         if let Some((message, badge)) = words {
             let status = account
                 .get("status")
@@ -5221,38 +5200,31 @@ mod tests {
             held.reply = reply;
         };
         let row = coordinator.collect(&target, &template).await;
-        println!("1 {row}");
         assert_eq!(row["status"], "ok", "{row}");
         next(Some(answer_with_code("inactive_subscription")));
         let row = coordinator.collect(&target, &template).await;
-        println!("2 {row}");
         assert_eq!(row["status"], "unavailable", "{row}");
         assert_eq!(row["message"], ENDED, "{row}");
         assert_eq!(row["windows"][0]["status"], "cached", "{row}");
         next(None);
         let row = coordinator.collect(&target, &template).await;
-        println!("3 {row}");
         assert_eq!(row["status"], "ok", "{row}");
         assert_eq!(row["message"], Value::Null, "{row}");
         next(Some(answer_with_code("provider_error")));
         let row = coordinator.collect(&target, &template).await;
-        println!("4 {row}");
         assert_eq!(row["status"], "cached", "{row}");
         assert_ne!(row["message"], ENDED, "{row}");
         next(Some(refused_key_reply("a_settings_key_refused_with_401")));
         let row = coordinator.collect(&target, &template).await;
-        println!("5 {row}");
         assert_eq!(row["message"], KEY, "{row}");
         assert_eq!(row["status"], "needs_sign_in", "on a kept reading: {row}");
         assert_eq!(row["badge"], BADGE, "on a kept reading: {row}");
         let restarted = fresh();
         let row = restarted.collect(&target, &template).await;
-        println!("6 {row}");
         assert_eq!(row["message"], KEY, "after a restart: {row}");
         assert_eq!(row["badge"], BADGE, "after a restart: {row}");
         next(None);
         let row = restarted.collect(&target, &template).await;
-        println!("7 {row}");
         assert_eq!(row["status"], "ok", "{row}");
         assert_eq!(row["message"], Value::Null, "{row}");
         assert_eq!(
@@ -5262,7 +5234,6 @@ mod tests {
         );
         next(Some(refused_key_reply("a_403_without_an_ended_plan")));
         let row = restarted.collect(&target, &template).await;
-        println!("8 {row}");
         assert_eq!(
             row["message"], LOGIN,
             "an older agent after a newer one: {row}"
@@ -5339,7 +5310,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn r1b_a_clean_reading_from_another_source_keeps_the_refused_keys_words() {
+    async fn a_clean_reading_from_another_source_keeps_the_refused_keys_words() {
         const KEY: &str = "The provider no longer accepts this key; replace it on this account.";
         const BADGE: &str = "New key needed";
         let dir = tempfile::tempdir().expect("account root");
@@ -5362,7 +5333,6 @@ mod tests {
             FailoverCoordinator::new(Arc::new(Answering(Arc::clone(&state))), collection_owners());
         let target = peek_target(dir.path().to_owned());
         let row = coordinator.collect(&target, &refused_key_template()).await;
-        println!("another source reads cleanly {row}");
         assert_eq!(
             row["message"], KEY,
             "the refused key keeps its sentence: {row}"
@@ -5372,7 +5342,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn r1b_the_refused_keys_own_source_reading_cleanly_ends_the_refusal() {
+    async fn the_refused_keys_own_source_reading_cleanly_ends_the_refusal() {
         const KEY: &str = "The provider no longer accepts this key; replace it on this account.";
         const BADGE: &str = "New key needed";
         let dir = tempfile::tempdir().expect("account root");
@@ -5392,7 +5362,6 @@ mod tests {
             held.reply = None;
         }
         let row = coordinator.collect(&target, &refused_key_template()).await;
-        println!("the key reads cleanly {row}");
         assert_eq!(
             row.get("badge").cloned().unwrap_or(Value::Null),
             Value::Null,
@@ -5402,7 +5371,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn r1b_a_new_key_does_not_inherit_the_refusal_of_the_one_it_replaced() {
+    async fn a_new_key_does_not_inherit_the_refusal_of_the_one_it_replaced() {
         const KEY: &str = "The provider no longer accepts this key; replace it on this account.";
         const BADGE: &str = "New key needed";
         let dir = tempfile::tempdir().expect("account root");
@@ -5431,7 +5400,6 @@ mod tests {
                 .insert("1".repeat(64), answer_with_code("provider_error"));
         }
         let replaced = coordinator.collect(&target, &refused_key_template()).await;
-        println!("the new key times out {replaced}");
         assert_eq!(
             replaced.get("badge").cloned().unwrap_or(Value::Null),
             Value::Null,
@@ -5441,7 +5409,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn r1b_the_same_key_timing_out_keeps_the_refusal() {
+    async fn the_same_key_timing_out_keeps_the_refusal() {
         const KEY: &str = "The provider no longer accepts this key; replace it on this account.";
         const BADGE: &str = "New key needed";
         let dir = tempfile::tempdir().expect("account root");
@@ -5460,7 +5428,6 @@ mod tests {
             held.reply = Some(answer_with_code("provider_error"));
         }
         let row = coordinator.collect(&target, &refused_key_template()).await;
-        println!("the same key times out {row}");
         assert_eq!(
             row["message"], KEY,
             "the key is still the one refused: {row}"
@@ -5496,24 +5463,20 @@ mod tests {
         };
         let badge = |row: &Value| row.get("badge").cloned().unwrap_or(Value::Null);
         let row = coordinator.collect(&target, &template).await;
-        println!("1 refused key {row}");
         assert_eq!(badge(&row), json!(BADGE), "{row}");
         for (code, sentence) in [("no_browser_cookie", SESSION), ("choose_team", TEAM)] {
             next(Some(answer_with_code(code)));
             let row = coordinator.collect(&target, &template).await;
-            println!("2 {code} {row}");
             assert_eq!(row["status"], "needs_sign_in", "{code}: {row}");
             assert_eq!(row["message"], sentence, "{code}: {row}");
             assert_eq!(badge(&row), Value::Null, "{code}: {row}");
             next(Some(refused_key_reply("a_settings_key_refused_with_401")));
             let row = coordinator.collect(&target, &template).await;
-            println!("3 refused key again {row}");
             assert_eq!(row["message"], KEY, "{code}: {row}");
             assert_eq!(badge(&row), json!(BADGE), "{code}: {row}");
         }
         next(Some(answer_with_code("provider_error")));
         let row = coordinator.collect(&target, &template).await;
-        println!("4 a timeout {row}");
         assert_eq!(
             row["message"], KEY,
             "a timeout says nothing about the key: {row}"
@@ -5638,13 +5601,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn r2kb_the_refusal_goes_with_the_key_that_left_the_store() {
+    async fn the_refusal_goes_with_the_key_that_left_the_store() {
         let mut rig = R2kbRig::new();
         let refused = rig.refused().await;
         assert_eq!(badge_of(&refused), json!("New key needed"), "{refused}");
         rig.set(|held| held.candidates = Vec::new());
         let gone = rig.collect().await;
-        println!("A removed | key gone from the store {gone}");
         assert_eq!(badge_of(&gone), Value::Null, "{gone}");
         assert_ne!(gone["message"], json!(REFUSED_KEY_WORDS), "{gone}");
         rig.restart();
@@ -5659,7 +5621,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn r2kb_the_refusal_goes_with_the_identity_it_belongs_to() {
+    async fn the_refusal_goes_with_the_identity_it_belongs_to() {
         let rig = R2kbRig::new();
         let refused = rig.refused().await;
         assert_eq!(badge_of(&refused), json!("New key needed"), "{refused}");
@@ -5669,7 +5631,6 @@ mod tests {
             held.replies.insert("3".repeat(64), a_reading(now));
         });
         let other = rig.collect().await;
-        println!("B another key of this account reads {other}");
         assert_eq!(badge_of(&other), Value::Null, "{other}");
         assert_ne!(other["message"], json!(REFUSED_KEY_WORDS), "{other}");
 
@@ -5684,7 +5645,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn r2kb_a_new_revision_with_no_answer_drops_the_refusal() {
+    async fn a_new_revision_with_no_answer_drops_the_refusal() {
         let rig = R2kbRig::new();
         let refused = rig.refused().await;
         assert_eq!(badge_of(&refused), json!("New key needed"), "{refused}");
@@ -5693,7 +5654,6 @@ mod tests {
             held.replies.clear();
         });
         let silent = rig.collect().await;
-        println!("C new revision, the helper does not answer {silent}");
         assert_eq!(badge_of(&silent), Value::Null, "{silent}");
         assert_ne!(silent["message"], json!(REFUSED_KEY_WORDS), "{silent}");
 
@@ -5710,7 +5670,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn r2kb_the_same_key_keeps_the_refusal_until_it_is_answered_or_named() {
+    async fn the_same_key_keeps_the_refusal_until_it_is_answered_or_named() {
         let rig = R2kbRig::new();
         let refused = rig.refused().await;
         assert_eq!(badge_of(&refused), json!("New key needed"), "{refused}");
@@ -5719,7 +5679,6 @@ mod tests {
                 .insert("1".repeat(64), answer_with_code("provider_error"));
         });
         let timed_out = rig.collect().await;
-        println!("D then a timeout {timed_out}");
         assert_eq!(badge_of(&timed_out), json!("New key needed"), "{timed_out}");
         assert_eq!(
             timed_out["message"],
@@ -5755,7 +5714,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn r2kb_an_older_saved_state_without_a_revision_loses_the_word_once() {
+    async fn an_older_saved_state_without_a_revision_loses_the_word_once() {
         let mut rig = R2kbRig::new();
         let refused = rig.refused().await;
         assert_eq!(badge_of(&refused), json!("New key needed"), "{refused}");
@@ -5772,7 +5731,6 @@ mod tests {
         std::fs::write(&path, serde_json::to_vec(&value).expect("bytes")).expect("write");
         rig.restart();
         let old = rig.peek();
-        println!("E an older saved state {old}");
         assert_eq!(badge_of(&old), Value::Null, "{old}");
         assert_eq!(old["message"], json!(SIGN_IN_WORDS), "{old}");
         let again = rig.refused().await;

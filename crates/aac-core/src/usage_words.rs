@@ -106,6 +106,20 @@ pub fn refusal_row(
     Some((sentence, refusal_badge(credential)))
 }
 
+/// The words a row shows for an answer: the sentence of a cause it names itself, else the refusal
+/// it names, with the badge a refused credential carries.
+pub fn row_words(
+    answer: Option<&str>,
+    credential: Option<&str>,
+    expired: bool,
+) -> Option<(&'static str, Option<&'static str>)> {
+    refusal_row(answer, credential, expired).or_else(|| {
+        answer
+            .and_then(answer_sentence)
+            .map(|sentence| (sentence, None))
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

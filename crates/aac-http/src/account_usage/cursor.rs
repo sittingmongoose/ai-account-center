@@ -63,8 +63,8 @@ impl Command {
             .map_err(|_| Decline::Shape)
     }
 
-    async fn answer(self, root: PathBuf) -> Result<Value, Decline> {
-        let (binary, os, billing) = tokio::task::spawn_blocking(local_reader)
+    async fn answer(self, root: PathBuf, package: PathBuf) -> Result<Value, Decline> {
+        let (binary, os, billing) = tokio::task::spawn_blocking(move || local_reader(package))
             .await
             .map_err(|_| Decline::Internal)??;
         let binary = binary.ok_or(Decline::Unsupported)?;
@@ -82,6 +82,24 @@ type Observation = Arc<Value>;
 pub(crate) struct Reader {
     latest: Mutex<Option<(Instant, Observation)>>,
     commands: Mutex<()>,
+    package: Option<PathBuf>,
+}
+
+impl Reader {
+    #[cfg(all(test, unix, target_arch = "x86_64"))]
+    pub(crate) fn at(package: PathBuf) -> Self {
+        Self {
+            package: Some(package),
+            ..Self::default()
+        }
+    }
+
+    fn package(&self) -> Result<PathBuf, Decline> {
+        self.package
+            .clone()
+            .or_else(crate::agent_transport::package_root)
+            .ok_or(Decline::Unsupported)
+    }
 }
 
 fn target() -> Option<(&'static str, OperatingSystem)> {
@@ -128,8 +146,7 @@ fn billing_enabled(explicit: Option<&OsStr>, node_env: Option<&OsStr>, package: 
     aac_files::deployed_build::read_packaged_build(package).is_some()
 }
 
-fn local_reader() -> Result<(Option<PathBuf>, OperatingSystem, bool), Decline> {
-    let package = crate::agent_transport::package_root().ok_or(Decline::Unsupported)?;
+fn local_reader(package: PathBuf) -> Result<(Option<PathBuf>, OperatingSystem, bool), Decline> {
     let (target, os) = target().ok_or(Decline::Unsupported)?;
     let billing = billing_enabled(
         std::env::var_os("AAC_CURSOR_BILLING_ENABLED").as_deref(),
@@ -234,6 +251,7 @@ impl Reader {
             force,
         };
         let read_root = root.clone();
+        let package = self.package().ok()?;
         let task = tokio::spawn(async move { self.read(read_root, owners, request).await });
         let observation = match tokio::time::timeout(Duration::from_millis(200), task).await {
             Ok(Ok(Ok(value))) => value,
@@ -261,7 +279,7 @@ impl Reader {
             .unwrap_or((since, now));
         let dedupe = async {
             let (binary, os, billing, local) = tokio::task::spawn_blocking(move || {
-                let (binary, os, billing) = local_reader().ok()?;
+                let (binary, os, billing) = local_reader(package).ok()?;
                 Some((
                     binary?,
                     os,
@@ -305,7 +323,7 @@ impl Reader {
 
     pub(crate) async fn command(&self, command: Command, root: PathBuf) -> Result<Value, Decline> {
         let _permit = self.commands.lock().await;
-        command.answer(root).await
+        command.answer(root, self.package()?).await
     }
 
     pub(crate) async fn read(
@@ -324,6 +342,7 @@ impl Reader {
         }
         let read_root = root.clone();
         let last = memory.as_ref().map(|(_, value)| value.clone());
+        let package = self.package()?;
         let (previous, launch) = tokio::task::spawn_blocking(move || {
             let previous = match last {
                 Some(value) => Some((*value).clone()),
@@ -332,7 +351,7 @@ impl Reader {
             if !request.force && previous.as_ref().is_some_and(|row| fresh(row, now)) {
                 return Ok::<_, Decline>((previous, None));
             }
-            let (binary, os, billing) = local_reader()?;
+            let (binary, os, billing) = local_reader(package)?;
             let store = owners
                 .claim(
                     registry::rows().map_err(|_| Decline::Internal)?,

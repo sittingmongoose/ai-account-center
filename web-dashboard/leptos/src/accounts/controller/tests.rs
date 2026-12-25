@@ -1339,7 +1339,7 @@ fn a_single_codex_pin_candidate_keeps_partial_hosts_for_the_name_step() {
 }
 
 #[test]
-fn r2kb_a_recheck_of_a_refused_key_asks_for_the_key_and_of_a_signed_out_one_for_the_sign_in() {
+fn a_recheck_of_a_refused_key_asks_for_the_key_and_of_a_signed_out_one_for_the_sign_in() {
     for (provider, badge, wanted) in [
         (
             "opencode-go",
@@ -1380,7 +1380,6 @@ fn r2kb_a_recheck_of_a_refused_key_asks_for_the_key_and_of_a_signed_out_one_for_
         )]);
         act(&mut ctl, &mut server, "recheck", &id);
         let said = server.toasts.last().expect("a toast");
-        println!("R2KB toast | {provider} badge={badge:?} | {}", said.2);
         assert_eq!(said.2, wanted, "{provider} {badge:?}");
     }
 }

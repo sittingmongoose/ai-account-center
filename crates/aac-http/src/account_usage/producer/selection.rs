@@ -228,6 +228,15 @@ fn one_row_per_identity(rows: Vec<Keyed>) -> Vec<Value> {
         .collect()
 }
 
+fn cursor_answer(state: &str) -> Option<&'static str> {
+    match state {
+        "read" => None,
+        "key_rejected" => Some("needs_sign_in"),
+        "rate_limited" => Some("rate_limited"),
+        _ => Some("provider_error"),
+    }
+}
+
 impl Producer {
     pub(super) async fn additional(
         &self,
@@ -533,12 +542,9 @@ impl Producer {
             return Some(cached);
         }
         let at = aac_num::ecma::to_iso_string(now)?;
-        let refused = previous
+        let standing = previous
             .as_ref()
-            .is_some_and(|old| {
-                old["account"]["badge"].as_str() == Some(aac_core::usage_words::NEW_KEY_BADGE)
-            })
-            .then_some("cursor_key");
+            .and_then(|old| old["refusedWord"].as_str());
         let answer = if fingerprint.is_some() {
             self.cursor
                 .command(Command::Quota, self.root.clone())
@@ -569,11 +575,20 @@ impl Producer {
         });
         row.as_object_mut()?.remove("host");
         row["fetchedAt"] = json!(at);
-        if let (Some(total), Some(auto), true) = (
-            valid("totalPercentUsed"),
-            valid("autoPercentUsed"),
-            answer["state"] == "read",
-        ) {
+        let answer_code = cursor_answer(answer["state"].as_str().unwrap_or(""));
+        let accepted = answer_code.is_none()
+            && valid("totalPercentUsed").is_some()
+            && valid("autoPercentUsed").is_some();
+        let refused = if accepted {
+            None
+        } else if answer["state"] == "key_rejected" {
+            Some("cursor_key")
+        } else {
+            standing
+        };
+        if let (Some(total), Some(auto)) = (valid("totalPercentUsed"), valid("autoPercentUsed"))
+            && accepted
+        {
             row["status"] = json!("ok");
             row["message"] = Value::Null;
             row["sampledAt"] = json!(
@@ -586,23 +601,15 @@ impl Producer {
                 measure("plan-reported", "Included usage", total),
                 measure("autoPercentUsed", "Cursor models", auto)
             ]);
-        } else if answer["state"] == "key_rejected" {
-            row["status"] = json!("needs_sign_in");
-            if let Some((sentence, badge)) = aac_core::usage_words::refusal_row(
-                answer["state"].as_str(),
-                Some("cursor_key"),
-                false,
-            ) {
-                row["message"] = json!(sentence);
-                if let Some(badge) = badge {
-                    row["badge"] = json!(badge);
-                }
-            }
-        } else if answer["state"] != "read"
-            && let Some((sentence, badge)) =
-                aac_core::usage_words::refusal_row(None, refused, false)
+        } else if let Some((sentence, badge)) =
+            aac_core::usage_words::row_words(answer_code, refused, false)
         {
-            row["status"] = json!("needs_sign_in");
+            let needs_sign_in = badge.is_some() || answer_code == Some("needs_sign_in");
+            row["status"] = json!(if needs_sign_in {
+                "needs_sign_in"
+            } else {
+                "unavailable"
+            });
             row["message"] = json!(sentence);
             if let Some(badge) = badge {
                 row["badge"] = json!(badge);
@@ -621,8 +628,8 @@ impl Producer {
             row["message"] = json!("Cursor quota could not be read.");
         }
         if let Some(fingerprint) = fingerprint {
-            let record =
-                json!({"version":1,"fingerprint":fingerprint,"checkedAt":at,"account":row});
+            let record = json!({"version":1,"fingerprint":fingerprint,"checkedAt":at,
+                "refusedWord":refused,"account":row});
             let _ = crate::collection_cache::write(
                 &self.owners,
                 &self.root,
@@ -1297,11 +1304,20 @@ mod tests {
 
     #[cfg(all(test, unix, target_arch = "x86_64"))]
     #[allow(clippy::unwrap_used)]
-    mod r2kb_cursor {
+    mod cursor_refusal {
+        use crate::account_usage::cursor::Reader;
         use crate::account_usage::producer::Producer;
+        use crate::agent_transport::Agents;
         use aac_files::registry::Owners;
         use serde_json::{Value, json};
         use std::os::unix::fs::PermissionsExt as _;
+        use std::path::Path;
+        use std::sync::Arc;
+
+        const KEY: &str =
+            "The provider no longer accepts the Cursor key; run cursor-key set to replace it.";
+        const LIMIT: &str =
+            "Usage refresh is rate limited. The provider cooldown is being respected.";
 
         fn owners() -> Owners {
             let rows = aac_files::registry::rows().expect("bundled private files");
@@ -1323,14 +1339,18 @@ mod tests {
                 .unwrap_or(Value::Null)
         }
 
+        fn said(row: &Option<Value>) -> Value {
+            row.as_ref()
+                .and_then(|row| row.get("message"))
+                .cloned()
+                .unwrap_or(Value::Null)
+        }
+
         #[tokio::test]
-        #[ignore = "the Cursor reader stand-in needs a package root: run in a badge lane with AAC_AGENT_PACKAGE_ROOT set"]
-        async fn r2kb_the_cursor_refusal_stays_with_its_key_through_a_timeout_and_a_limit() {
-            let package = std::path::PathBuf::from(
-                std::env::var_os("AAC_AGENT_PACKAGE_ROOT").expect("stand-in package"),
-            );
+        async fn a_refused_cursor_key_keeps_its_words_through_a_limit_a_timeout_and_a_restart() {
+            let package = tempfile::tempdir().unwrap();
             let target = "x86_64-unknown-linux-gnu";
-            let dir = package.join("dist/native/aac-cursor-account");
+            let dir = package.path().join("dist/native/aac-cursor-account");
             std::fs::create_dir_all(dir.join(target)).unwrap();
             let script = format!(
                 "#!/bin/sh\ncase \"$1\" in key) cat {0}/key.json;; quota) cat {0}/quota.json;; esac\n",
@@ -1355,54 +1375,62 @@ mod tests {
                 json!({"id":"cursor:usage","provider":"cursor","providerLabel":"Cursor","label":"Cursor",
                 "status":"unavailable","platform":"ubuntu","host":"ubuntu","windows":[]})
             };
+            let open = |root: &Path| {
+                Producer::shared(
+                    root.to_owned(),
+                    owners(),
+                    Arc::new(Agents::with_default(root.to_owned(), true)),
+                    Arc::default(),
+                    Arc::new(Reader::at(package.path().to_owned())),
+                )
+            };
             let now = 1_795_280_400_000_i64;
-            let producer = Producer::new(root.clone(), owners());
             answer(
                 "key.json",
                 json!({"present":true,"fingerprint":"sha256:0123456789abcdef"}),
             );
             answer("quota.json", json!({"state":"key_rejected"}));
-            let rejected = producer.cursor_quota(now, template(), true).await;
-            println!("R2KB cursor | key rejected {rejected:?}");
-            assert_eq!(badge(&rejected), json!("New key needed"), "{rejected:?}");
+            let refused = open(&root).cursor_quota(now, template(), true).await;
+            assert_eq!(badge(&refused), json!("New key needed"), "{refused:?}");
+            assert_eq!(said(&refused), json!(KEY), "{refused:?}");
             assert_eq!(
-                rejected.as_ref().map(|row| row["status"].clone()),
-                Some(json!("needs_sign_in"))
+                refused.as_ref().map(|row| row["status"].clone()),
+                Some(json!("needs_sign_in")),
+                "{refused:?}"
             );
-            let restarted = Producer::new(root.clone(), owners());
+
+            let restarted = open(&root);
             let kept = restarted
                 .cursor_quota(now + 60_000, template(), false)
                 .await;
             assert_eq!(badge(&kept), json!("New key needed"), "{kept:?}");
+            assert_eq!(said(&kept), json!(KEY), "{kept:?}");
+
+            answer("quota.json", json!({"state":"rate_limited"}));
+            let limited = restarted
+                .cursor_quota(now + 700_000, template(), true)
+                .await;
+            assert_eq!(said(&limited), json!(LIMIT), "{limited:?}");
+            assert_eq!(
+                badge(&limited),
+                Value::Null,
+                "a limit is not an answer about the key: {limited:?}"
+            );
+
             answer(
                 "quota.json",
                 json!({"state":"unavailable","cause":"timeout"}),
             );
             let timed_out = restarted
-                .cursor_quota(now + 700_000, template(), true)
+                .cursor_quota(now + 1_400_000, template(), true)
                 .await;
-            println!("R2KB cursor | same key, then the read times out {timed_out:?}");
             assert_eq!(
                 badge(&timed_out),
                 json!("New key needed"),
                 "the key is still the one refused: {timed_out:?}"
             );
-            assert_eq!(
-                timed_out.as_ref().map(|row| row["message"].clone()),
-                Some(json!(
-                    "The provider no longer accepts the Cursor key; run cursor-key set to replace it."
-                ))
-            );
-            answer("quota.json", json!({"state":"rate_limited"}));
-            let limited = restarted
-                .cursor_quota(now + 1_400_000, template(), true)
-                .await;
-            println!("R2KB cursor | same key, then rate limited {limited:?}");
-            assert_eq!(
-                badge(&limited),
-                json!("New key needed"),
-                "a limit is not an answer about the key: {limited:?}"
-            );
+            assert_eq!(said(&timed_out), json!(KEY), "{timed_out:?}");
+
             answer(
                 "quota.json",
                 json!({"state":"read","readAt":now + 2_100_000,
@@ -1428,10 +1456,11 @@ mod tests {
                 json!({"state":"unavailable","cause":"timeout"}),
             );
             let replaced = restarted
-                .cursor_quota(now + 2_160_000, template(), false)
+                .cursor_quota(now + 2_160_000, template(), true)
                 .await;
-            println!("R2KB cursor | key replaced, first read times out {replaced:?}");
             assert_eq!(badge(&replaced), Value::Null, "{replaced:?}");
+            assert_ne!(said(&replaced), json!(KEY), "{replaced:?}");
+
             answer("key.json", json!({"present":false}));
             let gone = restarted
                 .cursor_quota(now + 2_800_000, template(), true)
