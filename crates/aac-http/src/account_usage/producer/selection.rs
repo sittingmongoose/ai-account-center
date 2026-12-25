@@ -600,7 +600,7 @@ impl Producer {
             }
         } else if answer["state"] != "read"
             && let Some((sentence, badge)) =
-                aac_core::usage_words::refusal_row(None, refused.as_deref(), false)
+                aac_core::usage_words::refusal_row(None, refused, false)
         {
             row["status"] = json!("needs_sign_in");
             row["message"] = json!(sentence);
