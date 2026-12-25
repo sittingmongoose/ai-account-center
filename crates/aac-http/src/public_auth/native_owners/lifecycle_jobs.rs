@@ -1221,11 +1221,14 @@ exit 1
                 assert!(made.success());
             }
             let id = door.start_flow(door.antigravity_flow()).await;
+            let asked = tokio::net::unix::pipe::OpenOptions::new()
+                .read_write(true)
+                .open_receiver(package.join("install-asked"))
+                .unwrap();
             assert_eq!(door.next(&id).await, ("verifying".into(), None));
-            let asked = package.join("install-asked");
-            tokio::task::spawn_blocking(move || std::fs::read_to_string(asked))
+            tokio::time::timeout(Duration::from_secs(60), asked.readable())
                 .await
-                .unwrap()
+                .expect("the install request")
                 .unwrap();
 
             door.run_out_of_time(&id);

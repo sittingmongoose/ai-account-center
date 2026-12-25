@@ -200,13 +200,15 @@ pub(crate) struct HeldAnswer {
 
 impl HeldAnswer {
     pub(crate) async fn arrived(&self) {
-        let asked = self.asked.clone();
+        let asked = tokio::net::unix::pipe::OpenOptions::new()
+            .read_write(true)
+            .open_receiver(&self.asked)
+            .unwrap();
         within(
             "the held answer",
-            tokio::task::spawn_blocking(move || fs::read_to_string(asked)),
+            BufReader::new(asked).read_line(&mut String::new()),
         )
         .await
-        .unwrap()
         .unwrap();
     }
 
