@@ -16,10 +16,10 @@ fn recheck_words(account: &Value, there: &str) -> String {
     let (word, step) = crate::words::account_word(text(account, "status"), text(account, "badge"));
     let sentence = text(account, "message");
     match step {
-        aac_views::usage_words::NextStep::ReplaceKey if !sentence.is_empty() => {
+        aac_api::words::NextStep::ReplaceKey if !sentence.is_empty() => {
             format!("{word}. {sentence}")
         }
-        aac_views::usage_words::NextStep::ReplaceKey => word.to_string(),
+        aac_api::words::NextStep::ReplaceKey => word.to_string(),
         _ => format!("{word}. Sign in{there}, then re-check."),
     }
 }
