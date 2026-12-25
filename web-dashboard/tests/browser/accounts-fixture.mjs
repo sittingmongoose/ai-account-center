@@ -11,7 +11,7 @@ const account = (id, provider, email, plan, windows, extra = {}) => ({
 const caps = (more = {}) => ({ add: true, signInAgain: true, replaceKey: true, remove: true, recheck: true, multiAccount: true, ...more });
 const provider = (id, accountCount, more = {}) => ({ id, accountCount, signIn: { available: true }, capabilities: caps(more) });
 
-export function dashboard({ rich = false, loginsStep3 = false } = {}) {
+export function dashboard({ rich = false, loginsStep3 = false, antigravityComputer = null } = {}) {
 	const accounts = [
 		account('claude:one', 'claude', 'one.claude@example.invalid', 'max', [quota('five_hour', 'Five-hour usage', 30, 300, 120), quota('seven_day', 'Weekly usage', 20, 10080, 3000)], { capabilities: { claudeProfileId: 'one', claudePlatforms: ['mac', 'windows'] } }),
 		account('codex:one', 'codex', 'codex.active@example.invalid', 'pro', [quota('five_hour', '5h', 55, 300, 130), quota('seven_day', 'week', 44, 10080, 2300)], { isActive: true, capabilities: { codexProfile: 'one' } }),
@@ -35,6 +35,7 @@ export function dashboard({ rich = false, loginsStep3 = false } = {}) {
 	if (loginsStep3) {
 		for (const entry of accounts.filter((a) => a.provider === 'codex')) Object.assign(entry, { host: 'ubuntu', hostLabel: 'Ubuntu VM' });
 	}
+	if (antigravityComputer) Object.assign(accounts.find((a) => a.id === 'antigravity:a1'), antigravityComputer, { isActive: false });
 	const count = (id) => accounts.filter((a) => a.provider === id).length;
 	return {
 		schemaVersion: 1,
@@ -132,6 +133,7 @@ export function fakeServer(over = {}) {
 		runningJobs: [],
 		rich: false,
 		loginsStep3: false,
+		antigravityComputer: null,
 		update: null,
 		cancelAnswer: { state: 'cancelled' },
 		...over,
@@ -148,7 +150,7 @@ export function fakeServer(over = {}) {
 	const json = (status, payload) => ({ status, contentType: 'application/json', body: JSON.stringify(payload) });
 	const routes = [
 		['GET', /^\/api\/accounts\/dashboard$/, () => {
-			const d = dashboard({ rich: s.rich, loginsStep3: s.loginsStep3 });
+			const d = dashboard({ rich: s.rich, loginsStep3: s.loginsStep3, antigravityComputer: s.antigravityComputer });
 			d.accounts = [...d.accounts, ...s.extra.map((a) => ({ ...a }))].filter((a) => !s.removed.has(a.id));
 			for (const a of d.accounts) if (s.labels.has(a.id)) a.label = s.labels.get(a.id);
 			for (const a of d.accounts) if (!a.email && s.emails.has(a.id)) a.ownerEmail = s.emails.get(a.id);

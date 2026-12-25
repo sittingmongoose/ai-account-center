@@ -35,6 +35,28 @@ async function step3SignInAgain(t, size) {
 	await t.check('no sideways scroll', await t.page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
 }
 
+async function antigravitySignInElsewhere(t, size) {
+	const server = fakeServer({ rich: true, antigravityComputer: { host: 'nas1', hostLabel: 'Nas1' } });
+	await open(t, server, size);
+	const id = 'antigravity:a1';
+	const again = `${row(id)} [data-probe="signin-again:${id}"]`;
+	const flow = '.prov[data-provider="antigravity"] .flow';
+	await t.until('the row offers Sign in again', (selector) => Boolean(document.querySelector(selector)), again, { timeout: 15000, hard: true });
+	await t.equal('it can be clicked', await t.page.$eval(again, (el) => !el.disabled && el.getAttribute('aria-disabled') !== 'true'), true);
+	const tip = await t.page.$eval(again, (el) => el.closest('[title]')?.getAttribute('title') || '');
+	await t.check('it says whose computer renews the login', /^Sign in again on Nas1; /.test(tip), tip);
+	await t.page.click(again);
+	await t.until('the Google sign-in page shows', (selector) => document.querySelector(`${selector} .cb-url`)?.textContent === 'https://accounts.google.com/o/oauth2/auth?fixture=a1', flow, { timeout: 15000 });
+	await t.check('the flow has no sideways scroll', await t.page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
+	await t.page.fill(`${flow} .field-input`, '4/0AbCdEf-test-code');
+	const sentence = 'agy is not installed on the computer with this login. Nothing was changed.';
+	await t.page.click(`${flow} [data-probe="flow-submit:antigravity"]`);
+	await t.until('it waits for the dashboard to save it', (selector) => /Saving the sign-in/.test(document.querySelector(`${selector} .flow-wait`)?.textContent || ''), flow, { timeout: 15000 });
+	server.s.jobs.set('job_00000000000000ab', [{ id: 'job_00000000000000ab', provider: 'antigravity', kind: 'supervised-cli', mode: 'signin-again', accountId: id, state: 'failed', profileName: 'a1', verification: null, result: null, error: { code: 'agy_missing', message: sentence } }]);
+	await t.until('the failure is said in the server\'s one sentence', ([selector, text]) => document.querySelector(`${selector} .flow-error`)?.textContent.includes(text), [flow, sentence], { timeout: 15000 });
+	await t.check('the failure has no sideways scroll', await t.page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
+}
+
 const sortedBody = (body) => (body && typeof body === 'object' && !Array.isArray(body))
 	? Object.fromEntries(Object.keys(body).sort().map((key) => [key, sortedBody(body[key])]))
 	: Array.isArray(body) ? body.map(sortedBody) : body;
@@ -403,6 +425,9 @@ export const tests = {
 
 	'accounts: a Codex login read from T3 signs in again at 1600': (t) => step3SignInAgain(t, { width: 1600, height: 900 }),
 	'accounts: a Codex login read from T3 signs in again on a phone at 393': (t) => step3SignInAgain(t, { width: 393, height: 852, phone: true }),
+
+	'accounts: an Antigravity login on another computer signs in again at 1600': (t) => antigravitySignInElsewhere(t, { width: 1600, height: 900 }),
+	'accounts: an Antigravity login on another computer signs in again on a phone at 393': (t) => antigravitySignInElsewhere(t, { width: 393, height: 852, phone: true }),
 
 	async 'accounts: the live Antigravity login signs in again in place'(t) {
 		const server = fakeServer({ rich: true });
