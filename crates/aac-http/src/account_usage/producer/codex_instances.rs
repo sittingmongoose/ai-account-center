@@ -573,16 +573,17 @@ mod tests {
         ]);
 
         let pins = pins_of(&[('a', "work@example.test")]);
-        let chosen = other_signed_out_home(listed.as_ref(), &pins, &pin('a'), &key('a'));
+        let chosen =
+            the_other_home_this_row_may_offer(listed.as_ref(), &pins, &pin('a'), &key('a'));
 
         assert_eq!(chosen, Some(json!({"key":key('2'),"kind":"terminal"})));
         assert_eq!(
-            other_signed_out_home(listed.as_ref(), &pins, &pin('a'), &key('b')),
+            the_other_home_this_row_may_offer(listed.as_ref(), &pins, &pin('a'), &key('b')),
             None,
             "the home the row was read from is never the other home"
         );
         assert_eq!(
-            other_signed_out_home(listed.as_ref(), &pins, &pin('b'), &key('a')),
+            the_other_home_this_row_may_offer(listed.as_ref(), &pins, &pin('b'), &key('a')),
             None,
             "another account is offered nothing here"
         );
@@ -594,7 +595,7 @@ mod tests {
         let pins = pins_of(&[('a', "work@example.test")]);
 
         assert_eq!(
-            other_signed_out_home(listed.as_ref(), &pins, &pin('a'), &key('a')),
+            the_other_home_this_row_may_offer(listed.as_ref(), &pins, &pin('a'), &key('a')),
             None
         );
     }

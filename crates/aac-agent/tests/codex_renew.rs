@@ -811,7 +811,7 @@ fn an_api_key_login_is_not_signed_out_and_starts_nothing() {
     fixture.install("renew", NOW + 10 * DAY_MS, &stamp(NOW));
 
     let answer = fixture.ask(&fixture.request(), NOW);
-    assert_eq!(answer["outcome"], "not-due", "{answer}");
+    assert_eq!(answer["outcome"], "no-login", "{answer}");
     assert_eq!(fixture.launched(), 0);
 }
 

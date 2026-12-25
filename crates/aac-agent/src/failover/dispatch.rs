@@ -782,7 +782,7 @@ pub(crate) async fn execute(request: &Value, adapter: &mut impl Adapter, now: i6
                 .filter(|list| list.len() <= 256)
         {
             let mut valid: Vec<Value> = Vec::new();
-            for key in unreadable.iter().filter(|key| digest(*key)) {
+            for key in unreadable.iter().filter(|key| digest(key)) {
                 if !valid.contains(key) {
                     valid.push(key.clone());
                 }
