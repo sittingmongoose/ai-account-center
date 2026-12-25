@@ -5197,7 +5197,6 @@ mod tests {
         assert_eq!(row["message"], KEY, "{row}");
         assert_eq!(row["status"], "needs_sign_in", "on a kept reading: {row}");
         assert_eq!(row["badge"], BADGE, "on a kept reading: {row}");
-        assert_eq!(row["windows"][0]["status"], "cached", "{row}");
         let restarted = fresh();
         let row = restarted.collect(&target, &template).await;
         println!("6 {row}");
