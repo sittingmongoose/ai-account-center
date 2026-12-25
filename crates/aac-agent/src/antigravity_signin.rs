@@ -1064,10 +1064,7 @@ mod tests {
 
     fn age(path: &Path, minutes: u64) {
         let when = std::time::SystemTime::now() - std::time::Duration::from_secs(minutes * 60);
-        fs::File::open(path)
-            .unwrap()
-            .set_modified(when)
-            .unwrap();
+        fs::File::open(path).unwrap().set_modified(when).unwrap();
     }
 
     fn routine_pass(world: &World) {

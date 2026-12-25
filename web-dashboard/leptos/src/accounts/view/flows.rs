@@ -361,7 +361,9 @@ pub fn flow_view(
                     "Ubuntu".to_string()
                 };
                 v.waiting = match text(f, "home") {
-                    "terminal" => format!("Starting the sign-in for the terminal's Codex on {where_}"),
+                    "terminal" => {
+                        format!("Starting the sign-in for the terminal's Codex on {where_}")
+                    }
                     "t3" => format!("Starting the sign-in for T3's Codex on {where_}"),
                     _ => format!("Starting the {label} sign-in on {where_}"),
                 };
@@ -1452,7 +1454,10 @@ mod tests {
     fn a_signed_out_terminal_names_the_terminal_and_offers_its_own_button() {
         let line = home_line("codex:work", &signed_out_home("terminal"));
         assert!(line.shown);
-        assert_eq!(line.lead, "The terminal's Codex on Ubuntu VM is signed out.");
+        assert_eq!(
+            line.lead,
+            "The terminal's Codex on Ubuntu VM is signed out."
+        );
         assert_eq!(line.text, "");
         assert_eq!(line.actions.len(), 1);
         assert_eq!(line.actions[0].label, "Sign in there");

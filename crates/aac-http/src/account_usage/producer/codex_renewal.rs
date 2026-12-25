@@ -897,8 +897,8 @@ for line in sys.stdin:
     #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn a_login_two_folders_hold_says_why_it_was_not_renewed() {
-        let row = row_when_the_renewal_call(Ok(json!({"outcome": "failed", "reason": "shared"})))
-            .await;
+        let row =
+            row_when_the_renewal_call(Ok(json!({"outcome": "failed", "reason": "shared"}))).await;
         let said = row["message"].as_str().unwrap_or_default();
         assert!(
             said.contains("two folders on that computer hold one login"),

@@ -1080,7 +1080,10 @@ impl Producer {
                         .codex_last_good(pin, now, computers, primary_host)
                         .await
                 {
-                    let failure = found.as_ref().ok().and_then(|found| found.failure.as_deref());
+                    let failure = found
+                        .as_ref()
+                        .ok()
+                        .and_then(|found| found.failure.as_deref());
                     return codex_instances::last_good_row(
                         &name,
                         is_active,

@@ -101,8 +101,7 @@ pub(crate) fn run(args: &Value) -> Result<Value, Failure> {
 impl SignIn {
     fn target(&self) -> Result<PathBuf, ErrorCode> {
         if let Some(key) = self.home_key.as_deref() {
-            return chosen_home(&self.home, &self.ccs, key)
-                .ok_or(ErrorCode::InstanceMissing);
+            return chosen_home(&self.home, &self.ccs, key).ok_or(ErrorCode::InstanceMissing);
         }
         match codex_sign_in_home(&self.home, &self.ccs, &self.identity, &self.email) {
             SignInHome::Found(folder) => Ok(folder),
