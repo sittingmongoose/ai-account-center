@@ -235,7 +235,6 @@ impl Launch {
         let mut dashboard = command.spawn().unwrap();
         let mut lines = BufReader::new(dashboard.stdout.take().unwrap()).lines();
         let mut errors = dashboard.stderr.take();
-        let numbering = self.numbering.is_some();
         within("the listener and the first maintenance pass", async {
             let mut awaited = vec!["public listening on", "account maintenance pass done"];
             let mut spoken: Vec<String> = Vec::new();
@@ -250,8 +249,7 @@ impl Launch {
             if let Some(pipe) = &mut errors {
                 let _ = tokio::io::AsyncReadExt::read_to_string(pipe, &mut said).await;
             }
-            let namespaces = spoken.iter().any(|line| line.contains("user namespaces"))
-                || (numbering && spoken.is_empty() && said.is_empty());
+            let namespaces = said.contains("unshare") || said.contains("user namespaces");
             panic!(
                 "{}: the dashboard printed {spoken:?} and said {said:?}",
                 if namespaces {
