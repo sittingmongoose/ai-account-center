@@ -106,14 +106,7 @@ impl Producer {
                 renewal: None,
             };
         }
-        let Some(answer) = self.codex_renewed(scope, pin, true).await else {
-            return Renewed {
-                reply,
-                inventory: None,
-                login: login.clone(),
-                renewal: None,
-            };
-        };
+        let answer = self.codex_renewed(scope, pin, true).await;
         if answer["outcome"] != "renewed" {
             return Renewed {
                 reply,
@@ -180,13 +173,15 @@ impl Producer {
         }
     }
 
-    async fn codex_renewed(&self, scope: &Scope, pin: &CodexPin, refused: bool) -> Option<Value> {
+    async fn codex_renewed(&self, scope: &Scope, pin: &CodexPin, refused: bool) -> Value {
         let mut request = json!({"pinIdentity": pin.identity, "pinEmail": pin.email});
         if refused {
             request["refused"] = json!(true);
         }
         let (platform, alias) = scope.target();
-        self.ask(platform, alias, RENEW_VERB, &request).await.ok()
+        self.ask(platform, alias, RENEW_VERB, &request)
+            .await
+            .unwrap_or_else(|_| json!({"outcome": "failed", "reason": "no-answer"}))
     }
 }
 
@@ -590,6 +585,63 @@ for line in sys.stdin:
     }
 
     #[cfg(target_os = "linux")]
+    fn on_t3s_settings(half: &mut Half) -> std::path::PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let shadow = aac_test_support::t3_shadow_name(&half.home, false, |bytes| {
+            aac_core::sha256_hex(bytes)
+        });
+        let folder = half.home.join(".codex-t3").join(&shadow);
+        std::fs::rename(half.home.join(".codex-t3/work"), &folder).expect("shadow home");
+        half.auth = folder.join("auth.json");
+        let shared = half.home.join(".codex/auth.json");
+        let settings = half.home.join(".t3/userdata/settings.json");
+        let login = login_at(now() + 30 * DAY_MS)
+            .replace("SYNTHETIC-NEVER-EXPOSE-REFRESH", "SYNTHETIC-SHARED-REFRESH");
+        let instances = aac_test_support::t3_codex_settings(&[(&shadow, EMAIL)]);
+        for (file, text) in [(&shared, login), (&settings, instances)] {
+            let folder = file.parent().expect("folder");
+            std::fs::create_dir_all(folder).expect("folder");
+            std::fs::set_permissions(folder, std::fs::Permissions::from_mode(0o700))
+                .expect("folder mode");
+            std::fs::write(file, text).expect("fixture file");
+            std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o600))
+                .expect("file mode");
+        }
+        shared
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn on_t3s_settings_a_refused_reading_renews_the_shadow_home() {
+        let mut half = Half::new(now() + 5 * DAY_MS, false);
+        let shared = on_t3s_settings(&mut half);
+        let shared_before = std::fs::read_to_string(&shared).expect("shared login");
+        let mut producer = half.producer();
+        producer.ask_fixture = Some(half.answers(false, &[]));
+        let pin = pin(&half.identity);
+        let listing = producer.instance_inventory("codex", "ubuntu", None).await;
+        let login = codex_instances::own_login(&listing, &pin)
+            .expect("the login the dashboard reads")
+            .clone();
+        assert_eq!(
+            login["locator"],
+            listing.as_ref().expect("inventory")["logins"][0]["locator"]
+        );
+
+        let renewed = producer
+            .codex_login_reply(&primary(), listing.as_ref(), &login, &pin, now())
+            .await;
+
+        assert_eq!(renewed.reply.1, None, "{:?}", renewed.reply);
+        assert_ne!(half.renewed(), half.before);
+        assert_eq!(
+            std::fs::read_to_string(&shared).expect("shared login"),
+            shared_before
+        );
+        assert_eq!(half.launched(), 1);
+    }
+
+    #[cfg(target_os = "linux")]
     fn sample(platform: &str) -> Value {
         json!({
             "provider": "codex",
@@ -787,5 +839,54 @@ for line in sys.stdin:
             "the second computer is renewed too"
         );
         assert_eq!(half.launched(), 2, "{:?}", half.launched());
+    }
+
+    #[cfg(target_os = "linux")]
+    async fn row_when_the_renewal_call(answer: Result<Value, &'static str>) -> Value {
+        use crate::account_usage::producer::SavedCodex;
+        let half = Half::new(now() + 5 * DAY_MS, true);
+        let mut producer = half.producer();
+        let real = half.answers(true, &[]);
+        producer.ask_fixture = Some(Arc::new(move |platform, alias, verb, args| {
+            if verb == "codex-renew" {
+                answer.clone()
+            } else {
+                real(platform, alias, verb, args)
+            }
+        }));
+        let pins = std::collections::BTreeMap::from([("work".to_owned(), pin(&half.identity))]);
+        producer
+            .instance_codex_rows(
+                vec![SavedCodex {
+                    name: "work".into(),
+                    last_used: String::new(),
+                    label: None,
+                }],
+                codex_instances::Mode::Instance(pins),
+                now(),
+            )
+            .await
+            .remove(0)
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_renewal_call_lost_on_the_way_is_not_a_sign_out() {
+        for lost in ["transport", "busy", "reply", "unavailable"] {
+            let row = row_when_the_renewal_call(Err(lost)).await;
+            assert_ne!(row["status"], "needs_sign_in", "{lost}: {row}");
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn only_a_renewal_answered_signed_out_asks_for_a_sign_in() {
+        for (answer, asks) in [
+            (json!({"outcome": "failed", "reason": "busy"}), false),
+            (json!({"outcome": "signed-out"}), true),
+        ] {
+            let row = row_when_the_renewal_call(Ok(answer.clone())).await;
+            assert_eq!(row["status"] == "needs_sign_in", asks, "{answer}: {row}");
+        }
     }
 }

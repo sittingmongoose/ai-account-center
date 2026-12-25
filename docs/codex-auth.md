@@ -90,9 +90,16 @@ one entry per login file (two paths to one file are one entry): its locator, the
 identity key, when the access token ends, and whether there is a refresh token.
 It holds no path, no secret and no email. The round and the reading path both ask
 that list, so an agent too old to answer it leaves nothing due and nothing asked.
-One order picks a login everywhere: a T3 instance's home before the computer's
-own `~/.codex`, then the lowest locator. Reading, reset claims, renewal and
-sign-in use it, so they always mean the same login.
+The agent orders that list, because it alone knows T3's settings, in three
+groups, each by lowest locator: first the login home of an instance in the
+settings (its `shadowHomePath` when set, else its `homePath`); then a folder
+under `~/.codex-t3`, or a T3 `shadow` folder, that no instance in the settings
+uses, such as a leftover copy; then the rest, `~/.codex` and a `homePath` shared
+beside a shadow home among them. Reading, reset claims, renewal and sign-in take
+the first entry of the pinned identity, so they always mean the same login.
+Sign-in puts a signed-out instance named for the account before a login of the
+last two groups. For an agent too old to send the list, the reading takes the
+lowest locator.
 
 A reading asks for a renewal in the same pass when OpenAI refuses the login or its
 access token has ended. The request says why (`refused`), so Codex renews although

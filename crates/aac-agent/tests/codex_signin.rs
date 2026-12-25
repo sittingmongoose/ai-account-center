@@ -143,34 +143,24 @@ impl Computer {
         )
     }
 
-    fn locator(&self, selector: &str) -> String {
-        self.inventory()["candidates"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|row| {
-                row["selectors"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .any(|own| own == selector)
-            })
-            .unwrap()["locator"]
-            .as_str()
-            .unwrap()
-            .to_owned()
+    fn t3_settings(&self, named: &[(&str, &str)]) {
+        for (shadow, _) in named {
+            folder(&self.instance(shadow));
+        }
+        file(
+            &self.home.join(".t3/userdata/settings.json"),
+            &aac_test_support::t3_codex_settings(named),
+        );
     }
 
-    fn instance_listed_after_the_default(&self, who: &str) -> String {
-        for number in 0..64 {
-            let name = format!("work-{number}");
-            self.sign_in_instance(&name, &login(who, "instance"));
-            if self.locator("t3") > self.locator("discover") {
-                return name;
-            }
-            std::fs::remove_dir_all(self.instance(&name)).unwrap();
-        }
-        panic!("no instance name sorts after the default login");
+    fn shadow_name(&self, sorts_before_the_shared_home: bool) -> String {
+        aac_test_support::t3_shadow_name(&self.home, sorts_before_the_shared_home, |bytes| {
+            aac_core::sha256_hex(bytes)
+        })
+    }
+
+    fn read_default(&self) -> String {
+        std::fs::read_to_string(self.default_login()).unwrap()
     }
 
     fn agent(&self, verb: &str, args: Value) -> Value {
@@ -515,7 +505,8 @@ fn a_damaged_login_that_cannot_be_told_to_be_the_accounts_is_left_alone() {
 fn the_t3_instances_login_is_replaced_rather_than_the_computers_own() {
     let computer = Computer::new();
     file(&computer.default_login(), &login("work", "own"));
-    let instance = computer.instance_listed_after_the_default("work");
+    let instance = computer.shadow_name(false);
+    computer.sign_in_instance(&instance, &login("work", "instance"));
     let issued = login("work", "new");
     file(&computer.home.join("issued.json"), &issued);
 
@@ -555,6 +546,63 @@ fn a_signed_out_instance_named_for_the_account_comes_before_the_computers_own_lo
 }
 
 #[test]
+fn a_signed_out_shadow_home_takes_the_login_and_the_shared_home_stays() {
+    for (label, takes_the_login) in [("work@example.test", true), ("team@example.test", false)] {
+        let computer = Computer::new();
+        file(&computer.default_login(), &login("work", "own"));
+        computer.t3_settings(&[("gmail", label)]);
+        let issued = login("work", "new");
+        file(&computer.home.join("issued.json"), &issued);
+
+        assert!(computer.run_cli(computer.prepared("work", JOB)));
+        assert_eq!(computer.step("install", "work", JOB)["status"], "ok");
+
+        assert_eq!(
+            computer.read_instance("gmail"),
+            takes_the_login.then(|| issued.clone()),
+            "{label}"
+        );
+        assert_eq!(
+            computer.read_default(),
+            if takes_the_login {
+                login("work", "own")
+            } else {
+                issued
+            },
+            "{label}"
+        );
+    }
+}
+
+#[test]
+fn a_leftover_folder_never_outranks_the_instances_own_login() {
+    let computer = Computer::new();
+    let own = computer.shadow_name(false);
+    let leftover = computer.shadow_name(true);
+    computer.t3_settings(&[(&own, "work@example.test")]);
+    computer.sign_in_instance(&own, &login("work", "shadow"));
+    computer.sign_in_instance(&leftover, &login("work", "leftover"));
+    assert_eq!(computer.claimed_folder(), computer.instance(&own));
+
+    let issued = computer.sign_in_anew();
+
+    assert_eq!(computer.read_instance(&own), Some(issued));
+    assert_eq!(
+        computer.read_instance(&leftover),
+        Some(login("work", "leftover"))
+    );
+}
+
+#[test]
+fn a_leftover_folder_still_comes_before_the_shared_base() {
+    let computer = Computer::new();
+    computer.t3_settings(&[("gmail", "team@example.test")]);
+    file(&computer.default_login(), &login("work", "shared-base"));
+    computer.sign_in_instance("gmail_bak", &login("work", "leftover"));
+    assert_eq!(computer.claimed_folder(), computer.instance("gmail_bak"));
+}
+
+#[test]
 fn a_computer_without_codex_says_so() {
     let computer = Computer::new();
     computer.sign_in_instance("work", &login("work", "old"));
@@ -565,4 +613,90 @@ fn a_computer_without_codex_says_so() {
         json!({"status":"refused","code":"codex_missing"})
     );
     assert_eq!(computer.staged_homes(), 0);
+}
+
+impl Computer {
+    fn settings_of_the_real_shape(&self, shared_sorts_first: bool) -> String {
+        let name = self.shadow_name(!shared_sorts_first);
+        folder(&self.home.join(".codex"));
+        self.t3_settings(&[(&name, "work@example.test")]);
+        name
+    }
+
+    fn sign_in_anew(&self) -> String {
+        let issued = login("work", "new");
+        file(&self.home.join("issued.json"), &issued);
+        assert!(self.run_cli(self.prepared("work", JOB)));
+        assert_eq!(self.step("install", "work", JOB)["status"], "ok");
+        issued
+    }
+
+    fn claimed_folder(&self) -> PathBuf {
+        match aac_agent::codex_tool_login(&self.home, &self.home.join(".ccs"), &self.pin("work")) {
+            aac_agent::ToolLogin::Found(login) => login.folder,
+            other => panic!("{other:?}"),
+        }
+    }
+}
+
+fn signs_into_the_shadow_home(shared_sorts_first: bool, shadow_is_signed_in: bool) {
+    let computer = Computer::new();
+    let name = computer.settings_of_the_real_shape(shared_sorts_first);
+    file(&computer.default_login(), &login("work", "shared-base"));
+    if shadow_is_signed_in {
+        computer.sign_in_instance(&name, &login("work", "shadow"));
+    }
+    let issued = computer.sign_in_anew();
+    assert_eq!(
+        computer.read_instance(&name),
+        Some(issued),
+        "the instance's own shadow home takes the login"
+    );
+    assert_eq!(
+        std::fs::read_to_string(computer.default_login()).unwrap(),
+        login("work", "shared-base"),
+        "the shared base stays byte for byte"
+    );
+}
+
+#[test]
+fn sign_in_shared_base_has_the_lower_hash() {
+    signs_into_the_shadow_home(true, true);
+}
+
+#[test]
+fn sign_in_shadow_home_has_the_lower_hash() {
+    signs_into_the_shadow_home(false, true);
+}
+
+#[test]
+fn sign_in_instance_signed_out_while_the_shared_base_has_a_login() {
+    signs_into_the_shadow_home(false, false);
+}
+
+#[test]
+fn sign_in_instance_signed_out_and_the_shared_base_empty() {
+    let computer = Computer::new();
+    let name = computer.settings_of_the_real_shape(true);
+    let issued = computer.sign_in_anew();
+    assert_eq!(computer.read_instance(&name), Some(issued));
+    assert!(!computer.default_login().exists());
+}
+
+#[test]
+fn reset_claim_shared_base_has_the_lower_hash() {
+    let computer = Computer::new();
+    let name = computer.settings_of_the_real_shape(true);
+    file(&computer.default_login(), &login("work", "shared-base"));
+    computer.sign_in_instance(&name, &login("work", "shadow"));
+    assert_eq!(computer.claimed_folder(), computer.instance(&name));
+}
+
+#[test]
+fn reset_claim_shadow_home_has_the_lower_hash() {
+    let computer = Computer::new();
+    let name = computer.settings_of_the_real_shape(false);
+    file(&computer.default_login(), &login("work", "shared-base"));
+    computer.sign_in_instance(&name, &login("work", "shadow"));
+    assert_eq!(computer.claimed_folder(), computer.instance(&name));
 }

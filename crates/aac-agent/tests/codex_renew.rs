@@ -579,6 +579,55 @@ fn a_t3_instance_on_the_own_codex_home_keeps_both_selectors_and_is_one_entry() {
 }
 
 #[test]
+fn on_t3s_settings_a_refused_renewal_is_the_shadow_home_in_both_hash_orders() {
+    for shadow_sorts_first in [true, false] {
+        let mut fixture = Fixture::new();
+        let shadow = aac_test_support::t3_shadow_name(&fixture.home, shadow_sorts_first, |bytes| {
+            sha256_hex(bytes)
+        });
+        std::fs::remove_dir(&fixture.folder).unwrap();
+        fixture.folder = fixture.home.join(".codex-t3").join(&shadow);
+        let settings = fixture.home.join(".t3/userdata");
+        std::fs::create_dir_all(&settings).unwrap();
+        std::fs::write(
+            settings.join("settings.json"),
+            aac_test_support::t3_codex_settings(&[(&shadow, EMAIL), (&shadow, "Second name")]),
+        )
+        .unwrap();
+        let own = fixture.home.join(".codex");
+        let shared = fixture.write_login_with(
+            &own,
+            ACCOUNT,
+            NOW + 9 * DAY_MS,
+            NOW - DAY_MS,
+            "chatgpt",
+            "SYNTHETIC-OWN-CODEX",
+        );
+        let before = fixture.write_login(ACCOUNT, NOW + 9 * DAY_MS, NOW - DAY_MS, "chatgpt");
+        fixture.install("renew", NOW + 20 * DAY_MS, &stamp(NOW));
+
+        let answer = inventory(&fixture.home, &fixture.home.join(".ccs"), "codex");
+        let logins = answer["logins"].as_array().cloned().unwrap_or_default();
+        assert_eq!(logins.len(), 2, "one entry per file: {answer}");
+        let first = logins[0]["locator"].as_str().unwrap();
+        let second = logins[1]["locator"].as_str().unwrap();
+        assert_eq!(first < second, shadow_sorts_first, "{answer}");
+
+        let mut request = fixture.request();
+        request["refused"] = json!(true);
+        let asked = fixture.ask(&request, NOW);
+
+        assert_eq!(asked["outcome"], "renewed", "{asked}");
+        assert_eq!(fixture.launched(), 1, "{asked}");
+        assert_ne!(std::fs::read_to_string(fixture.login()).unwrap(), before);
+        assert_eq!(
+            std::fs::read_to_string(own.join("auth.json")).unwrap(),
+            shared
+        );
+    }
+}
+
+#[test]
 fn a_t3_instance_on_the_own_claude_home_keeps_its_selector_and_gets_no_list() {
     let fixture = Fixture::new();
     write_claude(&fixture.home);
@@ -804,4 +853,66 @@ fn the_installed_binary_answers_the_verb_through_the_framed_dispatch() {
     assert!(text.contains("not-due"), "{text}");
     assert!(!text.contains("SYNTHETIC"), "{text}");
     assert_eq!(fixture.launched(), 0);
+}
+
+fn refused_renewal_of_the_shadow_home(shared_sorts_first: bool) {
+    let fixture = Fixture::new();
+    let shared = fixture.home.join(".codex");
+    let name = aac_test_support::t3_shadow_name(&fixture.home, !shared_sorts_first, |bytes| {
+        sha256_hex(bytes)
+    });
+    let own = fixture.home.join(".codex-t3").join(name);
+    std::fs::remove_dir_all(&fixture.folder).unwrap();
+    let base = fixture.write_login_with(
+        &shared,
+        ACCOUNT,
+        NOW + 9 * DAY_MS,
+        NOW - DAY_MS,
+        "chatgpt",
+        "SYNTHETIC-SHARED-BASE",
+    );
+    let shadow = fixture.write_login_with(
+        &own,
+        ACCOUNT,
+        NOW + 9 * DAY_MS,
+        NOW - DAY_MS,
+        "chatgpt",
+        "SYNTHETIC-SHADOW",
+    );
+    let settings = fixture.home.join(".t3").join("userdata");
+    std::fs::create_dir_all(&settings).unwrap();
+    std::fs::write(
+        settings.join("settings.json"),
+        json!({"providerInstances": {
+            "codex": {"driver":"codex","config":{"homePath":"","shadowHomePath":""}},
+            "codex_gmail": {"driver":"codex","displayName":EMAIL,
+                "config":{"homePath": shared, "shadowHomePath": own}},
+        }})
+        .to_string(),
+    )
+    .unwrap();
+    fixture.install("renew", NOW + 10 * DAY_MS, &stamp(NOW + 1000));
+    let mut request = fixture.request();
+    request["refused"] = json!(true);
+    let answer = fixture.ask(&request, NOW);
+    assert_ne!(
+        std::fs::read_to_string(own.join("auth.json")).unwrap(),
+        shadow,
+        "a refused reading renews the instance's own login: {answer}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(shared.join("auth.json")).unwrap(),
+        base,
+        "the shared base is not the refused login: {answer}"
+    );
+}
+
+#[test]
+fn refused_renewal_shared_base_has_the_lower_hash() {
+    refused_renewal_of_the_shadow_home(true);
+}
+
+#[test]
+fn refused_renewal_shadow_home_has_the_lower_hash() {
+    refused_renewal_of_the_shadow_home(false);
 }

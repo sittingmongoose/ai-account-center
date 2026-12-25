@@ -404,7 +404,32 @@ fn t3_instances(home: &Path, ccs: &Path, provider: &str) -> Vec<T3Instance> {
     t3
 }
 
-fn roots(home: &Path, ccs: &Path, provider: &str) -> Vec<(PathBuf, Vec<String>)> {
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum HomeRank {
+    InstanceLogin,
+    UnusedT3Folder,
+    Other,
+}
+
+struct Roots {
+    listed: Vec<(PathBuf, Vec<String>)>,
+    instance_login_homes: BTreeSet<PathBuf>,
+    unused_t3_folders: BTreeSet<PathBuf>,
+}
+
+impl Roots {
+    fn rank(&self, root: &Path) -> HomeRank {
+        if self.instance_login_homes.contains(root) {
+            HomeRank::InstanceLogin
+        } else if self.unused_t3_folders.contains(root) {
+            HomeRank::UnusedT3Folder
+        } else {
+            HomeRank::Other
+        }
+    }
+}
+
+fn roots(home: &Path, ccs: &Path, provider: &str) -> Roots {
     let mut result = vec![(
         home.join(if provider == "codex" {
             ".codex"
@@ -441,13 +466,25 @@ fn roots(home: &Path, ccs: &Path, provider: &str) -> Vec<(PathBuf, Vec<String>)>
                 .map(|p| p.join("shadow")),
         );
     }
-    t3.extend(t3_settings_roots(home, ccs, provider));
+    let mut unused_t3_folders: BTreeSet<PathBuf> = t3.iter().cloned().collect();
+    let mut instance_login_homes = BTreeSet::new();
+    for instance in t3_instances(home, ccs, provider) {
+        instance_login_homes.extend(instance.homes.last().cloned());
+        for folder in &instance.homes {
+            unused_t3_folders.remove(folder);
+        }
+        t3.extend(instance.homes);
+    }
     result.extend(t3.into_iter().map(|p| (p, vec!["t3".into()])));
     if result.len() > 256 {
         proof::reject();
         result.truncate(256);
     }
-    result
+    Roots {
+        listed: result,
+        instance_login_homes,
+        unused_t3_folders,
+    }
 }
 
 struct ClaudeCode {
@@ -713,11 +750,13 @@ pub(crate) fn codex_sign_in_home(
         return SignInHome::Unreadable;
     };
     let first = logins.into_iter().next();
-    let in_a_t3_home = first.as_ref().is_some_and(|first| t3_owned(&first.row));
+    let in_an_instance_home = first
+        .as_ref()
+        .is_some_and(|first| first.rank == HomeRank::InstanceLogin);
     let first = first
         .and_then(|first| first.login)
         .map(|login| login.folder);
-    if let (true, Some(folder)) = (in_a_t3_home, &first) {
+    if let (true, Some(folder)) = (in_an_instance_home, &first) {
         return SignInHome::Found(folder.clone());
     }
     let Some(signed_out) = proof::scope_opt(|| signed_out_t3_home(home, ccs, address)) else {
@@ -785,17 +824,24 @@ fn signed_out_t3_home(home: &Path, ccs: &Path, address: &str) -> Option<SignedOu
 pub(crate) struct Captured {
     pub(crate) row: Value,
     pub(crate) file: PathBuf,
+    pub(crate) rank: HomeRank,
     pub(crate) login: Option<ToolCodexLogin>,
     pub(crate) ends_at: Option<i64>,
     pub(crate) renewable: bool,
 }
 
-fn folded(rows: Vec<Captured>) -> Vec<Captured> {
+fn folded(mut rows: Vec<Captured>) -> Vec<Captured> {
+    let locator = |captured: &Captured| captured.row["locator"].as_str().map(str::to_owned);
+    rows.sort_by(|a, b| {
+        a.rank
+            .cmp(&b.rank)
+            .then_with(|| locator(a).cmp(&locator(b)))
+    });
     let key = |captured: &Captured| {
         std::fs::canonicalize(&captured.file).unwrap_or_else(|_| captured.file.clone())
     };
     let mut out: Vec<Captured> = Vec::new();
-    for mut row in rows {
+    for row in rows {
         let file = key(&row);
         match out.iter_mut().find(|held| key(held) == file) {
             Some(held) => {
@@ -807,11 +853,6 @@ fn folded(rows: Vec<Captured>) -> Vec<Captured> {
                     .filter_map(Value::as_str)
                     .map(str::to_owned)
                     .collect();
-                if codex_login_order(&row.row, &held.row).is_lt() {
-                    held.row = std::mem::take(&mut row.row);
-                    held.file = row.file.clone();
-                    held.login = row.login.clone();
-                }
                 selectors.sort();
                 selectors.dedup();
                 held.row["selectors"] = json!(selectors);
@@ -851,7 +892,8 @@ fn core_candidates_captured(
     damaged: Damaged,
 ) -> Vec<Captured> {
     let mut unique: Vec<Captured> = vec![];
-    for (root, selectors) in roots(home, ccs, provider) {
+    let mut roots = roots(home, ccs, provider);
+    for (root, selectors) in std::mem::take(&mut roots.listed) {
         if !root.starts_with(home) && !root.starts_with(ccs) {
             proof::reject();
             continue;
@@ -959,6 +1001,7 @@ fn core_candidates_captured(
             unique.push(Captured {
                 row: item,
                 file: storage.clone(),
+                rank: roots.rank(&root),
                 login: captured,
                 ends_at,
                 renewable,
@@ -1019,15 +1062,6 @@ pub enum ToolLogin {
     NotListed,
 }
 
-fn t3_owned(row: &Value) -> bool {
-    row["selectors"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-        .any(|selector| selector == "t3")
-}
-
 fn tool_owned(row: &Value) -> bool {
     let selectors: Vec<&str> = row["selectors"]
         .as_array()
@@ -1055,32 +1089,23 @@ fn captured_logins(
         return None;
     }
     let listed = proof::scope_opt(|| core_candidates_captured("codex", home, ccs, damaged))?;
-    let mut found: Vec<Captured> = listed
-        .into_iter()
-        .filter(|captured| {
-            tool_owned(&captured.row)
-                && captured.row["identity"]["kind"] == "codex-principal-v1"
-                && captured.row["identity"]["key"] == identity
-                && captured.login.is_some()
-        })
-        .collect();
-    found = folded(found);
-    found.sort_by(|a, b| codex_login_order(&a.row, &b.row));
-    Some(found)
+    Some(folded(
+        listed
+            .into_iter()
+            .filter(|captured| {
+                tool_owned(&captured.row)
+                    && captured.row["identity"]["kind"] == "codex-principal-v1"
+                    && captured.row["identity"]["key"] == identity
+                    && captured.login.is_some()
+            })
+            .collect(),
+    ))
 }
 
-/// The one order of an identity's tool-owned logins: a T3 instance's own home before the
-/// computer's `~/.codex`, then the lowest locator. Reading, reset claims, renewing and signing in
-/// all pick the first of it, so they mean the same login.
-pub fn codex_login_order(a: &Value, b: &Value) -> std::cmp::Ordering {
-    t3_owned(b)
-        .cmp(&t3_owned(a))
-        .then_with(|| a["locator"].as_str().cmp(&b["locator"].as_str()))
-}
-
-/// Every tool-owned Codex login of `identity` on this computer, in [`codex_login_order`], found
-/// with the same discovery and tool-owned rule as [`codex_tool_login`]; two paths to one file are
-/// one login. Read-only, and the refresh token is stripped from every entry.
+/// Every tool-owned Codex login of `identity` on this computer: the login homes T3's instances
+/// name, then T3 folders no instance uses, then the rest, each group by lowest locator. They are
+/// found with the same discovery and tool-owned rule as [`codex_tool_login`]; two paths to one
+/// file are one login. Read-only, and the refresh token is stripped from every entry.
 pub(crate) fn codex_tool_logins(home: &Path, ccs: &Path, identity: &str) -> Vec<ToolCodexLogin> {
     captured_logins(home, ccs, identity, Damaged::Refuses)
         .unwrap_or_default()
@@ -1116,8 +1141,8 @@ pub(crate) fn codex_login_facts(home: &Path, ccs: &Path) -> Option<Vec<Value>> {
 
 /// Central Logins step 3 reset claims: the tool-owned Codex login (a T3 instance's home or the
 /// computer's own `~/.codex`, never an AAC saved copy) whose identity key is `identity`. It is found
-/// with the quota inventory's own discovery and identity rule, and the first of
-/// [`codex_login_order`] wins when several match. Read-only: captures the file once into memory and
+/// with the quota inventory's own discovery and identity rule; when several match, a T3 instance's
+/// own login home wins, then the lowest locator. Read-only: captures the file once into memory and
 /// strips the refresh token so callers can run Codex only in a private sanitized temporary home.
 pub fn codex_tool_login(home: &Path, ccs: &Path, identity: &str) -> ToolLogin {
     let Some(found) = captured_logins(home, ccs, identity, Damaged::Refuses) else {

@@ -220,9 +220,9 @@ pub(super) fn own_login<'a>(
     if !inventory_complete(inventory, "t3") || !inventory_complete(inventory, "discover") {
         return Err(Unavailable::NotListed);
     }
-    inventory
-        .as_ref()
-        .and_then(|raw| raw["candidates"].as_array())
+    let raw = inventory.as_ref().ok_or(Unavailable::NoLogin)?;
+    let readable: Vec<&Value> = raw["candidates"]
+        .as_array()
         .into_iter()
         .flatten()
         .filter(|row| {
@@ -231,7 +231,18 @@ pub(super) fn own_login<'a>(
                 && row["identity"]["kind"] == "codex-principal-v1"
                 && row["identity"]["key"] == pin.identity.as_str()
         })
-        .min_by(|a, b| aac_agent::codex_login_order(a, b))
+        .collect();
+    raw["logins"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find_map(|login| {
+            readable
+                .iter()
+                .find(|row| row["locator"] == login["locator"])
+        })
+        .or_else(|| readable.iter().min_by_key(|row| row["locator"].as_str()))
+        .copied()
         .ok_or(Unavailable::NoLogin)
 }
 
@@ -456,6 +467,32 @@ mod tests {
             "lowest locator of the T3 logins"
         );
         assert_eq!(chosen["selectors"], json!(["t3"]));
+    }
+
+    #[test]
+    fn the_agents_list_decides_and_an_answer_without_one_keeps_the_lowest_locator() {
+        let rows = vec![
+            login(&["discover", "t3"], 'a', '2', "work@example.test"),
+            login(&["t3"], 'a', '7', "work@example.test"),
+        ];
+        let older = inventory(rows.clone());
+        assert_eq!(
+            own_login(&older, &pin('a')).expect("a login")["locator"],
+            key('2')
+        );
+        let mut listed = inventory(rows);
+        if let Some(raw) = listed.as_mut() {
+            raw["logins"] = json!([
+                {"locator": key('9'), "identity": key('a')},
+                {"locator": key('7'), "identity": key('a')},
+                {"locator": key('2'), "identity": key('a')},
+            ]);
+        }
+        assert_eq!(
+            own_login(&listed, &pin('a')).expect("a login")["locator"],
+            key('7'),
+            "the first listed login that is a readable row"
+        );
     }
 
     #[test]
