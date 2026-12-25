@@ -370,7 +370,7 @@ pub fn scanner_rows_for_report(
             }
         });
     let mut sessions = Ok(crate::report::SessionsOf::new(now + crate::report::FUTURE_SLACK_MS));
-    each_session(srows, pricing, |session| {
+    each_session(rows, srows, pricing, |session| {
         if let Ok(held) = &mut sessions
             && let Err(error) = held.push_typed(&session)
         {
