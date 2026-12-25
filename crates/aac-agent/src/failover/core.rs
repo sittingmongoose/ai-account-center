@@ -24,10 +24,15 @@ impl Adapter for Native {
             }
             let mut answer =
                 json!({"candidates":super::core_candidates(&c.provider,&c.home,&c.ccs)});
-            if c.provider == "codex"
-                && let Some(logins) = super::codex_login_facts(&c.home, &c.ccs)
-            {
-                answer["logins"] = json!(logins);
+            if c.provider == "codex" {
+                #[cfg(unix)]
+                crate::failover_special::sweep_left_sign_ins(
+                    &c.ccs,
+                    aac_files::profile_staging::SignInTool::Codex,
+                );
+                if let Some(logins) = super::codex_login_facts(&c.home, &c.ccs) {
+                    answer["logins"] = json!(logins);
+                }
             }
             answer
         })

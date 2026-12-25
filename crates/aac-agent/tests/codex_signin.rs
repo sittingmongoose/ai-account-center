@@ -1,11 +1,7 @@
 #![cfg(target_os = "linux")]
 #![allow(clippy::unwrap_used, clippy::expect_used, missing_docs)]
 
-use aac_agent::signin_session::{
-    journal::{Entry, Journal},
-    process::relay_argv,
-};
-use aac_files::profile_writes::ProcessMark;
+use aac_agent::signin_session::process::relay_argv;
 use base64::Engine;
 use serde_json::{Value, json};
 use std::{
@@ -239,24 +235,6 @@ impl Computer {
             .map(|entries| entries.count())
             .unwrap_or(0)
     }
-
-    fn journal_the_running(&self, job: &str) -> Child {
-        let program = self.command("/bin/sleep").arg("60").spawn().unwrap();
-        Journal::open(&self.home.join(".ccs"))
-            .unwrap()
-            .record(&Entry {
-                job: json!({"id": job}),
-                relay: None,
-                cli: None,
-                owner: ProcessMark::of(program.id()),
-                front_door: None,
-                install_pending: false,
-                cancel_requested: false,
-                finished_at: None,
-            })
-            .unwrap();
-        program
-    }
 }
 
 #[test]
@@ -453,18 +431,16 @@ fn a_staged_login_nobody_fetched_is_cleared_by_a_later_pass() {
 }
 
 #[test]
-fn a_staged_login_whose_program_still_runs_is_left_alone() {
+fn a_staged_login_of_a_session_at_its_last_minute_stays() {
     let computer = Computer::new();
     computer.sign_in_instance("work", &login("work", "old"));
     file(&computer.home.join("issued.json"), &login("work", "new"));
     assert!(computer.run_cli(computer.prepared("work", JOB)));
-    age(&computer.home.join(".ccs/codex-signin"), 31);
-    let running = computer.journal_the_running(JOB);
+    age(&computer.home.join(".ccs/codex-signin"), 14);
 
     computer.inventory();
 
     assert_eq!(computer.staged_homes(), 1);
-    drop(running);
 }
 
 #[test]

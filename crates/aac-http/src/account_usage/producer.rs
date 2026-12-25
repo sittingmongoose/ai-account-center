@@ -154,11 +154,14 @@ impl<'a> CodexFound<'a> {
         if self.grade == Grade::Refused && renewal.is_some() && outcome != Some("signed-out") {
             let renewed = matches!(outcome, Some("renewed"))
                 || renewal.is_some_and(|answer| answer["reason"] == "renewed-before");
+            let shared = renewal.is_some_and(|answer| answer["reason"] == "shared");
             self.grade = Grade::Failed;
             self.sample = None;
             self.failure = Some(
                 if renewed {
                     "renewed-refused"
+                } else if shared {
+                    "shared-login"
                 } else {
                     "renewal-failed"
                 }
@@ -1065,10 +1068,12 @@ impl Producer {
                         .codex_last_good(pin, now, computers, primary_host)
                         .await
                 {
+                    let failure = found.as_ref().ok().and_then(|found| found.failure.as_deref());
                     return codex_instances::last_good_row(
                         &name,
                         is_active,
                         &cached,
+                        failure,
                         label.as_deref(),
                     );
                 }

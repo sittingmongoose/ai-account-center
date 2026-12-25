@@ -75,6 +75,10 @@ pub(super) fn refused(reply: &(Option<Value>, Option<String>)) -> bool {
     row_needs_reauth(false, reply.1.as_deref(), reply.0.as_ref())
 }
 
+fn not_read_again() -> Value {
+    json!({"outcome": "failed", "reason": "not-read-again"})
+}
+
 pub(super) struct Renewed {
     pub(super) reply: (Option<Value>, Option<String>),
     pub(super) inventory: Option<Value>,
@@ -120,7 +124,7 @@ impl Producer {
                 reply,
                 inventory: None,
                 login: login.clone(),
-                renewal: Some(answer),
+                renewal: Some(not_read_again()),
             };
         };
         match super::codex_instances::own_login(&Some(fresh.clone()), pin) {
@@ -136,7 +140,7 @@ impl Producer {
                 reply,
                 inventory: Some(fresh),
                 login: login.clone(),
-                renewal: Some(answer),
+                renewal: Some(not_read_again()),
             },
         }
     }

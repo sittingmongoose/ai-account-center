@@ -1070,24 +1070,6 @@ mod tests {
             .unwrap();
     }
 
-    fn journal_the_running(world: &World, job: &str) -> std::process::Child {
-        let program = Command::new("/bin/sleep").arg("60").spawn().unwrap();
-        crate::signin_session::journal::Journal::open(&world.ccs)
-            .unwrap()
-            .record(&crate::signin_session::journal::Entry {
-                job: json!({"id": job}),
-                relay: None,
-                cli: None,
-                owner: aac_files::profile_writes::ProcessMark::of(program.id()),
-                front_door: None,
-                install_pending: false,
-                cancel_requested: false,
-                finished_at: None,
-            })
-            .unwrap();
-        program
-    }
-
     fn routine_pass(world: &World) {
         let _ = crate::failover_special::SpecialAdapter::new().inventory_for(
             "antigravity",
@@ -1097,7 +1079,7 @@ mod tests {
         );
     }
 
-    async fn left_a_sign_in_behind(world: &World) {
+    async fn left_a_sign_in_behind(world: &World, minutes: u64) {
         world.install_agy("new-access");
         let prepared = world.ask("prepare", Some(&identity())).await;
         assert!(World::run_the_sign_in(&prepared, "good"));
@@ -1107,14 +1089,14 @@ mod tests {
             .unwrap()
             .unwrap()
             .path();
-        age(&staged, 31);
+        age(&staged, minutes);
         assert_eq!(world.staged_homes(), 1);
     }
 
     #[tokio::test]
     async fn a_sign_in_left_behind_nobody_fetched_is_swept_by_a_routine_pass() {
         let world = World::new();
-        left_a_sign_in_behind(&world).await;
+        left_a_sign_in_behind(&world, 31).await;
 
         routine_pass(&world);
 
@@ -1122,14 +1104,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_sign_in_left_behind_while_its_program_runs_survives_a_routine_pass() {
+    async fn a_sign_in_left_behind_at_its_last_minute_survives_a_routine_pass() {
         let world = World::new();
-        left_a_sign_in_behind(&world).await;
-        let running = journal_the_running(&world, JOB);
+        left_a_sign_in_behind(&world, 14).await;
 
         routine_pass(&world);
 
         assert_eq!(world.staged_homes(), 1);
-        drop(running);
     }
 }

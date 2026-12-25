@@ -413,13 +413,32 @@ fn t3_instances(home: &Path, ccs: &Path, provider: &str) -> Vec<T3Instance> {
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum HomeRank {
     InstanceLogin,
+    DefaultHome,
     UnusedT3Folder,
     Other,
+}
+
+fn default_home(home: &Path, provider: &str) -> PathBuf {
+    home.join(if provider == "codex" {
+        ".codex"
+    } else {
+        ".claude"
+    })
+}
+
+fn home_of_instance(home: &Path, provider: &str, instance: &T3Instance) -> PathBuf {
+    instance
+        .homes
+        .last()
+        .cloned()
+        .unwrap_or_else(|| default_home(home, provider))
 }
 
 struct Roots {
     listed: Vec<(PathBuf, Vec<String>)>,
     instance_login_homes: BTreeSet<PathBuf>,
+    an_instance_names_neither_path: bool,
+    default_home_path: PathBuf,
     unused_t3_folders: BTreeSet<PathBuf>,
 }
 
@@ -427,6 +446,8 @@ impl Roots {
     fn rank(&self, root: &Path) -> HomeRank {
         if self.instance_login_homes.contains(root) {
             HomeRank::InstanceLogin
+        } else if self.an_instance_names_neither_path && root == self.default_home_path {
+            HomeRank::DefaultHome
         } else if self.unused_t3_folders.contains(root) {
             HomeRank::UnusedT3Folder
         } else {
@@ -437,11 +458,7 @@ impl Roots {
 
 fn roots(home: &Path, ccs: &Path, provider: &str) -> Roots {
     let mut result = vec![(
-        home.join(if provider == "codex" {
-            ".codex"
-        } else {
-            ".claude"
-        }),
+        default_home(home, provider),
         vec!["discover".into(), format!("{provider}-profile:default")],
     )];
     for root in children(
@@ -474,8 +491,14 @@ fn roots(home: &Path, ccs: &Path, provider: &str) -> Roots {
     }
     let mut unused_t3_folders: BTreeSet<PathBuf> = t3.iter().cloned().collect();
     let mut instance_login_homes = BTreeSet::new();
+    let mut an_instance_names_neither_path = false;
     for instance in t3_instances(home, ccs, provider) {
-        instance_login_homes.extend(instance.homes.last().cloned());
+        let written = home_of_instance(home, provider, &instance);
+        if instance.homes.is_empty() {
+            an_instance_names_neither_path = true;
+        } else if written != default_home(home, provider) {
+            instance_login_homes.insert(written);
+        }
         for folder in &instance.homes {
             unused_t3_folders.remove(folder);
         }
@@ -489,6 +512,8 @@ fn roots(home: &Path, ccs: &Path, provider: &str) -> Roots {
     Roots {
         listed: result,
         instance_login_homes,
+        an_instance_names_neither_path,
+        default_home_path: default_home(home, provider),
         unused_t3_folders,
     }
 }
@@ -794,11 +819,7 @@ fn signed_out_t3_home(home: &Path, ccs: &Path, address: &str) -> Option<SignedOu
     let mut named = BTreeSet::new();
     let mut unnamed = BTreeSet::new();
     for instance in t3_instances(home, ccs, "codex") {
-        let folder = instance
-            .homes
-            .last()
-            .cloned()
-            .unwrap_or_else(|| home.join(".codex"));
+        let folder = home_of_instance(home, "codex", &instance);
         if !metadata(&folder).is_some_and(|m| m.is_dir()) {
             continue;
         }

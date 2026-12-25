@@ -281,10 +281,24 @@ pub(super) fn unavailable_row(
     row
 }
 
+pub(super) fn failure_words(failure: Option<&str>) -> Option<&'static str> {
+    match failure {
+        Some("renewed-refused") => {
+            Some("OpenAI refuses AAC's reading although Codex renewed the login.")
+        }
+        Some("shared-login") => Some(
+            "AAC does not renew this login: two folders on that computer hold one login. \
+             Sign in again repairs it.",
+        ),
+        _ => None,
+    }
+}
+
 pub(super) fn last_good_row(
     name: &str,
     active: bool,
     cached: &LastGood,
+    failure: Option<&str>,
     display: Option<&str>,
 ) -> Value {
     let mut row = rows::codex(
@@ -296,6 +310,9 @@ pub(super) fn last_good_row(
         None,
         display,
     );
+    if let Some(words) = failure_words(failure) {
+        row["message"] = json!(words);
+    }
     from_computer(&mut row, &cached.host.0, &cached.host.1);
     row
 }
@@ -317,8 +334,8 @@ pub(super) fn read_row(
             "OpenAI no longer accepts this Codex login, so it cannot be renewed. Use Sign in again."
         );
     }
-    if failure == Some("renewed-refused") {
-        row["message"] = json!("OpenAI refuses AAC's reading although Codex renewed the login.");
+    if let Some(words) = failure_words(failure) {
+        row["message"] = json!(words);
     }
     row
 }
