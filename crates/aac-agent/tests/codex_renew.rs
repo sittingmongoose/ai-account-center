@@ -523,23 +523,62 @@ fn write_settings(home: &std::path::Path, driver: &str, home_path: &str) {
 }
 
 fn write_claude(home: &std::path::Path) {
-    std::fs::create_dir_all(home.join(".claude")).unwrap();
+    write_claude_login(
+        home,
+        &home.join(".claude"),
+        "11111111-1111-1111-1111-111111111111",
+        "claude@example.test",
+    );
+}
+
+fn write_claude_login(
+    home: &std::path::Path,
+    folder: &std::path::Path,
+    account: &str,
+    address: &str,
+) {
+    std::fs::create_dir_all(folder).unwrap();
+    let metadata = if folder == home.join(".claude") {
+        home.join(".claude.json")
+    } else {
+        folder.join(".claude.json")
+    };
     std::fs::write(
-        home.join(".claude.json"),
+        metadata,
         json!({"oauthAccount":{
-            "accountUuid":"11111111-1111-1111-1111-111111111111",
+            "accountUuid":account,
             "organizationUuid":"22222222-2222-2222-2222-222222222222",
-            "emailAddress":"claude@example.test"}})
+            "emailAddress":address}})
         .to_string(),
     )
     .unwrap();
     std::fs::write(
-        home.join(".claude").join(".credentials.json"),
+        folder.join(".credentials.json"),
         json!({"claudeAiOauth":{
             "accessToken":"SYNTHETIC-CLAUDE-NEVER-EXPOSE",
             "subscriptionType":"max",
             "expiresAt":9000000000000_i64}})
         .to_string(),
+    )
+    .unwrap();
+}
+
+fn write_instances(home: &std::path::Path, driver: &str, paths: &[&str]) {
+    let dir = home.join(".t3").join("userdata");
+    std::fs::create_dir_all(&dir).unwrap();
+    let entries: serde_json::Map<String, Value> = paths
+        .iter()
+        .enumerate()
+        .map(|(index, path)| {
+            (
+                format!("instance_{index}"),
+                json!({"driver":driver,"config":{"homePath":path}}),
+            )
+        })
+        .collect();
+    std::fs::write(
+        dir.join("settings.json"),
+        json!({"providerInstances": entries}).to_string(),
     )
     .unwrap();
 }
@@ -625,6 +664,67 @@ fn on_t3s_settings_a_refused_renewal_is_the_shadow_home_in_both_hash_orders() {
             shared
         );
     }
+}
+
+#[test]
+fn a_claude_instance_that_keeps_its_login_in_the_shared_folder_comes_before_a_leftover() {
+    let fixture = Fixture::new();
+    write_claude(&fixture.home);
+    write_claude_login(
+        &fixture.home,
+        &fixture.home.join(".claude-t3/party"),
+        "33333333-3333-3333-3333-333333333333",
+        "party@example.test",
+    );
+    write_instances(&fixture.home, "claudeAgent", &["~/.claude"]);
+
+    let answer = inventory(&fixture.home, &fixture.home.join(".ccs"), "claude");
+
+    assert_eq!(
+        order_of(&answer),
+        ["claude@example.test", "party@example.test"],
+        "{answer}"
+    );
+}
+
+#[test]
+fn a_claude_shared_folder_no_instance_writes_stays_after_a_leftover() {
+    let fixture = Fixture::new();
+    write_claude(&fixture.home);
+    write_claude_login(
+        &fixture.home,
+        &fixture.home.join(".claude-t3/own"),
+        "44444444-4444-4444-4444-444444444444",
+        "own@example.test",
+    );
+    write_claude_login(
+        &fixture.home,
+        &fixture.home.join(".claude-t3/party"),
+        "33333333-3333-3333-3333-333333333333",
+        "party@example.test",
+    );
+    write_instances(&fixture.home, "claudeAgent", &["~/.claude-t3/own"]);
+
+    let answer = inventory(&fixture.home, &fixture.home.join(".ccs"), "claude");
+
+    assert_eq!(
+        order_of(&answer),
+        [
+            "own@example.test",
+            "party@example.test",
+            "claude@example.test"
+        ],
+        "{answer}"
+    );
+}
+
+fn order_of(answer: &Value) -> Vec<&str> {
+    answer["candidates"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|row| row["email"].as_str())
+        .collect()
 }
 
 #[test]

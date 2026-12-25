@@ -83,11 +83,29 @@ fn login(who: &str, refresh: &str) -> String {
     .to_string()
 }
 
+fn login_ended(who: &str, refresh: &str, ends: Option<i64>) -> String {
+    let mut value: Value = serde_json::from_str(&login(who, refresh)).unwrap();
+    if let Some(ends) = ends {
+        let claims = json!({
+            "email": format!("{who}@example.test"),
+            "sub": format!("subject-{who}"),
+            "iss": "https://auth.example.test",
+            "exp": ends,
+            "https://api.openai.com/auth": {
+                "chatgpt_account_id": format!("account-{who}"),
+                "chatgpt_user_id": format!("person-{who}"),
+                "chatgpt_plan_type": "pro",
+            },
+        });
+        value["tokens"]["access_token"] = json!(jwt(&claims));
+    }
+    value.to_string()
+}
+
 struct Computer {
     _scope: tempfile::TempDir,
     home: PathBuf,
 }
-
 impl Computer {
     fn new() -> Self {
         let scope = tempfile::tempdir().unwrap();
@@ -167,6 +185,71 @@ impl Computer {
         aac_test_support::t3_shadow_name(&self.home, sorts_before_the_shared_home, |bytes| {
             aac_core::sha256_hex(bytes)
         })
+    }
+
+    fn settings(&self, entries: Value) {
+        file(
+            &self.home.join(".t3/userdata/settings.json"),
+            &json!({"providerInstances": entries}).to_string(),
+        );
+    }
+
+    fn offered(&self, who: &str) -> Vec<Value> {
+        let answered = self.inventory();
+        let identity = self.pin(who);
+        answered["homes"]
+            .as_array()
+            .expect("the inventory answers every home of an instance")
+            .iter()
+            .filter(|home| {
+                home["offers"]
+                    .as_array()
+                    .expect("a home says whom it offers itself to")
+                    .iter()
+                    .any(|offer| offer["identity"] == identity && offer["needsSignIn"] == true)
+            })
+            .cloned()
+            .collect()
+    }
+
+    fn choose(&self, who: &str, key: &str) -> Value {
+        self.agent(
+            "codex-signin",
+            json!({"action":"prepare","jobId":JOB,"identity":self.pin(who),
+                "email":format!("{who}@example.test"),"homeKey":key}),
+        )
+    }
+
+    fn sign_in_at(&self, who: &str, key: &str) -> String {
+        let issued = login(who, "new");
+        file(&self.home.join("issued.json"), &issued);
+        let reply = self.choose(who, key);
+        assert_eq!(reply["status"], "ok", "{reply}");
+        let argv: Vec<String> = serde_json::from_value(reply["argv"].clone()).unwrap();
+        assert!(self.run_cli(argv));
+        let installed = self.agent(
+            "codex-signin",
+            json!({"action":"install","jobId":JOB,"identity":self.pin(who),
+                "email":format!("{who}@example.test"),"homeKey":key}),
+        );
+        assert_eq!(installed["status"], "ok", "{installed}");
+        issued
+    }
+
+    fn remember_the_refusal(&self, folder: &Path, ends: i64) {
+        use std::os::unix::ffi::OsStrExt;
+        let auth = folder.join("auth.json");
+        let resolved = std::fs::canonicalize(&auth).unwrap_or(auth);
+        let tag = aac_core::sha256_hex(resolved.as_os_str().as_bytes());
+        file(
+            &self
+                .home
+                .join(".ccs")
+                .join(format!("codex-renew-{}.json", &tag[..32])),
+            &json!({"version":1,"nextAttempt":0,"failures":0,"refusedEnd":ends,
+                "refusedLogin":"2026-12-14T00:00:00Z"})
+            .to_string(),
+        );
     }
 
     fn read_default(&self) -> String {
@@ -719,6 +802,198 @@ fn a_computer_without_codex_says_so() {
         json!({"status":"refused","code":"codex_missing"})
     );
     assert_eq!(computer.staged_homes(), 0);
+}
+
+#[test]
+fn a_signed_out_home_is_offered_only_to_an_instance_that_names_the_account() {
+    let computer = Computer::new();
+    let shadow = computer.shadow_name(false);
+    computer.t3_settings(&[(&shadow, "gmail work")]);
+    file(&computer.default_login(), &login("work", "shared-base"));
+
+    let offered = computer.offered("work");
+
+    assert!(offered.is_empty(), "{offered:?}");
+    let reply = computer.choose("work", &offered_key(&computer, "t3"));
+    assert_eq!(
+        reply,
+        json!({"status":"refused","code":"instance_missing"}),
+        "a home nobody claims takes no sign-in"
+    );
+}
+
+#[test]
+fn another_accounts_home_is_refused_by_the_agent_and_nothing_changes() {
+    let computer = Computer::new();
+    computer.settings(json!({
+        "codex_0": {"driver":"codex","displayName":"gmail work@example.test",
+            "config":{"homePath":"~/.codex-t3/gmail","shadowHomePath":"~/.codex-t3/gmail_new"}},
+        "codex_1": {"driver":"codex","displayName":"party other@example.test",
+            "config":{"homePath":"~/.codex-t3/party","shadowHomePath":"~/.codex-t3/party_new"}},
+    }));
+    computer.sign_in_instance("gmail", &login("work", "own"));
+    computer.sign_in_instance("party", &login("other", "own"));
+    let theirs = computer.offered("other");
+    assert_eq!(theirs.len(), 1, "{theirs:?}");
+    assert_eq!(theirs[0]["kind"], "t3", "{theirs:?}");
+
+    let reply = computer.choose("work", theirs[0]["key"].as_str().unwrap());
+
+    assert_eq!(
+        reply,
+        json!({"status":"refused","code":"instance_missing"}),
+        "{reply}"
+    );
+    assert_eq!(computer.staged_homes(), 0);
+    assert!(!computer.instance("party_new").join("auth.json").exists());
+    assert_eq!(computer.read_instance("party"), Some(login("other", "own")));
+
+    let mine = computer.offered("work");
+    assert_eq!(mine.len(), 1, "{mine:?}");
+    let issued = computer.sign_in_at("work", mine[0]["key"].as_str().unwrap());
+    assert_eq!(computer.read_instance("gmail_new"), Some(issued));
+    assert_eq!(computer.read_instance("party"), Some(login("other", "own")));
+}
+
+#[test]
+fn a_home_signed_in_again_before_the_click_takes_nothing_and_loses_nothing() {
+    for (who, text) in [
+        ("work", login("work", "again")),
+        ("stranger", login("stranger", "theirs")),
+    ] {
+        let computer = Computer::new();
+        computer.settings(json!({
+            "codex_0": {"driver":"codex","displayName":"gmail work@example.test",
+                "config":{"homePath":"~/.codex-t3/gmail","shadowHomePath":"~/.codex-t3/gmail_new"}},
+        }));
+        computer.sign_in_instance("gmail", &login("work", "own"));
+        let offered = computer.offered("work");
+        assert_eq!(offered.len(), 1, "{offered:?}");
+        computer.sign_in_instance("gmail_new", &text);
+
+        let reply = computer.choose("work", offered[0]["key"].as_str().unwrap());
+
+        assert_eq!(
+            reply["status"], "refused",
+            "signed in as {who} between the reading and the click: {reply}"
+        );
+        assert_eq!(computer.staged_homes(), 0);
+        assert_eq!(computer.read_instance("gmail_new"), Some(text));
+        assert_eq!(computer.read_instance("gmail"), Some(login("work", "own")));
+    }
+}
+
+#[test]
+fn a_login_that_ended_for_good_is_offered_where_it_sits_and_signed_in_there() {
+    let computer = Computer::new();
+    let shadow = computer.shadow_name(false);
+    computer.t3_settings(&[(&shadow, "gmail work@example.test")]);
+    computer.sign_in_instance(&shadow, &login("work", "shadow"));
+    file(
+        &computer.default_login(),
+        &login_ended("work", "", Some(1_600_000_000)),
+    );
+
+    let offered = computer.offered("work");
+
+    assert_eq!(offered.len(), 1, "{offered:?}");
+    assert_eq!(offered[0]["kind"], "terminal", "{offered:?}");
+    let issued = computer.sign_in_at("work", offered[0]["key"].as_str().unwrap());
+    assert_eq!(computer.read_default(), issued);
+    assert_eq!(
+        computer.read_instance(&shadow),
+        Some(login("work", "shadow")),
+        "the home the row reads stays byte for byte"
+    );
+}
+
+#[test]
+fn the_renewal_memory_decides_whether_an_ended_login_needs_a_sign_in() {
+    let computer = Computer::new();
+    let shadow = computer.shadow_name(false);
+    computer.t3_settings(&[(&shadow, "gmail work@example.test")]);
+    computer.sign_in_instance(&shadow, &login("work", "shadow"));
+    let ends = 1_600_000_000;
+    file(
+        &computer.default_login(),
+        &login_ended("work", "still-there", Some(ends)),
+    );
+    assert!(
+        computer.offered("work").is_empty(),
+        "a login Codex may still renew is left alone"
+    );
+
+    computer.remember_the_refusal(&computer.home.join(".codex"), ends * 1000);
+
+    let offered = computer.offered("work");
+    assert_eq!(offered.len(), 1, "{offered:?}");
+    assert_eq!(offered[0]["kind"], "terminal", "{offered:?}");
+}
+
+#[test]
+fn one_instance_with_one_home_offers_no_second_home() {
+    let computer = Computer::new();
+    computer.settings(
+        json!({"codex_0":{"driver":"codex","displayName":"work@example.test",
+        "config":{"homePath":"~/.codex-t3/only"}}}),
+    );
+    computer.sign_in_instance("only", &login("work", "own"));
+
+    assert!(computer.offered("work").is_empty());
+}
+
+#[test]
+fn an_instance_that_keeps_its_login_in_the_shared_base_comes_before_a_leftover_folder() {
+    let computer = Computer::new();
+    computer.settings(
+        json!({"codex_0":{"driver":"codex","displayName":"work@example.test",
+        "config":{"homePath":"~/.codex"}}}),
+    );
+    file(&computer.default_login(), &login("work", "shared-base"));
+    computer.sign_in_instance("gmail_bak", &login("work", "leftover"));
+
+    assert_eq!(computer.claimed_folder(), computer.home.join(".codex"));
+
+    let issued = computer.sign_in_anew();
+
+    assert_eq!(computer.read_default(), issued);
+    assert_eq!(
+        computer.read_instance("gmail_bak"),
+        Some(login("work", "leftover"))
+    );
+}
+
+#[test]
+fn a_shared_base_no_instance_writes_stays_after_a_leftover_folder() {
+    let computer = Computer::new();
+    let shadow = computer.shadow_name(false);
+    folder(&computer.home.join(".codex"));
+    folder(&computer.instance(&shadow));
+    computer.settings(
+        json!({"codex_0":{"driver":"codex","displayName":"work@example.test",
+        "config":{"homePath":"~/.codex","shadowHomePath":format!("~/.codex-t3/{shadow}")}}}),
+    );
+    file(&computer.default_login(), &login("work", "shared-base"));
+    computer.sign_in_instance("gmail_bak", &login("work", "leftover"));
+
+    assert_eq!(
+        computer.claimed_folder(),
+        computer.instance("gmail_bak"),
+        "a shared base every instance writes elsewhere comes last"
+    );
+}
+
+fn offered_key(computer: &Computer, kind: &str) -> String {
+    let homes = computer.inventory()["homes"].clone();
+    let wanted: Vec<Value> = homes
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|home| home["kind"] == kind)
+        .collect();
+    assert_eq!(wanted.len(), 1, "one {kind} home: {homes}");
+    wanted[0]["key"].as_str().unwrap().to_owned()
 }
 
 impl Computer {
