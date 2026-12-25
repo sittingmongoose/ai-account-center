@@ -140,19 +140,19 @@ fn candidates(model: &str) -> Vec<String> {
     list
 }
 
-fn direct(model: &str) -> Option<[f64; 4]> {
+fn direct(model: &str, at_ms: i64) -> Option<[f64; 4]> {
     let table = Table::get();
     if let Some(pricing) = table.direct(model) {
-        return Some(rates(&pricing.rates));
+        return Some(rates(&pricing.rates_at(at_ms)));
     }
     for candidate in candidates(model) {
         if let Some(pricing) = table.normalized(&candidate) {
-            return Some(rates(&pricing.rates));
+            return Some(rates(&pricing.rates_at(at_ms)));
         }
         if let Some(alias) = table.alias(&candidate)
             && let Some(pricing) = table.normalized(alias)
         {
-            return Some(rates(&pricing.rates));
+            return Some(rates(&pricing.rates_at(at_ms)));
         }
     }
     None
@@ -167,15 +167,18 @@ fn rates(rate: &crate::pricing::resolver::Rates) -> [f64; 4] {
     ]
 }
 
-/// `modelRates`: the rate CCS prices a model at, with where it came from.
-pub fn model_rates(model: &str) -> ModelRates {
+/// `modelRates`: the rate CCS prices a model at, with where it came from. `at_ms` is the moment the
+/// page names, so a model whose price changed is named at the price that holds now.
+pub fn model_rates(model: &str, at_ms: i64) -> ModelRates {
     let text = model.trim();
     if text.is_empty() {
         return named(FALLBACK_RATES, "fallback");
     }
-    let found = direct(text).or_else(|| {
+    let found = direct(text, at_ms).or_else(|| {
         let stripped = strip_provider(text);
-        (stripped != text).then(|| direct(stripped)).flatten()
+        (stripped != text)
+            .then(|| direct(stripped, at_ms))
+            .flatten()
     });
     if let Some(found) = found {
         return named(found, "builtin");
@@ -187,7 +190,7 @@ pub fn model_rates(model: &str) -> ModelRates {
     for candidate in candidates(text) {
         for (key, pricing) in Table::get().normalized_entries() {
             if candidate.ends_with(key.as_str()) {
-                return named(rates(&pricing.rates), "builtin");
+                return named(rates(&pricing.rates_at(at_ms)), "builtin");
             }
         }
     }
@@ -215,8 +218,11 @@ pub struct Reconciled {
 }
 
 /// `reconcile`: the row's token counts at its model's rates.
-pub fn reconcile(row: &Map<String, Value>) -> Reconciled {
-    let rates = model_rates(row.get("model").and_then(Value::as_str).unwrap_or(""));
+pub fn reconcile(row: &Map<String, Value>, at_ms: i64) -> Reconciled {
+    let rates = model_rates(
+        row.get("model").and_then(Value::as_str).unwrap_or(""),
+        at_ms,
+    );
     let num = |key: &str| {
         row.get(key)
             .and_then(Value::as_f64)
@@ -249,6 +255,9 @@ pub fn reconcile(row: &Map<String, Value>) -> Reconciled {
 mod tests {
     use super::*;
 
+    /// A December afternoon: the price of the day these rows were read.
+    const NOW: i64 = 1_797_724_800_000;
+
     #[test]
     fn the_rates_are_the_pages_mirror() {
         for (model, rates, source) in [
@@ -264,7 +273,7 @@ mod tests {
             ("", FALLBACK_RATES, "fallback"),
             ("  ", FALLBACK_RATES, "fallback"),
         ] {
-            let got = model_rates(model);
+            let got = model_rates(model, NOW);
             assert_eq!(
                 [got.input, got.output, got.cache_write, got.cache_read],
                 rates,
@@ -286,7 +295,7 @@ mod tests {
             ("gpt-6.1-sol", [2.0, 10.0, 2.5, 0.1]),
             ("gpt-6-luna", [0.1, 0.5, 0.125, 0.01]),
         ] {
-            let got = model_rates(model);
+            let got = model_rates(model, NOW);
             assert_eq!(
                 [got.input, got.output, got.cache_write, got.cache_read],
                 rates,
@@ -294,20 +303,23 @@ mod tests {
             );
             assert_eq!(got.source, "builtin", "modelRates({model:?}).source");
         }
-        assert_eq!(model_rates("muse-wonder-full-1.0").source, "fallback");
+        assert_eq!(model_rates("muse-wonder-full-1.0", NOW).source, "fallback");
     }
 
     #[test]
     fn the_date_and_effort_suffixes_price_at_the_model() {
-        assert_eq!(model_rates("claude-opus-4-7-20260101").source, "builtin");
         assert_eq!(
-            model_rates("claude-opus-4-7").input,
-            model_rates("claude-opus-4-7-20260101").input
+            model_rates("claude-opus-4-7-20260101", NOW).source,
+            "builtin"
         );
-        assert_eq!(model_rates("anthropic/claude-sonnet-4-6").input, 3.0);
         assert_eq!(
-            model_rates("claude-opus-4-7-high").input,
-            model_rates("claude-opus-4-7").input
+            model_rates("claude-opus-4-7", NOW).input,
+            model_rates("claude-opus-4-7-20260101", NOW).input
+        );
+        assert_eq!(model_rates("anthropic/claude-sonnet-4-6", NOW).input, 3.0);
+        assert_eq!(
+            model_rates("claude-opus-4-7-high", NOW).input,
+            model_rates("claude-opus-4-7", NOW).input
         );
     }
 }

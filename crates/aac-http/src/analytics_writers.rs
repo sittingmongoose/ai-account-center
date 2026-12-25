@@ -77,7 +77,7 @@ struct QuotaState {
 
 struct ResolverPricing {
     resolver: Mutex<aac_views::pricing::Resolver>,
-    resolved: Mutex<HashMap<(String, Option<String>), PricingResolution>>,
+    resolved: Mutex<HashMap<(String, Option<String>, i64), PricingResolution>>,
 }
 
 impl ResolverPricing {
@@ -90,8 +90,8 @@ impl ResolverPricing {
 }
 
 impl Pricing for ResolverPricing {
-    fn resolve(&self, model: &str, provider: Option<&str>) -> PricingResolution {
-        let key = (model.to_owned(), provider.map(str::to_owned));
+    fn resolve(&self, model: &str, provider: Option<&str>, at: i64) -> PricingResolution {
+        let key = (model.to_owned(), provider.map(str::to_owned), at);
         if let Some(found) = self
             .resolved
             .lock()
@@ -101,7 +101,7 @@ impl Pricing for ResolverPricing {
             return found.clone();
         }
         let mut resolver = self.resolver.lock().unwrap_or_else(|p| p.into_inner());
-        let resolution = resolver.get_model_pricing_with_source(model, provider, None);
+        let resolution = resolver.get_model_pricing_with_source(model, provider, None, at);
         let rates = resolution.pricing.rates;
         let found = PricingResolution {
             rates: Rates {
@@ -3660,7 +3660,12 @@ mod tests {
     fn grok_turn_activity(turn: Value) -> Value {
         struct Rated;
         impl Pricing for Rated {
-            fn resolve(&self, _model: &str, _provider: Option<&str>) -> PricingResolution {
+            fn resolve(
+                &self,
+                _model: &str,
+                _provider: Option<&str>,
+                _at: i64,
+            ) -> PricingResolution {
                 PricingResolution {
                     rates: Rates {
                         input: 3.0,

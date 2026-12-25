@@ -19,6 +19,58 @@ fn rates_of(row: &Value) -> Option<Rates> {
     })
 }
 
+/// The price that holds at `at_ms` over a row's segments, in ascending order of their moments: a
+/// segment holds from its moment until the next one, and the segment with no moment holds before
+/// all of them.
+pub fn holds_at(segments: &[(Option<i64>, Rates)], at_ms: i64) -> Rates {
+    let none = Rates {
+        input_per_million: 0.0,
+        output_per_million: 0.0,
+        cache_creation_per_million: 0.0,
+        cache_read_per_million: 0.0,
+    };
+    let mut chosen = segments.first().map_or(none, |(_, rates)| *rates);
+    for (from, rates) in segments {
+        if from.is_none_or(|from| from <= at_ms) {
+            chosen = *rates;
+        }
+    }
+    chosen
+}
+
+/// The price that holds at `at_ms` when a models.dev row states the newest price of a table row
+/// that carries dated prices: models.dev holds only the newest price, so a row whose input and
+/// output are that price is it, and it holds from its moment; before it the earlier price holds.
+/// A models.dev row with other numbers is a reseller's own price and is left alone.
+pub fn dated_price_of(row: &Pricing, dev: Rates, at_ms: i64) -> Option<Rates> {
+    let newest = (*row.segments.last()?).1;
+    (row.segments.len() > 1
+        && newest.input_per_million == dev.input_per_million
+        && newest.output_per_million == dev.output_per_million)
+        .then(|| row.rates_at(at_ms))
+}
+
+fn dated_rates(row: &Value) -> Vec<(i64, Rates)> {
+    let mut dated: Vec<(i64, Rates)> = row
+        .get("ratesFrom")
+        .and_then(Value::as_array)
+        .map(|entries| {
+            entries
+                .iter()
+                .filter_map(|entry| {
+                    let from = entry
+                        .get("from")
+                        .and_then(Value::as_str)
+                        .and_then(aac_num::ecma::parse_instant)?;
+                    Some((from, rates_of(entry)?))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    dated.sort_by_key(|(from, _)| *from);
+    dated
+}
+
 /// The parsed table. Entry parse failures (impossible for the generated file) are skipped the way
 /// a TS reader would skip a malformed row, and the parity corpus catches any real drift.
 pub struct Table {
@@ -38,8 +90,17 @@ fn parse_pricing(value: &Value) -> Option<Pricing> {
                 .filter_map(|(name, rates)| Some((name.clone(), rates_of(rates)?)))
                 .collect::<Vec<(String, Rates)>>()
         });
+    let base = rates_of(value)?;
+    let mut segments = vec![(None, base)];
+    segments.extend(
+        dated_rates(value)
+            .into_iter()
+            .map(|(from, rates)| (Some(from), rates)),
+    );
+    let latest = segments.last().map_or(base, |(_, rates)| *rates);
     Some(Pricing {
-        rates: rates_of(value)?,
+        rates: latest,
+        segments,
         service_tiers,
     })
 }

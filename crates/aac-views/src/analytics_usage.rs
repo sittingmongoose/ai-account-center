@@ -300,7 +300,13 @@ pub struct Split {
 
 /// `modelSplit`: the server's own split when it reconciles, else the tokens at the listed rate when they add up,
 /// else token shares of what is logged.
-pub fn model_split(row: &Map<String, Value>, tok: Tok, total: f64, known: Option<f64>) -> Split {
+pub fn model_split(
+    row: &Map<String, Value>,
+    tok: Tok,
+    total: f64,
+    known: Option<f64>,
+    at_ms: i64,
+) -> Split {
     let shares = || Tok {
         input: if total > 0.0 {
             tok.input / total * known.unwrap_or(0.0)
@@ -324,8 +330,11 @@ pub fn model_split(row: &Map<String, Value>, tok: Tok, total: f64, known: Option
         },
     };
     if !row.contains_key("rates") {
-        let reconciled = analytics_model_rates::reconcile(row);
-        let rate = model_rates(row.get("model").and_then(Value::as_str).unwrap_or(""));
+        let reconciled = analytics_model_rates::reconcile(row, at_ms);
+        let rate = model_rates(
+            row.get("model").and_then(Value::as_str).unwrap_or(""),
+            at_ms,
+        );
         let listed = (rate.source != "fallback").then(|| Rate {
             input: rate.input,
             output: rate.output,
@@ -1026,7 +1035,7 @@ pub(crate) fn activity_data_with_hours(
                 && row.get("rates").is_none()
                 && row.get("costByType").is_none();
             let nl = if legacy {
-                if est.is_some() && model_rates(model).source == "fallback" {
+                if est.is_some() && model_rates(model, now).source == "fallback" {
                     est.unwrap_or(0.0)
                 } else {
                     0.0
@@ -1035,7 +1044,13 @@ pub(crate) fn activity_data_with_hours(
                 not_logged_part(Some(row), est)
             };
             let logged = est.map(|est| (est - nl).max(0.0));
-            let split = model_split(row.as_object().expect("a model row"), tok, total, logged);
+            let split = model_split(
+                row.as_object().expect("a model row"),
+                tok,
+                total,
+                logged,
+                now,
+            );
             models.push(Model {
                 model: model.to_owned(),
                 provider: provider.to_owned(),

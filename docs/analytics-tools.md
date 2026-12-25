@@ -180,9 +180,19 @@ Devin is an Analytics tool (`analyticsTools` and `activitySources`), so its hour
 count in the totals, the model list and the day chart on every computer. Its
 rows carry no route and Devin is not a dashboard provider, so `toolProviders`
 has no entry for it and the rows are reported under Other, as any usage no
-provider claims. Its models (`swe-2-1-max`, `swe-2-1-high`) have no listed rate,
-so their cost is "not logged", never zero and never a guessed price; totals that
-include them say partial.
+provider claims. Its models (`swe-2-1-max`, `swe-2-1-high`) are the table's
+`swe-2-1` row, so their cost is a listed rate: $0.50 per million input, $2.50
+output and $0.05 cache read through the end of January 30, 2027 Pacific time,
+and $2.00 / $10.00 / $0.20 from that day on. A model with no listed rate is "not
+logged", never zero and never a guessed price; totals that include one say
+partial.
+
+A price that changed is chosen by the hour, not by the reading: every cost is
+the listed rate that held at the hour its tokens belong to, so a month that
+spans a change is right on both sides of it and a record filed later costs what
+it would have cost on its own day. A model whose price is dated in the table
+(`swe-2-1` on January 31, 2027; Gemini 3.8 Flash on January 1, 2027) reads the
+same way in filing, reimport, backfill and the hours the page prices itself.
 
 A dashboard from before Devin was an Analytics tool reads the same store: the
 Devin hours stay there and are only left out of its totals again.

@@ -108,7 +108,7 @@ struct AsTyped {
 
 struct Flat;
 impl Pricing for Flat {
-    fn resolve(&self, _model: &str, _provider: Option<&str>) -> PricingResolution {
+    fn resolve(&self, _model: &str, _provider: Option<&str>, _at: i64) -> PricingResolution {
         PricingResolution {
             rates: Rates {
                 input: 3.0,

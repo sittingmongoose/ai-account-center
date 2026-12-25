@@ -493,7 +493,12 @@ mod tests {
     struct FixturePricing;
 
     impl Pricing for FixturePricing {
-        fn resolve(&self, _model: &str, _provider: Option<&str>) -> collect::PricingResolution {
+        fn resolve(
+            &self,
+            _model: &str,
+            _provider: Option<&str>,
+            _at: i64,
+        ) -> collect::PricingResolution {
             collect::PricingResolution {
                 rates: collect::Rates {
                     input: 1.0,

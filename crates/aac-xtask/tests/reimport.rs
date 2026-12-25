@@ -542,9 +542,10 @@ impl aac_store::collect::Pricing for TestPricing {
         &self,
         model: &str,
         provider: Option<&str>,
+        at: i64,
     ) -> aac_store::collect::PricingResolution {
         let mut resolver = self.resolver.lock().unwrap_or_else(|p| p.into_inner());
-        let resolution = resolver.get_model_pricing_with_source(model, provider, None);
+        let resolution = resolver.get_model_pricing_with_source(model, provider, None, at);
         let rates = resolution.pricing.rates;
         aac_store::collect::PricingResolution {
             rates: aac_store::collect::Rates {

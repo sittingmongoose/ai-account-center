@@ -13,7 +13,7 @@ const KIND_BACKFILL: &str = "backfill";
 pub struct Unpriced;
 
 impl Pricing for Unpriced {
-    fn resolve(&self, _model: &str, _provider: Option<&str>) -> PricingResolution {
+    fn resolve(&self, _model: &str, _provider: Option<&str>, _at: i64) -> PricingResolution {
         PricingResolution {
             rates: Rates {
                 input: 0.0,

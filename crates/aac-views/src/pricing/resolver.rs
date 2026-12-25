@@ -42,10 +42,49 @@ impl Rates {
 /// `ModelPricing`: rates plus the optional per-service-tier overrides.
 #[derive(Clone, Debug)]
 pub struct Pricing {
-    /// The base rates.
+    /// The rates of the newest segment the row carries; a lookup asks [`Pricing::rates_at`].
     pub rates: Rates,
+    /// The row's price segments in ascending order of their moments, the endless one first.
+    pub segments: Vec<(Option<i64>, Rates)>,
     /// `serviceTiers`, in table order.
     pub service_tiers: Option<Vec<(String, Rates)>>,
+}
+
+impl Pricing {
+    /// A price that has never changed.
+    pub fn one_price(rates: Rates) -> Pricing {
+        Pricing {
+            rates,
+            segments: vec![(None, rates)],
+            service_tiers: None,
+        }
+    }
+
+    /// The rates that hold at `at_ms`, the moment of the use the tokens belong to.
+    pub fn rates_at(&self, at_ms: i64) -> Rates {
+        super::table::holds_at(&self.segments, at_ms)
+    }
+
+    /// The segments in the shape the facts table carries them, oldest first.
+    pub fn segments_value(&self) -> Value {
+        Value::Array(
+            self.segments
+                .iter()
+                .map(|(from, rates)| match rates_value(rates) {
+                    Value::Object(mut row) => {
+                        row.insert(
+                            "at".into(),
+                            from.map_or(Value::Null, |ms| {
+                                Value::Number(serde_json::Number::from(ms))
+                            }),
+                        );
+                        Value::Object(row)
+                    }
+                    _ => unreachable!("rates_value builds an object"),
+                })
+                .collect(),
+        )
+    }
 }
 
 /// Which table supplied the rates.
@@ -166,15 +205,12 @@ impl AnalyticsRates {
 }
 
 fn unknown_model_pricing() -> Pricing {
-    Pricing {
-        rates: Rates {
-            input_per_million: 3.0,
-            output_per_million: 15.0,
-            cache_creation_per_million: 3.75,
-            cache_read_per_million: 0.3,
-        },
-        service_tiers: None,
-    }
+    Pricing::one_price(Rates {
+        input_per_million: 3.0,
+        output_per_million: 15.0,
+        cache_creation_per_million: 3.75,
+        cache_read_per_million: 0.3,
+    })
 }
 
 /// `stripProviderPrefix` (`model-pricing.ts`): everything after the first `/`.
@@ -357,6 +393,7 @@ fn apply_service_tier(pricing: Pricing, tier: Option<&str>) -> Pricing {
     }) {
         Some(rates) => Pricing {
             rates,
+            segments: pricing.segments,
             service_tiers: pricing.service_tiers,
         },
         None => pricing,
@@ -365,6 +402,29 @@ fn apply_service_tier(pricing: Pricing, tier: Option<&str>) -> Pricing {
 
 struct ModelsDevMatch {
     rates: Rates,
+}
+
+/// A row models.dev carries: that list holds only the newest price, so a row that states the
+/// newest price of a table row carrying dated prices is that price and holds from its moment;
+/// before it the table's earlier price holds. Any other row is a reseller's own price, which the
+/// table does not date and which therefore holds at every moment.
+fn models_dev_resolution(table: &Table, model: &str, dev: Rates, at: i64) -> Resolution {
+    if let Some(row) = ccs_static_pricing(table, model)
+        && let Some(rates) = super::table::dated_price_of(&row, dev, at)
+    {
+        return Resolution {
+            pricing: Pricing {
+                rates,
+                segments: row.segments,
+                service_tiers: row.service_tiers,
+            },
+            source: Source::Builtin,
+        };
+    }
+    Resolution {
+        pricing: Pricing::one_price(dev),
+        source: Source::ModelsDev,
+    }
 }
 
 /// The TS module surface over one cache file: every lookup reads the cache (memoised on the
@@ -412,7 +472,13 @@ impl Resolver {
         found.map(|(_, _, rates)| ModelsDevMatch { rates })
     }
 
-    fn resolve_base_pricing(&mut self, model: &str, provider: Option<&str>) -> Resolution {
+    fn resolve_base_pricing(&mut self, model: &str, provider: Option<&str>, at: i64) -> Resolution {
+        let mut resolution = self.pick_base_pricing(model, provider, at);
+        resolution.pricing.rates = resolution.pricing.rates_at(at);
+        resolution
+    }
+
+    fn pick_base_pricing(&mut self, model: &str, provider: Option<&str>, at: i64) -> Resolution {
         let table = Table::get();
         if has_provider_context(model, provider) {
             if let Some(pricing) = ccs_policy_override_pricing(table, model) {
@@ -425,13 +491,7 @@ impl Resolver {
                 && (!found.rates.all_zero()
                     || ccs_static_pricing(table, model).is_none_or(|maker| maker.rates.all_zero()))
             {
-                return Resolution {
-                    pricing: Pricing {
-                        rates: found.rates,
-                        service_tiers: None,
-                    },
-                    source: Source::ModelsDev,
-                };
+                return models_dev_resolution(table, model, found.rates, at);
             }
         }
         if let Some(pricing) = ccs_static_pricing(table, model) {
@@ -441,13 +501,7 @@ impl Resolver {
             };
         }
         if let Some(found) = self.resolve_models_dev(model, provider) {
-            return Resolution {
-                pricing: Pricing {
-                    rates: found.rates,
-                    service_tiers: None,
-                },
-                source: Source::ModelsDev,
-            };
+            return models_dev_resolution(table, model, found.rates, at);
         }
         for candidate in lookup_candidates(model) {
             for (key, pricing) in table.normalized_entries() {
@@ -471,8 +525,9 @@ impl Resolver {
         model: &str,
         provider: Option<&str>,
         service_tier: Option<&str>,
+        at: i64,
     ) -> Resolution {
-        let resolved = self.resolve_base_pricing(model, provider);
+        let resolved = self.resolve_base_pricing(model, provider, at);
         Resolution {
             pricing: apply_service_tier(resolved.pricing, service_tier),
             source: resolved.source,
@@ -485,8 +540,9 @@ impl Resolver {
         &mut self,
         model: &str,
         provider: Option<&str>,
+        at: i64,
     ) -> Option<AnalyticsRates> {
-        let resolution = self.get_model_pricing_with_source(model, provider, None);
+        let resolution = self.get_model_pricing_with_source(model, provider, None, at);
         let rates = AnalyticsRates {
             input_per_million: resolution.pricing.rates.input_per_million,
             output_per_million: resolution.pricing.rates.output_per_million,
@@ -511,13 +567,14 @@ impl Resolver {
         &mut self,
         model: &str,
         provider: Option<&str>,
+        at: i64,
     ) -> Option<AnalyticsRates> {
-        let key = format!("{}\0{model}", provider.unwrap_or(""));
+        let key = format!("{}\0{model}\0{at}", provider.unwrap_or(""));
         if !self.analytics_memo.contains_key(&key) {
             if self.analytics_memo.len() >= 4096 {
                 self.analytics_memo.clear();
             }
-            let value = self.default_account_analytics_pricing(model, provider);
+            let value = self.default_account_analytics_pricing(model, provider, at);
             self.analytics_memo.insert(key.clone(), value);
         }
         self.analytics_memo.get(&key).cloned().flatten()
@@ -526,7 +583,12 @@ impl Resolver {
     /// The pricing facts table the owned Analytics read consumes: `model\0route` → the analytics
     /// rates row (or null), built over the store dictionary's models and routes the way
     /// `rust-analytics-owned-input.ts` forwards them today.
-    pub fn facts_table(&mut self, models: &[String], routes: &[String]) -> Map<String, Value> {
+    pub fn facts_table(
+        &mut self,
+        models: &[String],
+        routes: &[String],
+        at: i64,
+    ) -> Map<String, Value> {
         let mut table = Map::new();
         for model in models {
             for route in routes
@@ -535,10 +597,21 @@ impl Resolver {
                 .chain(std::iter::once(None))
             {
                 let key = format!("{model}\0{}", route.unwrap_or(""));
-                let value = self
-                    .default_account_analytics_pricing(model, route)
-                    .map(|rates| rates.to_value())
-                    .unwrap_or(Value::Null);
+                let resolved = self.get_model_pricing_with_source(model, route, None, at);
+                let rates = resolved.pricing.rates;
+                let mut value = AnalyticsRates {
+                    input_per_million: rates.input_per_million,
+                    output_per_million: rates.output_per_million,
+                    cache_creation_per_million: rates.cache_creation_per_million,
+                    cache_read_per_million: rates.cache_read_per_million,
+                    source: resolved.source.as_str().to_owned(),
+                }
+                .to_value();
+                if resolved.pricing.segments.len() > 1
+                    && let Value::Object(row) = &mut value
+                {
+                    row.insert("holdsFrom".into(), resolved.pricing.segments_value());
+                }
                 table.insert(key, value);
             }
         }
@@ -552,9 +625,10 @@ impl Resolver {
         model: &str,
         provider: Option<&str>,
         service_tier: Option<&str>,
+        at: i64,
     ) -> f64 {
         let rates = self
-            .get_model_pricing_with_source(model, provider, service_tier)
+            .get_model_pricing_with_source(model, provider, service_tier, at)
             .pricing
             .rates;
         (usage[0] / 1_000_000.0) * rates.input_per_million
@@ -587,6 +661,8 @@ impl Resolver {
 mod tests {
     use super::*;
 
+    const DECEMBER: i64 = 1_797_724_800_000;
+
     fn cacheless() -> Resolver {
         let root = tempfile::tempdir().expect("tempdir");
         Resolver::over(root.path().join("no-cache.json"))
@@ -595,14 +671,21 @@ mod tests {
     #[test]
     fn the_analytics_memo_repeats_answers_and_survives_the_cap() {
         let mut resolver = cacheless();
-        let first = resolver.memoised_default_account_analytics_pricing("claude-opus-4-6", None);
-        let second = resolver.memoised_default_account_analytics_pricing("claude-opus-4-6", None);
+        let first =
+            resolver.memoised_default_account_analytics_pricing("claude-opus-4-6", None, DECEMBER);
+        let second =
+            resolver.memoised_default_account_analytics_pricing("claude-opus-4-6", None, DECEMBER);
         assert_eq!(first, second);
         assert!(first.is_some());
         for i in 0..5000 {
-            resolver.memoised_default_account_analytics_pricing(&format!("model-{i}"), None);
+            resolver.memoised_default_account_analytics_pricing(
+                &format!("model-{i}"),
+                None,
+                DECEMBER,
+            );
         }
-        let again = resolver.memoised_default_account_analytics_pricing("claude-opus-4-6", None);
+        let again =
+            resolver.memoised_default_account_analytics_pricing("claude-opus-4-6", None, DECEMBER);
         assert_eq!(again, first);
     }
 
@@ -611,19 +694,19 @@ mod tests {
         let mut resolver = cacheless();
         assert_eq!(
             resolver
-                .get_model_pricing_with_source("claude-sonnet-4-5", None, None)
+                .get_model_pricing_with_source("claude-sonnet-4-5", None, None, DECEMBER)
                 .source,
             Source::Builtin
         );
         assert_eq!(
             resolver
-                .get_model_pricing_with_source("claude-sonnet-4-5", Some(""), None)
+                .get_model_pricing_with_source("claude-sonnet-4-5", Some(""), None, DECEMBER)
                 .source,
             Source::Builtin
         );
         assert_eq!(
             resolver
-                .get_model_pricing_with_source("anthropic/claude-sonnet-4-5", None, None)
+                .get_model_pricing_with_source("anthropic/claude-sonnet-4-5", None, None, DECEMBER)
                 .source,
             Source::Builtin
         );
@@ -720,7 +803,7 @@ mod tests {
         cases
             .iter()
             .filter_map(|(model, route, expected)| {
-                let found = resolver.get_model_pricing_with_source(model, *route, None);
+                let found = resolver.get_model_pricing_with_source(model, *route, None, DECEMBER);
                 let rates = found.pricing.rates;
                 let got = [
                     rates.input_per_million,
@@ -833,7 +916,8 @@ mod tests {
             ("union-alpha", "zai-coding-plan"),
             ("hungerg-free", "opencode-go"),
         ] {
-            let found = resolver.get_model_pricing_with_source(model, Some(provider), None);
+            let found =
+                resolver.get_model_pricing_with_source(model, Some(provider), None, DECEMBER);
             assert!(found.pricing.rates.all_zero(), "{model}: {found:?}");
             assert_eq!(found.source, Source::ModelsDev, "{model}");
         }
@@ -861,7 +945,7 @@ mod tests {
             "grok-4.8",
             "a-model-nobody-lists",
         ] {
-            let found = resolver.get_model_pricing_with_source(model, None, None);
+            let found = resolver.get_model_pricing_with_source(model, None, None, DECEMBER);
             assert_eq!(found.source, Source::Fallback, "{model}");
         }
         assert_eq!(

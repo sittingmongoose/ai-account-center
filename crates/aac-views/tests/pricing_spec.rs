@@ -10,6 +10,10 @@ use serde_json::{Map, Value};
 use std::path::Path;
 use std::sync::Mutex;
 
+/// The moment the corpus' answers were recorded at: the December the table's then-current prices
+/// held in, after the one dated change of that month and before the next one.
+const CORPUS_MOMENT: i64 = 1_797_724_800_000;
+
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Corpus {
@@ -147,6 +151,7 @@ fn lookups_are_byte_equal() {
             &case.model,
             case.provider.as_deref(),
             case.service_tier.as_deref(),
+            CORPUS_MOMENT,
         );
         assert_eq!(
             text(&resolution.to_value()),
@@ -155,7 +160,7 @@ fn lookups_are_byte_equal() {
             case.name
         );
         let analytics = resolver
-            .default_account_analytics_pricing(&case.model, case.provider.as_deref())
+            .default_account_analytics_pricing(&case.model, case.provider.as_deref(), CORPUS_MOMENT)
             .map(|rates| rates.to_value())
             .unwrap_or(Value::Null);
         assert_eq!(text(&analytics), case.analytics, "{}: analytics", case.name);
@@ -165,6 +170,7 @@ fn lookups_are_byte_equal() {
                 &case.model,
                 case.provider.as_deref(),
                 case.service_tier.as_deref(),
+                CORPUS_MOMENT,
             );
             let cost = serde_json::Number::from_f64(cost).expect("finite cost");
             assert_eq!(text(&Value::Number(cost)), *expected, "{}: cost", case.name);
@@ -248,7 +254,7 @@ fn facts_tables_are_byte_equal() {
         let root = tempfile::tempdir().expect("tempdir");
         install_fixture(&corpus, root.path(), &Some(case.fixture.clone()), 123.0);
         let mut resolver = Resolver::over(root.path().join("models-dev-registry-cache.json"));
-        let table = resolver.facts_table(&case.models, &case.routes);
+        let table = resolver.facts_table(&case.models, &case.routes, CORPUS_MOMENT);
         assert_eq!(text(&Value::Object(table)), case.table, "{}", case.name);
     }
 }

@@ -112,12 +112,12 @@ fn parse(args: &[String]) -> Result<Options> {
 
 struct Pricer {
     resolver: Mutex<aac_views::pricing::Resolver>,
-    resolved: Mutex<HashMap<(String, Option<String>), PricingResolution>>,
+    resolved: Mutex<HashMap<(String, Option<String>, i64), PricingResolution>>,
 }
 
 impl Pricing for Pricer {
-    fn resolve(&self, model: &str, provider: Option<&str>) -> PricingResolution {
-        let key = (model.to_owned(), provider.map(str::to_owned));
+    fn resolve(&self, model: &str, provider: Option<&str>, at: i64) -> PricingResolution {
+        let key = (model.to_owned(), provider.map(str::to_owned), at);
         if let Some(found) = self
             .resolved
             .lock()
@@ -127,7 +127,7 @@ impl Pricing for Pricer {
             return found.clone();
         }
         let mut resolver = self.resolver.lock().unwrap_or_else(|p| p.into_inner());
-        let resolution = resolver.get_model_pricing_with_source(model, provider, None);
+        let resolution = resolver.get_model_pricing_with_source(model, provider, None, at);
         let rates = resolution.pricing.rates;
         let found = PricingResolution {
             rates: Rates {

@@ -1020,7 +1020,7 @@ fn scanner_messages_sum_to_their_hour_cells() {
 
     struct Flat;
     impl Pricing for Flat {
-        fn resolve(&self, _model: &str, _provider: Option<&str>) -> PricingResolution {
+        fn resolve(&self, _model: &str, _provider: Option<&str>, _at: i64) -> PricingResolution {
             PricingResolution {
                 rates: Rates {
                     input: 1.0,

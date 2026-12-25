@@ -33,7 +33,7 @@ struct FixturePricing {
 }
 
 impl Pricing for FixturePricing {
-    fn resolve(&self, model: &str, provider: Option<&str>) -> PricingResolution {
+    fn resolve(&self, model: &str, provider: Option<&str>, _at: i64) -> PricingResolution {
         let key = format!("{model}\u{0}{}", provider.unwrap_or(""));
         self.facts.get(&key).cloned().unwrap_or(PricingResolution {
             rates: Rates {

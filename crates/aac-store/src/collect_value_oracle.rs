@@ -207,12 +207,13 @@ pub fn cells_from_compact(
         let slot = slots.remove(&id).expect("ordered slot");
         let route = slot.cell["route"].as_str().unwrap_or("").to_string();
         let model_raw = slot.cell["modelRaw"].as_str().unwrap_or("").to_string();
-        let key = format!("{route}\u{0}{model_raw}");
+        let key = format!("{route}\u{0}{model_raw}\u{0}{id}");
         let resolved = cache
             .entry(key)
             .or_insert_with(|| {
                 let provider = if route.is_empty() { None } else { Some(route.as_str()) };
-                pricing.resolve(&model_raw, provider)
+                let at = slot.cell["hour"].as_str().and_then(parse_instant);
+                pricing.resolve(&model_raw, provider, at.unwrap_or(0))
             })
             .clone();
         let rates = resolved.rates;
@@ -251,12 +252,61 @@ struct SessionBucket {
     models: Vec<(String, Map<String, Value>)>,
     logged: HashMap<String, f64>,
     unlogged: HashMap<String, [f64; 4]>,
+    last: HashMap<String, i64>,
     first_ms: i64,
     last_ms: i64,
     target: Option<String>,
 }
 
-pub fn aggregate_sessions(rows: &[Value], pricing: &dyn Pricing) -> Vec<Value> {
+#[derive(Default)]
+struct OracleHours {
+    cost: f64,
+    tokens: [f64; 4],
+    fallback: f64,
+}
+
+fn unlogged_by_hour(hourly: &[Value], pricing: &dyn Pricing, into: &mut HashMap<(String, String), OracleHours>) {
+    for row in hourly {
+        let entry = &row["entry"];
+        if entry["costUsd"].as_f64().is_some_and(|cost| cost > 0.0) {
+            continue;
+        }
+        let session = entry["sessionId"].as_str().unwrap_or("");
+        if session.is_empty() {
+            continue;
+        }
+        let Some(at) = entry["timestamp"].as_str().and_then(parse_instant) else {
+            continue;
+        };
+        let provider = normalize_provider(entry["provider"].as_str().or_else(|| entry["target"].as_str()));
+        let model_name = entry["model"].as_str().unwrap_or("").to_string();
+        let model_key = format!("{}\u{0}{model_name}", provider.as_deref().unwrap_or(""));
+        let tokens = [
+            count(&entry["inputTokens"]) as f64,
+            count(&entry["outputTokens"]) as f64,
+            count(&entry["cacheCreationTokens"]) as f64,
+            count(&entry["cacheReadTokens"]) as f64,
+        ];
+        let resolution = pricing.resolve(&model_name, provider.as_deref(), at);
+        let rates = resolution.rates;
+        let listed = (tokens[0] / 1_000_000.0) * rates.input
+            + (tokens[1] / 1_000_000.0) * rates.output
+            + (tokens[2] / 1_000_000.0) * rates.cache_creation
+            + (tokens[3] / 1_000_000.0) * rates.cache_read;
+        let priced = into.entry((session.to_string(), model_key)).or_default();
+        priced.cost += listed;
+        if resolution.source == "fallback" {
+            priced.fallback += listed;
+        }
+        for (total, value) in priced.tokens.iter_mut().zip(tokens) {
+            *total += value;
+        }
+    }
+}
+
+pub fn aggregate_sessions(rows: &[Value], hourly: &[Value], pricing: &dyn Pricing) -> Vec<Value> {
+    let mut by_hour: HashMap<(String, String), OracleHours> = HashMap::new();
+    unlogged_by_hour(hourly, pricing, &mut by_hour);
     let mut order: Vec<String> = Vec::new();
     let mut sessions: HashMap<String, SessionBucket> = HashMap::new();
     for row in rows {
@@ -287,6 +337,7 @@ pub fn aggregate_sessions(rows: &[Value], pricing: &dyn Pricing) -> Vec<Value> {
                     models: Vec::new(),
                     logged: HashMap::new(),
                     unlogged: HashMap::new(),
+                    last: HashMap::new(),
                     first_ms: first,
                     last_ms: last,
                     target: row["target"].as_str().map(str::to_string),
@@ -302,6 +353,8 @@ pub fn aggregate_sessions(rows: &[Value], pricing: &dyn Pricing) -> Vec<Value> {
         let provider = normalize_provider(row["provider"].as_str().or_else(|| row["target"].as_str()));
         let model_name = row["model"].as_str().unwrap_or("").to_string();
         let model_key = format!("{}\u{0}{model_name}", provider.as_deref().unwrap_or(""));
+        let per_model_last = bucket.last.entry(model_key.clone()).or_insert(last);
+        *per_model_last = (*per_model_last).max(last);
         if !bucket.models.iter().any(|(k, _)| k == &model_key) {
             let mut model = Map::new();
             model.insert("modelName".into(), json!(model_name));
@@ -338,7 +391,7 @@ pub fn aggregate_sessions(rows: &[Value], pricing: &dyn Pricing) -> Vec<Value> {
             }
         }
     }
-    let mut cache: HashMap<String, PricingResolution> = HashMap::new();
+    let mut cache: HashMap<(String, i64), PricingResolution> = HashMap::new();
     let mut out: Vec<Value> = Vec::new();
     for session_id in order {
         let bucket = sessions.remove(&session_id).expect("ordered bucket");
@@ -346,20 +399,35 @@ pub fn aggregate_sessions(rows: &[Value], pricing: &dyn Pricing) -> Vec<Value> {
         for (model_key, mut model) in bucket.models {
             let model_name = model["modelName"].as_str().unwrap_or("").to_string();
             let provider = model.get("provider").and_then(Value::as_str);
+            let priced = by_hour.get(&(session_id.clone(), model_key.clone()));
+            let last_ms = bucket.last.get(&model_key).copied().unwrap_or(bucket.last_ms);
+            let mut unlogged = bucket.unlogged.get(&model_key).copied().unwrap_or([0.0; 4]);
+            let mut cost = bucket.logged.get(&model_key).copied().unwrap_or(0.0);
+            let mut fallback = 0.0;
+            if let Some(priced) = priced {
+                cost += priced.cost;
+                fallback += priced.fallback;
+                for (pending, done) in unlogged.iter_mut().zip(priced.tokens) {
+                    *pending = (*pending - done).max(0.0);
+                }
+            }
             let resolved = cache
-                .entry(model_key.clone())
-                .or_insert_with(|| pricing.resolve(&model_name, provider))
+                .entry((model_key.clone(), last_ms))
+                .or_insert_with(|| pricing.resolve(&model_name, provider, last_ms))
                 .clone();
             let rates = resolved.rates;
-            let [input, output, write, read] = bucket.unlogged.get(&model_key).copied().unwrap_or([0.0; 4]);
+            let [input, output, write, read] = unlogged;
             let listed = (input / 1_000_000.0) * rates.input
                 + (output / 1_000_000.0) * rates.output
                 + (write / 1_000_000.0) * rates.cache_creation
                 + (read / 1_000_000.0) * rates.cache_read;
-            let cost = bucket.logged.get(&model_key).copied().unwrap_or(0.0) + listed;
+            cost += listed;
+            if resolved.source == "fallback" {
+                fallback += listed;
+            }
             model.insert("cost".into(), json!(cost));
-            if resolved.source == "fallback" && listed > 0.0 {
-                model.insert("fallbackCost".into(), json!(listed));
+            if fallback > 0.0 {
+                model.insert("fallbackCost".into(), json!(fallback));
             }
             breakdowns.push(Value::Object(model));
         }
@@ -425,7 +493,7 @@ pub fn worker_from_scan(
         })
         .collect();
     let (cells, future) = cells_from_compact(&keyed_compact, kind, true, now, pricing);
-    let session = aggregate_sessions(&to_session_aggregates(srows), pricing);
+    let session = aggregate_sessions(&to_session_aggregates(srows), &keyed_compact, pricing);
     let mut result = Map::new();
     result.insert("hourly".into(), json!([]));
     result.insert("cells".into(), Value::Array(cells));
@@ -444,7 +512,7 @@ mod parity {
 
     struct Fixture;
     impl Pricing for Fixture {
-        fn resolve(&self, model: &str, provider: Option<&str>) -> PricingResolution {
+        fn resolve(&self, model: &str, provider: Option<&str>, _at: i64) -> PricingResolution {
             let known = model.starts_with("gpt") || provider == Some("anthropic");
             PricingResolution {
                 rates: Rates {

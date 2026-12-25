@@ -821,7 +821,10 @@ impl StoreHost {
         }
         let ccs_dir = self.boot.dir.parent().unwrap_or(&self.boot.dir);
         let mut resolver = aac_views::pricing::Resolver::new(ccs_dir);
-        let table = resolver.facts_table(&models, &routes);
+        let at = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |since| since.as_millis() as i64);
+        let table = resolver.facts_table(&models, &routes, at);
         Ok(Value::Object(table).to_string())
     }
 

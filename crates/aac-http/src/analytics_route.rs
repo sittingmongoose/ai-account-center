@@ -317,7 +317,7 @@ fn compose_mode(
             let resolver = guard
                 .entry(root.to_path_buf())
                 .or_insert_with(|| aac_views::pricing::Resolver::new(root));
-            resolver.facts_table(&names("models"), &names("routes"))
+            resolver.facts_table(&names("models"), &names("routes"), now as i64)
         };
         drop(models);
         let table = aac_providers::analytics_provider_table()

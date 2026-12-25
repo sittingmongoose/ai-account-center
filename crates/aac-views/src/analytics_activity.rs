@@ -107,6 +107,10 @@ fn time(value: f64) -> R<i64> {
         Err(Decline::Date)
     }
 }
+fn moment_of(row: &Object, key: &str) -> R<i64> {
+    ecma::parse_instant(text(row.get(key))?).ok_or(Decline::Date)
+}
+
 fn iso(ms: f64) -> R<String> {
     ecma::to_iso_string(time(ms)?).ok_or(Decline::Date)
 }
@@ -514,6 +518,7 @@ struct Rates {
     cache_creation: f64,
     cache_read: f64,
     source: String,
+    holds_from: Vec<(Option<i64>, crate::pricing::resolver::Rates)>,
 }
 pub(crate) struct Pricing {
     rates: HashMap<String, Option<Rates>>,
@@ -544,14 +549,26 @@ impl Pricing {
                     cache_creation: rate("cacheCreationPerMillion")?,
                     cache_read: rate("cacheReadPerMillion")?,
                     source: text(row.get("source"))?.to_owned(),
+                    holds_from: holds_from(row)?,
                 }),
             );
         }
         Ok(Self { rates })
     }
-    fn lookup(&self, model: &str, provider: Option<&str>) -> R<Option<Rates>> {
+    fn lookup(&self, model: &str, provider: Option<&str>, at_ms: i64) -> R<Option<Rates>> {
         let key = format!("{model}\0{}", provider.unwrap_or(""));
-        self.rates.get(&key).cloned().ok_or(Decline::Unsupported)
+        let found = self.rates.get(&key).cloned().ok_or(Decline::Unsupported)?;
+        Ok(found.map(|mut rates| {
+            if !rates.holds_from.is_empty() {
+                let chosen = crate::pricing::table::holds_at(&rates.holds_from, at_ms);
+                rates.input = chosen.input_per_million;
+                rates.output = chosen.output_per_million;
+                rates.cache_creation = chosen.cache_creation_per_million;
+                rates.cache_read = chosen.cache_read_per_million;
+                rates.holds_from.clear();
+            }
+            rates
+        }))
     }
     fn value(rates: &Rates) -> Value {
         json!({
@@ -564,6 +581,37 @@ impl Pricing {
     }
 }
 
+fn holds_from(row: &Object) -> R<Vec<(Option<i64>, crate::pricing::resolver::Rates)>> {
+    let Some(entries) = row.get("holdsFrom").and_then(Value::as_array) else {
+        return Ok(Vec::new());
+    };
+    let mut segments = Vec::with_capacity(entries.len());
+    for entry in entries {
+        let entry = obj(Some(entry))?;
+        let rate = |field: &str| -> R<f64> {
+            let n = num(entry.get(field))?;
+            if n >= 0.0 {
+                Ok(n)
+            } else {
+                Err(Decline::Number)
+            }
+        };
+        segments.push((
+            match entry.get("at") {
+                None | Some(Value::Null) => None,
+                Some(_) => Some(time(num(entry.get("at"))?)?),
+            },
+            crate::pricing::resolver::Rates {
+                input_per_million: rate("inputPerMillion")?,
+                output_per_million: rate("outputPerMillion")?,
+                cache_creation_per_million: rate("cacheCreationPerMillion")?,
+                cache_read_per_million: rate("cacheReadPerMillion")?,
+            },
+        ));
+    }
+    Ok(segments)
+}
+
 struct SourceData {
     provider: String,
     data: Vec<WorkerResult>,
@@ -574,9 +622,19 @@ struct WorkerResult {
     session: Vec<Object>,
 }
 
-fn listed(pricing: &Pricing, route: &str, model: &str, tokens: [f64; 4]) -> R<(f64, f64)> {
+fn listed(
+    pricing: &Pricing,
+    route: &str,
+    model: &str,
+    tokens: [f64; 4],
+    at_ms: i64,
+) -> R<(f64, f64)> {
     let resolved = pricing
-        .lookup(model, if route.is_empty() { None } else { Some(route) })?
+        .lookup(
+            model,
+            if route.is_empty() { None } else { Some(route) },
+            at_ms,
+        )?
         .ok_or(Decline::Unsupported)?;
     let cost = (tokens[0] / 1e6) * resolved.input
         + (tokens[1] / 1e6) * resolved.output
@@ -642,7 +700,7 @@ fn range_to_sources(
         };
         let (cost, fallback) = match cost_nano {
             None => {
-                let priced = listed(pricing, &route, &model, tokens)?;
+                let priced = listed(pricing, &route, &model, tokens, time(bucket)?)?;
                 let logged = logged_nano.unwrap_or(0.0) / 1e9;
                 if logged > 0.0 { (logged, 0.0) } else { priced }
             }
@@ -1358,7 +1416,7 @@ struct PricedBreakdowns {
     models: Vec<PricedModel>,
 }
 
-fn price_breakdowns(row: &Object, pricing: &Pricing) -> R<PricedBreakdowns> {
+fn price_breakdowns(row: &Object, pricing: &Pricing, at_ms: i64) -> R<PricedBreakdowns> {
     let row_values = totals(row);
     let mut covered = Accumulator::new();
     let mut sum = [0.0f64; 4];
@@ -1378,9 +1436,11 @@ fn price_breakdowns(row: &Object, pricing: &Pricing) -> R<PricedBreakdowns> {
         let name = valid_model_name(breakdown.get("modelName")).map(str::to_owned);
         let rates = match &name {
             None => None,
-            Some(name) => {
-                pricing.lookup(name, breakdown.get("provider").and_then(Value::as_str))?
-            }
+            Some(name) => pricing.lookup(
+                name,
+                breakdown.get("provider").and_then(Value::as_str),
+                at_ms,
+            )?,
         };
         let list_rate = rates.as_ref().filter(|rates| rates.source != "fallback");
         let parts = list_rate.map(|rate| {
@@ -1942,7 +2002,7 @@ fn project(
                     tools.push(result.tool.clone());
                 }
                 let date = date_of(epoch, &mut dates)?;
-                let priced = price_breakdowns(hour, options.pricing)?;
+                let priced = price_breakdowns(hour, options.pricing, time(epoch)?)?;
                 let mut values = Accumulator::new();
                 values.add_values(&totals(hour));
                 values.add_parts(priced.parts.as_ref());
@@ -2273,7 +2333,11 @@ fn project(
         let Some(key) = aac_core::SessionKey::published(&tool, session_id) else {
             continue;
         };
-        let priced = price_breakdowns(session, options.pricing)?;
+        let priced = price_breakdowns(
+            session,
+            options.pricing,
+            moment_of(session, "lastActivity")?,
+        )?;
         let mut values = Accumulator::new();
         values.add_values(&totals(session));
         values.add_parts(priced.parts.as_ref());
