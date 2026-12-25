@@ -94,6 +94,8 @@ pub struct CollectionError {
     pub failure_code: Option<&'static str>,
     /// Optional bounded retry-after seconds.
     pub retry_after: Option<f64>,
+    /// Whether the provider rejected the credential itself rather than the request.
+    pub credential_rejected: bool,
 }
 
 /// Injectable HTTP transport for additional-provider quota endpoints.
@@ -595,7 +597,7 @@ fn plan_candidates(
                 StoredCredential::Plan(json!({
                     "secret": key,
                     "source": "OpenCode",
-                    "credential": "key",
+                    "credential": "opencode_key",
                     "email": null,
                     "expires": null
                 })),
@@ -638,7 +640,7 @@ fn plan_candidates(
             StoredCredential::Plan(json!({
                 "secret": secret,
                 "source": "OMP",
-                "credential": if kind == "api_key" { "key" } else { "sign_in" },
+                "credential": if kind == "api_key" { "omp_key" } else { "sign_in" },
                 "email": row.data.get("email").and_then(email_address),
                 "expires": expires
             })),
@@ -655,7 +657,7 @@ fn plan_candidates(
                 StoredCredential::Plan(json!({
                     "secret": secret,
                     "source": "User environment",
-                    "credential": "key",
+                    "credential": "environment_key",
                     "email": null,
                     "expires": null
                 })),
@@ -808,12 +810,11 @@ pub fn inventory_with(
     }
 }
 
-fn credential_word(credential: &Value) -> Option<&'static str> {
-    match credential.get("credential").and_then(Value::as_str) {
-        Some("key") => Some("key"),
-        Some("sign_in") => Some("sign_in"),
-        _ => None,
-    }
+fn credential_word(credential: &Value) -> Option<&str> {
+    credential
+        .get("credential")
+        .and_then(Value::as_str)
+        .filter(|word| aac_core::usage_words::refusal_sentence(word).is_some())
 }
 
 fn failure_value(code: &str, retry: Option<f64>) -> Value {
@@ -829,6 +830,7 @@ fn failure_value(code: &str, retry: Option<f64>) -> Value {
 
 fn account_mismatch_err() -> CollectionError {
     CollectionError {
+        credential_rejected: false,
         status: "unavailable",
         message: "The saved account identity could not be verified.",
         failure_code: Some("account_mismatch"),
@@ -855,6 +857,7 @@ async fn muse_identity(
         PlanHttpBody::Json(v) => v,
         PlanHttpBody::Text(_) => {
             return Err(CollectionError {
+                credential_rejected: false,
                 status: "error",
                 message: "The usage service is unavailable or returned an invalid response.",
                 failure_code: None,
@@ -872,6 +875,7 @@ async fn muse_identity(
     }
     if payload.get("is_subs_active") == Some(&Value::Bool(false)) {
         return Err(CollectionError {
+            credential_rejected: false,
             status: "unavailable",
             message: "The subscription is inactive.",
             failure_code: Some("inactive_subscription"),
@@ -1091,6 +1095,7 @@ async fn collect_plan(
         match client.request(url, &headers, None, false).await? {
             PlanHttpBody::Json(v) => Ok(v),
             PlanHttpBody::Text(_) => Err(CollectionError {
+                credential_rejected: false,
                 status: "error",
                 message: "The usage service is unavailable or returned an invalid response.",
                 failure_code: None,
@@ -1148,7 +1153,7 @@ async fn collect_plan(
         ProviderId::OpencodeGo => {
             let installation = &sha256_hex(home.to_string_lossy().as_bytes())[..32];
             let payload = get_json(
-                "https://opencode.ai/zen/go/v1/usage",
+                crate::quota::OPENCODE_GO_URL,
                 vec![
                     ("Authorization".into(), format!("Bearer {secret}")),
                     (
@@ -1339,6 +1344,11 @@ async fn collect_inner(
                     "provider_error"
                 });
             let mut fail = failure_value(code, error.retry_after);
+            if error.credential_rejected
+                && let Some(word) = credential_word(cred_val)
+            {
+                fail["refusedCredential"] = json!(word);
+            }
             if provider_id == ProviderId::Cursor
                 && let Some(obj) = fail.as_object_mut()
             {

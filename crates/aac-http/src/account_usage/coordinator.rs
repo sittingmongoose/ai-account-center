@@ -1975,7 +1975,7 @@ impl FailoverCoordinator {
 }
 
 fn is_credential_word(word: &str) -> bool {
-    matches!(word, "key" | "sign_in")
+    aac_core::usage_words::refusal_sentence(word).is_some()
 }
 
 fn rate_limit_message(message: &str) -> bool {
@@ -2168,10 +2168,10 @@ impl FailoverCoordinator {
         let refused = state.refused_credential.as_deref();
         let message_for = |code: &str| -> Option<&'static str> {
             match code {
-                "needs_sign_in" if refused == Some("key") => {
-                    Some("The provider no longer accepts this key; add a new key in Settings.")
-                }
-                "needs_sign_in" => Some("Sign in again on the configured source to refresh usage."),
+                "needs_sign_in" => Some(
+                    aac_core::usage_words::refusal_sentence(refused.unwrap_or_default())
+                        .unwrap_or("Sign in again on the configured source to refresh usage."),
+                ),
                 "no_browser_cookie" => {
                     Some("Connect a browser quota session for the configured account.")
                 }
@@ -4909,7 +4909,7 @@ mod tests {
      {
         for (refused, expected) in [
             (
-                Some("key"),
+                Some("settings_key"),
                 "The provider no longer accepts this key; add a new key in Settings.",
             ),
             (
@@ -5030,7 +5030,7 @@ mod tests {
         let url = stand_in_refusal(body);
         let (status, raw) = refused_answer(&url);
         assert_eq!(status, 403);
-        let words = aac_agent::refusal("https://opencode.ai/zen/go/v1/usage", status, &raw)
+        let words = aac_agent::refusal(aac_agent::OPENCODE_GO_URL, status, &raw)
             .expect("the stand-in's 403 is a refusal");
         assert_eq!(words.failure_code, Some("inactive_subscription"));
         assert_eq!(words.status, "error");
@@ -5062,6 +5062,7 @@ mod tests {
         assert_eq!(candidate["selectors"][0], "discover");
 
         let replay = PlanReplay(aac_agent::failover_additional::CollectionError {
+            credential_rejected: words.credential_rejected,
             status: words.status,
             message: words.message,
             failure_code: words.failure_code,

@@ -1055,6 +1055,7 @@ async fn additional_cursor_new_tiers_legacy_tiers_email_conflict_and_rate_limit(
         Ok(json!({"membershipType": "pro"})),
         Ok(json!({"individualUsage": {"plan": {"used": 10, "limit": 100}}})),
         Err(CollectionError {
+            credential_rejected: false,
             status: "error",
             message: "private",
             failure_code: Some("rate_limited"),
@@ -1107,6 +1108,7 @@ async fn additional_plans_kimi_zai_opencode_go_and_qwen() {
     let client_zai = MockPlanTransport::json_replies(vec![
         Ok(json!({"data": {"limits": [{"type": "TOKENS_LIMIT", "percentage": 15}]}})),
         Err(CollectionError {
+            credential_rejected: false,
             status: "error",
             message: "private",
             failure_code: Some("rate_limited"),
@@ -2267,6 +2269,7 @@ async fn additional_cursor_all_plans_resets_and_optional_failures() {
     let client_primary_fail = MockPlanTransport::json_replies(vec![
         Ok(json!({"membershipType": "ultra"})),
         Err(CollectionError {
+            credential_rejected: false,
             status: "error",
             message: "down",
             failure_code: Some("rate_limited"),
@@ -2338,6 +2341,7 @@ async fn additional_plans_kimi_zai_go_qwen_edge_cases() {
     .candidates[0]
         .clone();
     let go_403 = MockPlanTransport::json_replies(vec![Err(CollectionError {
+        credential_rejected: false,
         status: "error",
         message: "OpenCode Go usage access is unavailable",
         failure_code: Some("provider_error"),
@@ -3079,6 +3083,7 @@ async fn a_refused_key_says_it_is_a_key_from_every_store_and_a_refused_login_say
         },
     );
     let refused_words = || CollectionError {
+        credential_rejected: false,
         status: "needs_sign_in",
         message: "The saved credential was rejected by the usage service.",
         failure_code: Some("needs_sign_in"),
@@ -3122,12 +3127,12 @@ async fn a_refused_key_says_it_is_a_key_from_every_store_and_a_refused_login_say
     assert_eq!(
         seen,
         vec![
-            ("Dashboard key".to_owned(), "key".to_owned()),
-            ("OMP".to_owned(), "key".to_owned()),
+            ("Dashboard key".to_owned(), "settings_key".to_owned()),
+            ("OMP".to_owned(), "omp_key".to_owned()),
             ("OMP".to_owned(), "sign_in".to_owned()),
-            ("OpenCode".to_owned(), "key".to_owned()),
+            ("OpenCode".to_owned(), "opencode_key".to_owned()),
         ],
-        "a key from auth.json, OMP, the environment or Settings is a key; a login is a login"
+        "each key names the place it lives; a login is a login"
     );
 }
 
@@ -3148,6 +3153,7 @@ async fn a_candidate_that_does_not_say_which_credential_it_holds_leaves_the_word
         "_credential": {"secret": "sk-opencode-go-fixture-gggggggg", "source": "Older agent"}
     });
     let refused = MockPlanTransport::json_replies(vec![Err(CollectionError {
+        credential_rejected: false,
         status: "needs_sign_in",
         message: "The saved credential was rejected by the usage service.",
         failure_code: Some("needs_sign_in"),

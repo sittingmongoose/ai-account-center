@@ -5,6 +5,7 @@ mod failure;
 mod ids;
 mod json;
 pub mod signin;
+pub mod usage_words;
 mod wire;
 
 #[allow(dead_code, clippy::unwrap_used)]

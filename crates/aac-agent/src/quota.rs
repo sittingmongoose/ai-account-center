@@ -72,11 +72,20 @@ impl Http for Client {
             .and_then(|h| h.to_str().ok())
             .map(str::to_owned);
         let mut body = Vec::new();
-        while let Some(chunk) = response.chunk().await.map_err(|_| ())? {
-            let take = chunk.len().min(CAP + 1 - body.len());
-            body.extend_from_slice(&chunk[..take]);
-            if body.len() > CAP {
-                break;
+        if status == 403 || (200..=299).contains(&status) {
+            loop {
+                match response.chunk().await {
+                    Ok(Some(chunk)) => {
+                        let take = chunk.len().min(CAP + 1 - body.len());
+                        body.extend_from_slice(&chunk[..take]);
+                        if body.len() > CAP {
+                            break;
+                        }
+                    }
+                    Ok(None) => break,
+                    Err(_) if status == 403 => break,
+                    Err(_) => return Err(()),
+                }
             }
         }
         Ok(Response {
@@ -757,10 +766,11 @@ fn retry(value: Option<&str>, now: f64) -> f64 {
         PLAN_RETRY_AFTER.ceiling_s as f64,
     )
 }
-/// The OpenCode Go usage address (`console/go.mdx`).
 pub(crate) const OPENCODE_GO_URL: &str = "https://opencode.ai/zen/go/v1/usage";
 /// The words one refused usage request carries.
 pub struct Refusal {
+    /// Whether the provider rejected the credential itself rather than the request.
+    pub credential_rejected: bool,
     /// The status a refused reading takes.
     pub status: &'static str,
     /// The one sentence the account's row shows.
@@ -783,36 +793,42 @@ fn entitlement_error(body: &[u8]) -> bool {
 pub fn refusal(url: &str, status: u16, body: &[u8]) -> Option<Refusal> {
     match status {
         401 => Some(Refusal {
+            credential_rejected: true,
             status: "needs_sign_in",
             message: "The saved credential was rejected by the usage service.",
             failure_code: None,
             retry_after: false,
         }),
         403 if entitlement_error(body) => Some(Refusal {
+            credential_rejected: false,
             status: "error",
             message: "The configured account subscription is inactive.",
             failure_code: Some("inactive_subscription"),
             retry_after: false,
         }),
         403 if url == OPENCODE_GO_URL => Some(Refusal {
+            credential_rejected: false,
             status: "error",
             message: "OpenCode Go usage access is unavailable; the saved key's sign-in status could not be verified.",
             failure_code: Some("provider_error"),
             retry_after: false,
         }),
         403 => Some(Refusal {
+            credential_rejected: false,
             status: "needs_sign_in",
             message: "The saved account cannot access this plan's usage.",
             failure_code: None,
             retry_after: false,
         }),
         429 => Some(Refusal {
+            credential_rejected: false,
             status: "error",
             message: "The usage service asked to slow down; try again later.",
             failure_code: Some("rate_limited"),
             retry_after: true,
         }),
         300..=399 | 400.. => Some(Refusal {
+            credential_rejected: false,
             status: "error",
             message: "The usage service could not complete the request.",
             failure_code: None,
@@ -1141,7 +1157,7 @@ async fn run_inner(args: &Value) -> Result<Value, Failure> {
             ],
         ),
         _ => (
-            "https://opencode.ai/zen/go/v1/usage",
+            OPENCODE_GO_URL,
             vec![
                 ("Authorization", bearer.as_str()),
                 ("x-opencode-session", session.as_str()),
@@ -1605,6 +1621,10 @@ mod refusal_tests {
         let words = refusal(OPENCODE_GO_URL, 403, ENTITLEMENT.as_bytes()).expect("a refusal");
         assert_eq!(words.failure_code, Some("inactive_subscription"));
         assert!(!words.retry_after);
+        assert!(
+            !words.credential_rejected,
+            "an ended plan is not a rejected credential"
+        );
         let elsewhere = refusal(
             "https://api.kimi.com/coding/v1/usages",
             403,
@@ -1652,6 +1672,18 @@ mod refusal_tests {
     #[test]
     fn a_401_still_names_the_rejected_credential_and_a_429_still_asks_to_slow_down() {
         let rejected = read(401, "").expect_err("a refused reading");
+        assert!(
+            refusal(OPENCODE_GO_URL, 401, b"")
+                .expect("a refusal")
+                .credential_rejected,
+            "the provider rejected the credential itself"
+        );
+        assert!(
+            !refusal(OPENCODE_GO_URL, 403, b"")
+                .expect("a refusal")
+                .credential_rejected,
+            "a 403 is not proof of a dead key"
+        );
         assert_eq!(rejected["status"], "needs_sign_in");
         assert_eq!(
             rejected["message"],
@@ -1823,13 +1855,7 @@ mod rev1_quota_body {
             endpoint: Some(serve(status, extra, body)),
         };
         let started = Instant::now();
-        let answer = run(fetch_body(
-            &client,
-            "https://opencode.ai/zen/go/v1/usage",
-            &[],
-            0,
-            None,
-        ));
+        let answer = run(fetch_body(&client, OPENCODE_GO_URL, &[], 0, None));
         println!("elapsed {:?}", started.elapsed());
         answer.expect_err("refused")
     }

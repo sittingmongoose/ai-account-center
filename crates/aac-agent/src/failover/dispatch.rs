@@ -342,9 +342,24 @@ const FAILURES: &[&str] = &[
     "inactive_subscription",
 ];
 pub(super) fn failure(code: &str, candidate: &Value, retry: &Value) -> Value {
-    let mut out = json!({"version":1,"action":"collect","candidate":candidate,"sample":null,"failureCode":if FAILURES.contains(&code){code}else{"unavailable"}});
+    failure_from(code, candidate, retry, &Value::Null)
+}
+pub(super) fn failure_from(code: &str, candidate: &Value, retry: &Value, source: &Value) -> Value {
+    let code = if FAILURES.contains(&code) {
+        code
+    } else {
+        "unavailable"
+    };
+    let mut out = json!({"version":1,"action":"collect","candidate":candidate,"sample":null,"failureCode":code});
     if number(retry, true).is_some_and(|n| n <= 86400.0) {
         out["retryAfterSeconds"] = retry.clone();
+    }
+    if code == "needs_sign_in"
+        && let Some(word) = source["refusedCredential"]
+            .as_str()
+            .filter(|word| aac_core::usage_words::refusal_sentence(word).is_some())
+    {
+        out["refusedCredential"] = json!(word);
     }
     out
 }
@@ -354,11 +369,16 @@ pub(super) fn same(a: &Value, b: &Value) -> bool {
         .all(|k| a[k] == b[k])
 }
 pub(super) fn changed(result: &Value) -> Value {
-    let mut out = failure("source_changed", &Value::Null, &Value::Null);
+    let mut out = failure_from("source_changed", &Value::Null, &Value::Null, result);
     if result["failureCode"] == "rate_limited"
         || result["failureCode"] == "source_changed" && result["rateLimited"] == true
     {
-        out = failure("source_changed", &Value::Null, &result["retryAfterSeconds"]);
+        out = failure_from(
+            "source_changed",
+            &Value::Null,
+            &result["retryAfterSeconds"],
+            result,
+        );
         out["rateLimited"] = json!(true);
     }
     out
@@ -371,9 +391,9 @@ pub(super) fn unverified(result: &Value) -> Value {
             .as_str()
             .filter(|c| FAILURES.contains(c))
         {
-            failure(code, &Value::Null, &result["retryAfterSeconds"])
+            failure_from(code, &Value::Null, &result["retryAfterSeconds"], result)
         } else {
-            failure("unavailable", &Value::Null, &Value::Null)
+            failure_from("unavailable", &Value::Null, &Value::Null, result)
         }
     }
 }
@@ -385,12 +405,12 @@ pub(super) fn finish(
     now: i64,
 ) -> Value {
     if !result.is_object() {
-        return failure("invalid_response", public, &Value::Null);
+        return failure_from("invalid_response", public, &Value::Null, result);
     }
     let quota = sample(&result["sample"], provider, platform, now);
     let mut out = if !result["failureCode"].is_null() {
         let code = result["failureCode"].as_str().unwrap_or("unavailable");
-        let mut out = failure(code, public, &result["retryAfterSeconds"]);
+        let mut out = failure_from(code, public, &result["retryAfterSeconds"], result);
         if code == "source_changed" && result["rateLimited"] == true {
             out["rateLimited"] = json!(true);
         }
@@ -414,7 +434,7 @@ pub(super) fn finish(
         }
         out
     } else {
-        failure("invalid_response", public, &Value::Null)
+        failure_from("invalid_response", public, &Value::Null, result)
     };
     if ["muse", "cursor"].contains(&provider)
         && let (Some(plan), Some(at)) = (
@@ -1067,6 +1087,7 @@ mod rev1_dispatch {
 
     fn refused() -> CollectionError {
         CollectionError {
+            credential_rejected: false,
             status: "needs_sign_in",
             message: "The saved credential was rejected by the usage service.",
             failure_code: None,
@@ -1092,6 +1113,7 @@ mod rev1_dispatch {
             "collector: {collected}"
         );
         let (_, limited) = through_dispatch(CollectionError {
+            credential_rejected: false,
             status: "error",
             message: "The usage service asked to slow down; try again later.",
             failure_code: Some("rate_limited"),
