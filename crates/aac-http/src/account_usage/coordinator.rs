@@ -5024,44 +5024,6 @@ mod tests {
         }
     }
 
-    struct Agent {
-        inventory: Value,
-        reply: Option<Value>,
-    }
-
-    struct AgentDeps(Arc<Mutex<Agent>>);
-
-    impl FailoverDeps for AgentDeps {
-        fn transport<'a>(
-            &'a self,
-            _host: &'a UsageHost,
-            request: &'a Value,
-        ) -> Pin<Box<dyn Future<Output = Result<Value, ()>> + Send + 'a>> {
-            let state = Arc::clone(&self.0);
-            let request = request.clone();
-            Box::pin(async move {
-                let agent = state.lock().unwrap_or_else(|e| e.into_inner());
-                if request["action"] == "inventory" {
-                    return Ok(agent.inventory.clone());
-                }
-                let Some(reply) = agent.reply.clone() else {
-                    return Ok(
-                        json!({"version":1,"action":"collect","sample":Value::Null,"failureCode":"provider_error"}),
-                    );
-                };
-                let mut reply = reply;
-                reply["candidate"] = request["candidate"].clone();
-                Ok(reply)
-            })
-        }
-        fn hosts<'a>(&'a self) -> Pin<Box<dyn Future<Output = Vec<UsageHost>> + Send + 'a>> {
-            Box::pin(async { Vec::new() })
-        }
-        fn now(&self) -> f64 {
-            1_791_979_200_000.0
-        }
-    }
-
     #[tokio::test]
     async fn a_stand_in_403_entitlement_answer_reaches_the_page_sentence_through_the_collector() {
         let body = r#"{"type":"error","error":{"type":"EntitlementError","message":"OpenCode Go subscription required."}}"#;
@@ -5120,26 +5082,14 @@ mod tests {
         assert_eq!(reply["failureCode"], "inactive_subscription", "{reply}");
         assert_eq!(reply["sample"], Value::Null, "{reply}");
 
-        let mut public = serde_json::Map::new();
-        for field in [
-            "locator",
-            "selectors",
-            "identity",
-            "revision",
-            "email",
-            "plan",
-        ] {
-            public.insert(field.to_owned(), candidate[field].clone());
-        }
-        let agent = Arc::new(Mutex::new(Agent {
-            inventory: json!({"version":1,"action":"inventory","candidates":[Value::Object(public)]}),
+        let state = Arc::new(Mutex::new(Refused {
+            now: 1_791_979_200_000.0,
             reply: Some(reply),
         }));
         let ccs = tempfile::tempdir().expect("account root");
         let coordinator =
-            FailoverCoordinator::new(Arc::new(AgentDeps(Arc::clone(&agent))), collection_owners());
-        let mut target = peek_target(ccs.path().to_path_buf());
-        target.primary_sources[0].selector = "discover".to_owned();
+            FailoverCoordinator::new(Arc::new(Refusing(Arc::clone(&state))), collection_owners());
+        let target = peek_target(ccs.path().to_path_buf());
         let template = json!({
             "id": "opencode-go:acct:2e034ec2", "provider": "opencode-go",
             "providerLabel": "OpenCode Go", "label": "OpenCode Go key",
