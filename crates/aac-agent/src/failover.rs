@@ -1166,6 +1166,97 @@ pub(crate) fn codex_login_facts(home: &Path, ccs: &Path) -> Option<Vec<Value>> {
     )
 }
 
+/// The key a browser may name one home back by: a digest of the folder, never the folder itself.
+fn home_key(folder: &Path) -> String {
+    digest(&json!([
+        "codex-home",
+        folder.to_string_lossy().replace('\\', "/")
+    ]))
+}
+
+fn home_login(folder: &Path) -> Option<String> {
+    let raw = present(&folder.join("auth.json"), CORE_CAP, false)
+        .filter(|bytes| !codex_login_damaged(bytes))
+        .and_then(|bytes| object(&bytes, CORE_CAP))?;
+    let login = codex_principal(&raw)?;
+    Some(identity_key("codex", &login.binding))
+}
+
+/// Every home a Codex instance in T3's settings names, with the account of the instance that names
+/// it and the account the home itself holds. A home a signed-out instance names has no account of
+/// its own; it is only listed under the instance's account.
+pub(crate) struct InstanceHome {
+    pub(crate) key: String,
+    pub(crate) folder: PathBuf,
+    pub(crate) terminal: bool,
+    pub(crate) identity: Option<String>,
+    pub(crate) account: Option<String>,
+}
+
+pub(crate) fn instance_homes(home: &Path, ccs: &Path) -> Option<Vec<InstanceHome>> {
+    if !cfg!(target_os = "linux")
+        || !home.is_absolute()
+        || !ccs.is_absolute()
+        || !proof::ascii(&home.to_string_lossy())
+        || !proof::ascii(&ccs.to_string_lossy())
+    {
+        return None;
+    }
+    proof::scope_opt(|| {
+        let terminal_home = home.join(".codex");
+        let mut out = Vec::new();
+        for instance in t3_instances(home, ccs, "codex") {
+            if out.len() >= 256 {
+                break;
+            }
+            let account = instance
+                .homes
+                .iter()
+                .filter(|folder| folder.starts_with(home))
+                .find_map(|folder| home_login(folder));
+            for folder in instance
+                .homes
+                .iter()
+                .filter(|folder| folder.starts_with(home))
+            {
+                out.push(InstanceHome {
+                    key: home_key(folder),
+                    folder: folder.clone(),
+                    terminal: *folder == terminal_home,
+                    identity: home_login(folder),
+                    account: account.clone(),
+                });
+            }
+        }
+        out
+    })
+}
+
+/// The homes as the inventory answers them: no path, and only what a page may name back.
+pub(crate) fn codex_instance_homes(home: &Path, ccs: &Path) -> Option<Vec<Value>> {
+    Some(
+        instance_homes(home, ccs)?
+            .into_iter()
+            .map(|home| {
+                json!({
+                    "key": home.key,
+                    "kind": if home.terminal { "terminal" } else { "t3" },
+                    "identity": home.identity,
+                    "account": home.account,
+                })
+            })
+            .collect(),
+    )
+}
+
+/// The folder a browser named by its key, from this computer's own list of instance homes.
+pub(crate) fn chosen_home(home: &Path, ccs: &Path, key: &str) -> Option<PathBuf> {
+    instance_homes(home, ccs)?
+        .into_iter()
+        .find(|home| home.key == key)
+        .map(|home| home.folder)
+}
+
 /// Central Logins step 3 reset claims: the tool-owned Codex login (a T3 instance's home or the
 /// computer's own `~/.codex`, never an AAC saved copy) whose identity key is `identity`. It is found
 /// with the quota inventory's own discovery and identity rule; when several match, a T3 instance's

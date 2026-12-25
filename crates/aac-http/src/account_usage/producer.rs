@@ -104,6 +104,7 @@ struct CodexFound<'a> {
     sample: Option<Value>,
     failure: Option<String>,
     grade: reading::Grade,
+    other_home: Option<Value>,
 }
 
 impl<'a> CodexFound<'a> {
@@ -133,6 +134,7 @@ impl<'a> CodexFound<'a> {
             sample,
             failure,
             grade,
+            other_home: None,
         }
     }
 
@@ -686,11 +688,16 @@ impl Producer {
                             now,
                         )
                         .await;
+                    let other_home = codex_instances::other_signed_out_home(
+                        renewed.inventory.as_ref().or(inventory.as_ref()),
+                        pin,
+                    );
                     if let Some(fresh) = renewed.inventory {
                         *computer.inventory.lock().await = Some(Some(fresh));
                     }
-                    let found = CodexFound::new(Some(computer), &renewed.login, renewed.reply)
+                    let mut found = CodexFound::new(Some(computer), &renewed.login, renewed.reply)
                         .after_renewal(renewed.renewal.as_ref());
+                    found.other_home = other_home;
                     if found.grade == Grade::Refused {
                         self.forget_codex_last_good(pin, &computer.id, None, now)
                             .await;
@@ -1001,11 +1008,16 @@ impl Producer {
                         let renewed = self
                             .codex_login_reply(scope, current.as_ref(), &login, pin, now)
                             .await;
+                        let other_home = codex_instances::other_signed_out_home(
+                            renewed.inventory.as_ref().or(current.as_ref()),
+                            pin,
+                        );
                         if let Some(fresh) = renewed.inventory {
                             *inventory.lock().await = Some(fresh);
                         }
-                        let found = CodexFound::new(None, &renewed.login, renewed.reply)
+                        let mut found = CodexFound::new(None, &renewed.login, renewed.reply)
                             .after_renewal(renewed.renewal.as_ref());
+                        found.other_home = other_home;
                         if found.grade == Grade::Refused {
                             self.forget_codex_last_good(
                                 pin,
@@ -1099,6 +1111,9 @@ impl Producer {
                     found.failure.as_deref(),
                     label.as_deref(),
                 );
+                if let Some(other) = &found.other_home {
+                    row["otherHome"] = other.clone();
+                }
                 let (id, label) = found.computer.map_or(primary_host, |computer| {
                     (computer.id.as_str(), computer.label.as_str())
                 });

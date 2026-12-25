@@ -1,6 +1,8 @@
 use crate::{
     codex_reset::installed_codex,
-    failover::{SignInHome, codex_login_damaged, codex_login_file, codex_sign_in_home},
+    failover::{
+        SignInHome, chosen_home, codex_login_damaged, codex_login_file, codex_sign_in_home,
+    },
 };
 use aac_core::{
     Cause, Failure, UtcMs,
@@ -36,6 +38,7 @@ struct Args {
     job_id: String,
     identity: String,
     email: String,
+    home_key: Option<String>,
     home_dir: Option<PathBuf>,
     ccs_dir: Option<PathBuf>,
 }
@@ -44,6 +47,7 @@ struct SignIn {
     job: String,
     identity: String,
     email: String,
+    home_key: Option<String>,
     home: PathBuf,
     ccs: PathBuf,
 }
@@ -76,6 +80,7 @@ pub(crate) fn run(args: &Value) -> Result<Value, Failure> {
         job: args.job_id,
         identity: args.identity,
         email: args.email,
+        home_key: args.home_key,
         home,
         ccs,
     };
@@ -95,6 +100,10 @@ pub(crate) fn run(args: &Value) -> Result<Value, Failure> {
 
 impl SignIn {
     fn target(&self) -> Result<PathBuf, ErrorCode> {
+        if let Some(key) = self.home_key.as_deref() {
+            return chosen_home(&self.home, &self.ccs, key)
+                .ok_or(ErrorCode::InstanceMissing);
+        }
         match codex_sign_in_home(&self.home, &self.ccs, &self.identity, &self.email) {
             SignInHome::Found(folder) => Ok(folder),
             SignInHome::Unknown => Err(ErrorCode::InstanceMissing),

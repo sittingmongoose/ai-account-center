@@ -281,6 +281,19 @@ pub(super) fn unavailable_row(
     row
 }
 
+/// The other home of this account on that computer, when a body an instance names holds none of it:
+/// what a page may offer to sign in there instead.
+pub(super) fn other_signed_out_home(inventory: Option<&Value>, pin: &CodexPin) -> Option<Value> {
+    inventory?
+        .get("homes")?
+        .as_array()?
+        .iter()
+        .find(|home| {
+            home["account"].as_str() == Some(pin.identity.as_str()) && home["identity"].is_null()
+        })
+        .map(|home| json!({"key": home["key"], "kind": home["kind"]}))
+}
+
 pub(super) fn failure_words(failure: Option<&str>) -> Option<&'static str> {
     match failure {
         Some("renewed-refused") => {

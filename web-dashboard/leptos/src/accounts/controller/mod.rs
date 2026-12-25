@@ -62,6 +62,7 @@ pub const MUTATING_ACTIONS: &[&str] = &[
     "account-tray",
     "account-rename",
     "signin-again",
+    "signin-there",
     "signin",
     "session-signin",
     "recheck",
@@ -111,6 +112,7 @@ pub const HANDLED_ACTIONS: &[&str] = &[
     "codex-pin-pick",
     "codex-pin-refresh",
     "signin-again",
+    "signin-there",
     "signin",
     "session-signin",
     "recheck",
@@ -875,6 +877,13 @@ impl Controller {
         String::new()
     }
 
+    fn other_home_kind(&self, id: &str) -> String {
+        self.account_of(id)
+            .and_then(|account| account.get("otherHome").cloned())
+            .map(|home| text(&home, "kind").to_string())
+            .unwrap_or_default()
+    }
+
     fn name_of(&self, id: &str) -> String {
         let Some(account) = self.account_of(id) else {
             return "this account".into();
@@ -1516,6 +1525,7 @@ impl Controller {
             "codex-pin-pick" => self.pick_codex_candidate(&v),
             "codex-pin-refresh" => self.refresh_codex_candidates(),
             "signin-again" | "signin" => self.sign_in_again(&v, None),
+            "signin-there" => self.sign_in_there(&v),
             "session-signin" => self.session_sign_in(&v),
             "recheck" => self.recheck(&v, false),
             "flow-submit" => {

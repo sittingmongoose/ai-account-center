@@ -264,6 +264,27 @@ pub(super) fn route<'a>(method: &Method, path: &'a str) -> Option<&'a str> {
     (!id.is_empty() && !id.contains('/')).then_some(id)
 }
 
+/// The one field a sign-in request may carry: the key of the home of the account to sign in.
+fn chosen_home(body: &Map<String, Value>) -> Result<Option<String>, Reply> {
+    if body.is_empty() {
+        return Ok(None);
+    }
+    if body.len() != 1 {
+        return Err(lifecycle::invalid_action_body());
+    }
+    match body.get("homeKey").and_then(Value::as_str) {
+        Some(key)
+            if key.len() == 64
+                && key
+                    .bytes()
+                    .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)) =>
+        {
+            Ok(Some(key.to_owned()))
+        }
+        _ => Err(lifecycle::invalid_action_body()),
+    }
+}
+
 pub(super) async fn handle(native: &NativeOwners, raw_id: &str, request: Request) -> Reply {
     if request.method() == Method::OPTIONS {
         return lifecycle::options("POST", "4");
@@ -276,9 +297,10 @@ pub(super) async fn handle(native: &NativeOwners, raw_id: &str, request: Request
         Ok(body) => body,
         Err(reply) => return reply,
     };
-    if !body.is_empty() {
-        return lifecycle::invalid_action_body();
-    }
+    let home_key = match chosen_home(&body) {
+        Ok(home_key) => home_key,
+        Err(reply) => return reply,
+    };
     let Some(id) = public_auth::decode_component(raw_id).filter(|id| public_account_id(&json!(id)))
     else {
         return error(400, "invalid_account", "That account id is not valid.");
@@ -315,7 +337,7 @@ pub(super) async fn handle(native: &NativeOwners, raw_id: &str, request: Request
                             "Use the secure dashboard address (HTTPS or a tunnel) for keys and sign-in codes.",
                         );
                     }
-                    return match codex_instance::locate(native, name).await {
+                    return match codex_instance::locate(native, name, home_key).await {
                         Ok(instance) => start(native, Flow::CodexInstance(Box::new(instance))),
                         Err(reply) => reply,
                     };
@@ -329,6 +351,9 @@ pub(super) async fn handle(native: &NativeOwners, raw_id: &str, request: Request
                 }
                 codex::Step3State::Off => {}
             }
+            if home_key.is_some() {
+                return lifecycle::invalid_action_body();
+            }
             if !secure {
                 return terminal("ubuntu", "codex login --device-auth");
             }
@@ -338,6 +363,9 @@ pub(super) async fn handle(native: &NativeOwners, raw_id: &str, request: Request
             return antigravity_start(native, name, false, secure).await;
         }
         return not_implemented();
+    }
+    if home_key.is_some() {
+        return lifecycle::invalid_action_body();
     }
     let source = match producer::recheck::lookup(root, &id).await {
         Ok(Some(row)) => row.source,

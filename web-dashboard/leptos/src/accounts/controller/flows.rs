@@ -7,6 +7,13 @@ use super::{
 };
 use serde_json::{Value, json};
 
+fn key_shape(key: &str) -> bool {
+    key.len() == 64
+        && key
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
 impl Controller {
     pub(super) fn flow(&self, provider: &str) -> Option<&Value> {
         self.state.flows.get(provider)
@@ -321,6 +328,31 @@ impl Controller {
             Effect::Changed,
             self.call(
                 routes::sign_in_again(id),
+                Pending::SigninAgain {
+                    id: id.to_string(),
+                    base,
+                },
+            ),
+        ]
+    }
+
+    pub(super) fn sign_in_there(&mut self, value: &str) -> Vec<Effect> {
+        let (id, key) = value.split_once('\n').unwrap_or((value, ""));
+        if !key_shape(key) {
+            return Vec::new();
+        }
+        let kind = self.other_home_kind(id);
+        let base = json!({
+            "type": "job-again",
+            "accountId": id,
+            "email": self.name_of(id),
+            "home": kind,
+        });
+        self.state.busy_act = format!("signin-there:{id}");
+        vec![
+            Effect::Changed,
+            self.call(
+                routes::sign_in_there(id, key),
                 Pending::SigninAgain {
                     id: id.to_string(),
                     base,

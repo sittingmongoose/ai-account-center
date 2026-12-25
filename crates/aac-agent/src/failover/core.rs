@@ -33,6 +33,9 @@ impl Adapter for Native {
                 if let Some(logins) = super::codex_login_facts(&c.home, &c.ccs) {
                     answer["logins"] = json!(logins);
                 }
+                if let Some(homes) = super::codex_instance_homes(&c.home, &c.ccs) {
+                    answer["homes"] = json!(homes);
+                }
             }
             answer
         })

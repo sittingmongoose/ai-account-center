@@ -556,7 +556,10 @@ fn build_row(
         || registry.is_some()
         || (provider == "antigravity" && !text_cap(account, "antigravityProfileId").is_empty());
     let actions = rows::row_actions(provider, account, data, ctx, clock);
-    let line = flows::line_view(id, &heading, ctx.line(id), false);
+    let line = match ctx.line(id) {
+        Some(shown) => flows::line_view(id, &heading, Some(shown), false),
+        None => flows::home_line(id, account),
+    };
     let gone = line.kind == "removing";
     let (shown_dash, shown_tray, dash_enabled, tray_acct_enabled) = switches(
         id,

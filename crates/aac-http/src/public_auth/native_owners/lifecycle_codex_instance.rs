@@ -78,7 +78,11 @@ pub(super) fn computer_configured(here: Option<&str>, root: &Path) -> bool {
             .is_ok_and(|route| route.os != "windows")
 }
 
-pub(super) async fn locate(native: &NativeOwners, name: &str) -> Result<Instance, Reply> {
+pub(super) async fn locate(
+    native: &NativeOwners,
+    name: &str,
+    home_key: Option<String>,
+) -> Result<Instance, Reply> {
     let unavailable = || {
         error(
             500,
@@ -125,15 +129,13 @@ pub(super) async fn locate(native: &NativeOwners, name: &str) -> Result<Instance
         let platform = platform(&route.os)?;
         (Selector::usage(platform, Some(&route.id)), platform)
     };
+    let mut account = json!({"identity": pin.identity, "email": pin.email});
+    if let Some(home_key) = home_key {
+        account["homeKey"] = json!(home_key);
+    }
     Ok(Instance {
         name: name.to_owned(),
         platform,
-        held: Held::new(
-            VERB,
-            true,
-            computer,
-            native.agents.root(),
-            json!({"identity": pin.identity, "email": pin.email}),
-        ),
+        held: Held::new(VERB, true, computer, native.agents.root(), account),
     })
 }
