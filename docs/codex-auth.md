@@ -121,6 +121,11 @@ offered, and a home no account claims is not shown; a kept reading keeps the hom
 its row offered. The agent refuses a home that another account owns, or one that
 stops needing a sign-in before the click, and nothing is written.
 
+A home whose `auth.json` cannot be read at all is not a reason to refuse the
+computer's reading: it is left out of the list and named in
+`incompleteSelectors`, so the other homes still answer and that home can be
+signed in at.
+
 A reading asks for a renewal in the same pass when OpenAI refuses the login or its
 access token has ended. The request says why (`refused`), so Codex renews although
 days are left; the file, the backoff and an earlier refusal still count. After a

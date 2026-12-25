@@ -908,10 +908,31 @@ impl Captured {
 }
 
 fn core_candidates(provider: &str, home: &Path, ccs: &Path) -> Vec<Value> {
-    core_candidates_captured(provider, home, ccs, Damaged::Refuses)
+    core_candidates_captured(provider, home, ccs, Damaged::Skipped)
         .into_iter()
         .map(|captured| captured.row)
         .collect()
+}
+
+/// The selectors of the Codex homes whose login cannot be read at all, so the inventory names them
+/// instead of refusing this computer's reading.
+pub(crate) fn damaged_home_selectors(home: &Path, ccs: &Path) -> Vec<String> {
+    let mut selectors: Vec<String> = Vec::new();
+    for (root, listed) in roots(home, ccs, "codex").listed {
+        if !root.starts_with(home) && !root.starts_with(ccs) {
+            continue;
+        }
+        let auth = root.join("auth.json");
+        let damaged = proof::scope_opt(|| present(&auth, CORE_CAP, false))
+            .flatten()
+            .is_some_and(|bytes| codex_login_damaged(&bytes));
+        if damaged {
+            selectors.extend(listed);
+        }
+    }
+    selectors.sort();
+    selectors.dedup();
+    selectors
 }
 fn core_candidates_captured(
     provider: &str,

@@ -30,6 +30,10 @@ impl Adapter for Native {
                     &c.ccs,
                     aac_files::profile_staging::SignInTool::Codex,
                 );
+                let damaged = super::damaged_home_selectors(&c.home, &c.ccs);
+                if !damaged.is_empty() {
+                    answer["incompleteSelectors"] = json!(damaged);
+                }
                 if let Some(logins) = super::codex_login_facts(&c.home, &c.ccs) {
                     answer["logins"] = json!(logins);
                 }
