@@ -823,6 +823,7 @@ fn an_expiry_after_the_page_ends_the_cli_and_stays_an_expiry() {
         (Relay, &stubborn, false),
         (Relay, &helper, true),
         (Far, &stubborn, false),
+        (Piped, &stubborn, false),
     ];
     together(&cases, |(shape, script, helped)| {
         let mut stage = Stage::set(&Fixture {

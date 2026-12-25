@@ -742,7 +742,7 @@ if [ "$1" = --version ]; then
 fi
 IFS= read -r request
 case $request in
-*'"verb":"codex-signin"'*)
+*'"verb":"codex-signin"'*|*'"verb":"antigravity-signin"'*)
   call=$(printf '%s' "$request" | sed -n 's/.*"id":"\([^"]*\)","deadlineMs".*/\1/p')
   action=$(printf '%s' "$request" | sed -n 's/.*"action":"\([a-z]*\)".*/\1/p')
   echo "$action" >> "$here/codex-calls"
@@ -865,6 +865,15 @@ exit 1
                     cli: "/fixture/codex".into(),
                 })
                 .await
+            }
+
+            fn antigravity_flow(&self) -> Flow {
+                Flow::Antigravity(Box::new(
+                    super::super::super::lifecycle_antigravity::SignIn::on_this_computer(
+                        "fixture",
+                        self.native.agents.root(),
+                    ),
+                ))
             }
 
             fn codex_instance_flow(&self) -> Flow {
@@ -1067,6 +1076,31 @@ exit 1
                     door.ended(&id).await,
                     ("failed".into(), Some(expected.into())),
                     "{step} {answer:?}"
+                );
+            }
+        }
+
+        #[tokio::test(flavor = "multi_thread")]
+        async fn an_antigravity_computer_that_cannot_take_the_sign_in_is_named() {
+            for (answer, expected) in [
+                (None, "computer_unreachable"),
+                (Some("unsupported"), "agent_outdated"),
+                (
+                    Some(r#"{"status":"refused","code":"agy_missing"}"#),
+                    "agy_missing",
+                ),
+            ] {
+                let mut door = FrontDoor::open();
+                if let Some(answer) = answer {
+                    std::fs::write(door.package.path().join("codex-prepare"), answer).unwrap();
+                }
+
+                let id = door.start_flow(door.antigravity_flow()).await;
+
+                assert_eq!(
+                    door.ended(&id).await,
+                    ("failed".into(), Some(expected.into())),
+                    "{answer:?}"
                 );
             }
         }

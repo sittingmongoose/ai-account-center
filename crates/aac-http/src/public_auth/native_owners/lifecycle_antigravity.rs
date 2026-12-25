@@ -97,6 +97,22 @@ pub(super) struct SignIn {
 }
 
 impl SignIn {
+    #[cfg(test)]
+    pub(super) fn on_this_computer(name: &str, ccs: &Path) -> Self {
+        Self {
+            name: name.to_owned(),
+            add: false,
+            held: Held::new(
+                VERB,
+                false,
+                Selector::usage("ubuntu", None),
+                ccs,
+                json!({"account": "a".repeat(64), "identity": "a".repeat(64)}),
+            ),
+            marker: None,
+        }
+    }
+
     /// A sign-in of the profile `name` on the computer whose login its row shows, or, for a new
     /// profile, on the computer that reads saved profiles. `Err` when no Linux computer can run it.
     pub(super) async fn locate(
