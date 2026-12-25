@@ -125,8 +125,23 @@ fn sweep_where(
     Ok(removed)
 }
 
-const CODEX_SIGNIN_DIR: &str = "codex-signin";
-const CODEX_SIGNIN_STALE: Duration = Duration::from_secs(30 * 60);
+const SIGNIN_STALE: Duration = Duration::from_secs(30 * 60);
+
+/// Which tool signs in; each keeps its homes in a folder of its own under the AAC root.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SignInTool {
+    Codex,
+    Antigravity,
+}
+
+impl SignInTool {
+    const fn folder(self) -> &'static str {
+        match self {
+            Self::Codex => "codex-signin",
+            Self::Antigravity => "agy-signin",
+        }
+    }
+}
 
 fn lower_hex(text: &str, len: usize) -> bool {
     text.len() == len
@@ -135,63 +150,69 @@ fn lower_hex(text: &str, len: usize) -> bool {
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
-fn codex_signin_name(name: &str) -> bool {
+fn signin_name(name: &str) -> bool {
     name.split_once("-job_")
         .is_some_and(|(account, job)| lower_hex(account, 16) && lower_hex(job, 16))
 }
 
-fn codex_signin_leaf(identity: &str, job: &str) -> io::Result<String> {
-    let name = format!("{}-{job}", identity.get(..16).unwrap_or_default());
-    if !codex_signin_name(&name) {
+fn signin_leaf(account: &str, job: &str) -> io::Result<String> {
+    let name = format!("{}-{job}", account.get(..16).unwrap_or_default());
+    if !signin_name(&name) {
         return Err(io::Error::other("invalid staging name"));
     }
     Ok(name)
 }
 
-/// The private Codex home one sign-in job writes into on the computer that keeps the account's
-/// login in a tool's own home: `<root>/codex-signin/<account>-<job>`.
-pub fn codex_signin_path(root: &Path, identity: &str, job: &str) -> io::Result<PathBuf> {
-    Ok(root
-        .join(CODEX_SIGNIN_DIR)
-        .join(codex_signin_leaf(identity, job)?))
+/// The private home one sign-in job writes into on the computer that keeps the account's login:
+/// `<root>/<tool folder>/<account>-<job>`.
+pub fn signin_path(root: &Path, tool: SignInTool, account: &str, job: &str) -> io::Result<PathBuf> {
+    Ok(root.join(tool.folder()).join(signin_leaf(account, job)?))
 }
 
 /// Creates that home, owner-only, before the CLI starts.
-pub fn prepare_codex_signin(root: &Path, identity: &str, job: &str) -> io::Result<PathBuf> {
-    let path = codex_signin_path(root, identity, job)?;
+pub fn prepare_signin(
+    root: &Path,
+    tool: SignInTool,
+    account: &str,
+    job: &str,
+) -> io::Result<PathBuf> {
+    let path = signin_path(root, tool, account, job)?;
     let mut missing = fs::DirBuilder::new();
     missing.recursive(true);
     #[cfg(unix)]
     std::os::unix::fs::DirBuilderExt::mode(&mut missing, 0o700);
     missing.create(root)?;
     let root_dir = open_owned_dir(root)?;
-    let parent_dir = ensure_owned_child_dir(&root_dir, CODEX_SIGNIN_DIR, false)?;
-    create_private_dir_at(&parent_dir, codex_signin_leaf(identity, job)?)?;
+    let parent_dir = ensure_owned_child_dir(&root_dir, tool.folder(), false)?;
+    create_private_dir_at(&parent_dir, signin_leaf(account, job)?)?;
     Ok(path)
 }
 
 /// Removes that home; a home already removed by the sign-in itself is fine.
-pub fn discard_codex_signin(root: &Path, identity: &str, job: &str) -> io::Result<()> {
-    let parent = root.join(CODEX_SIGNIN_DIR);
-    let name = codex_signin_leaf(identity, job)?;
+pub fn discard_signin(root: &Path, tool: SignInTool, account: &str, job: &str) -> io::Result<()> {
+    let parent = root.join(tool.folder());
+    let name = signin_leaf(account, job)?;
     match owned_directory(&parent) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
         Err(error) => Err(error),
-        Ok(()) => remove(&parent, &name, codex_signin_name).map(|_| ()),
+        Ok(()) => remove(&parent, &name, signin_name).map(|_| ()),
     }
 }
 
 /// Removes sign-in homes no job will return to: every earlier one of this account (only one
 /// sign-in per account runs at a time) and any other left for half an hour, past the life of a
-/// device code.
-pub fn sweep_codex_signins(root: &Path, identity: &str, now_ms: u64) -> io::Result<usize> {
-    let account = identity.get(..16).unwrap_or_default();
-    let cutoff = Duration::from_millis(now_ms).saturating_sub(CODEX_SIGNIN_STALE);
-    sweep_where(
-        &root.join(CODEX_SIGNIN_DIR),
-        codex_signin_name,
-        |name, modified| name.starts_with(account) || modified <= cutoff,
-    )
+/// sign-in job.
+pub fn sweep_signins(
+    root: &Path,
+    tool: SignInTool,
+    account: Option<&str>,
+    now_ms: u64,
+) -> io::Result<usize> {
+    let account = account.map(|account| account.get(..16).unwrap_or(account));
+    let cutoff = Duration::from_millis(now_ms).saturating_sub(SIGNIN_STALE);
+    sweep_where(&root.join(tool.folder()), signin_name, |name, modified| {
+        account.is_some_and(|account| name.starts_with(account)) || modified <= cutoff
+    })
 }
 
 fn antigravity_name(name: &str) -> bool {
@@ -405,38 +426,6 @@ pub fn remove_antigravity_marker(root: &Path, name: &str, dev: u64, ino: u64) ->
 pub fn marker_identity(path: &Path) -> io::Result<(u64, u64)> {
     let (device, inode, _) = file_key(&open_leaf(path, false)?)?;
     Ok((device, inode))
-}
-
-/// Validate and read the complete staged login without accepting linked credentials.
-pub fn antigravity_token(root: &Path, staging_name: &str) -> Option<Vec<u8>> {
-    if !antigravity_name(staging_name) {
-        return None;
-    }
-    let path = root
-        .join("antigravity-signin")
-        .join(staging_name)
-        .join("home/.gemini/antigravity-cli/antigravity-oauth-token");
-    let policy = super::read::ReadPolicy::capped(16_384)
-        .mode(super::read::Mode::Private)
-        .owner(super::read::Owner::Mine)
-        .ancestors(super::read::Ancestors::NoLinkBelow(root));
-    let held = open_leaf(&path, false).ok()?;
-    let files = file_key(&held).ok()?;
-    if files.2 != 1 {
-        return None;
-    }
-    let super::read::Read::Bytes(bytes, _metadata) = super::read::read(&path, &policy) else {
-        return None;
-    };
-    if bytes.is_empty() || file_key(&open_leaf(&path, false).ok()?).ok()? != files {
-        return None;
-    }
-    #[cfg(unix)]
-    if _metadata.dev() != files.0 || _metadata.ino() != files.1 || _metadata.mode() & 0o777 != 0o600
-    {
-        return None;
-    }
-    Some(bytes)
 }
 
 /// Sweep expired Antigravity marker drafts and markers whose holder is gone or

@@ -6,7 +6,11 @@ use crate::{
     public_auth::{now, storage},
 };
 use aac_files::{
-    key_sweep, process, profile_staging, profile_writes::AntigravityMaintenanceLease,
+    key_sweep, process, profile_staging,
+    profile_writes::{
+        AntigravityMaintenanceLease, antigravity_holder_record as holder_record, boot_id_shape,
+        process_start_ticks as process_start, recorded_boot_id as boot_id,
+    },
     registry::Owners,
 };
 use aac_transport::CancellationToken;
@@ -145,36 +149,8 @@ fn sweep_antigravity_orphans(root: &Path) -> Option<(usize, usize)> {
     lease.writer().antigravity_sweep(root, &saved).ok()
 }
 
-pub(crate) fn holder_record() -> Option<String> {
-    let pid = std::process::id();
-    let marker = json!({
-        "pid":pid,"startedAt":storage::iso(now())?,"processStart":process_start(pid),"bootId":boot_id()
-    });
-    Some(marker.to_string())
-}
-
-fn process_start(pid: u32) -> Option<String> {
-    let bytes = aac_files::read_bounded(Path::new(&format!("/proc/{pid}/stat")), 8192).ok()?;
-    let stat = std::str::from_utf8(&bytes).ok()?;
-    let start = stat.rsplit_once(')')?.1.split_whitespace().nth(19)?;
-    digits(start).then(|| start.to_owned())
-}
-
-pub(crate) fn boot_id() -> Option<String> {
-    let bytes = aac_files::read_bounded(Path::new("/proc/sys/kernel/random/boot_id"), 64).ok()?;
-    let id = std::str::from_utf8(&bytes).ok()?.trim();
-    boot_id_shape(id).then(|| id.to_owned())
-}
-
 fn digits(value: &str) -> bool {
     (1..=20).contains(&value.len()) && value.bytes().all(|byte| byte.is_ascii_digit())
-}
-
-fn boot_id_shape(value: &str) -> bool {
-    value.len() == 36
-        && value
-            .bytes()
-            .all(|byte| byte == b'-' || byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 
 fn optional(value: &Value, predicate: impl Fn(&str) -> bool) -> Option<Option<&str>> {

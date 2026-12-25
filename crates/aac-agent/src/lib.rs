@@ -3,6 +3,10 @@
 pub mod agy_usage;
 pub mod allocator;
 mod antigravity;
+/// The records of the saved Antigravity profiles.
+pub mod antigravity_profile;
+#[cfg(unix)]
+mod antigravity_signin;
 mod apps;
 mod claude_host;
 mod claude_usage;
@@ -615,6 +619,10 @@ async fn dispatch(request: &Request) -> Result<serde_json::Value, Failure> {
     if request.verb == "codex-signin" {
         let args = request.args.clone();
         return blocking(move || codex_signin::run(&args)).await;
+    }
+    #[cfg(unix)]
+    if request.verb == "antigravity-signin" {
+        return antigravity_signin::run(&request.args).await;
     }
     if request.verb == "cursor-open" {
         return cursor_open::run(&request.args).await;

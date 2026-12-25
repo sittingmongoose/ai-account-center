@@ -39,6 +39,14 @@ pub enum ErrorCode {
     AgentOutdated,
     /// The computer stopped answering while the login was being saved.
     InstallUnconfirmed,
+    /// The Antigravity CLI is absent on the computer that runs the sign-in.
+    AgyMissing,
+    /// Google gave no verified account for the new sign-in.
+    AccountUnconfirmed,
+    /// The saved Antigravity logins on that computer could not be read.
+    AgyLoginsUnreadable,
+    /// The computer's login was renewed but the dashboard's saved copy was not.
+    SavedCopyNotUpdated,
 }
 
 impl ErrorCode {
@@ -61,6 +69,10 @@ impl ErrorCode {
             Self::LoginsUnreadable,
             Self::AgentOutdated,
             Self::InstallUnconfirmed,
+            Self::AgyMissing,
+            Self::AccountUnconfirmed,
+            Self::AgyLoginsUnreadable,
+            Self::SavedCopyNotUpdated,
         ]
         .into_iter()
         .find(|kind| kind.word() == word)
@@ -85,6 +97,10 @@ impl ErrorCode {
             ErrorCode::LoginsUnreadable => "logins_unreadable",
             ErrorCode::AgentOutdated => "agent_outdated",
             ErrorCode::InstallUnconfirmed => "install_unconfirmed",
+            ErrorCode::AgyMissing => "agy_missing",
+            ErrorCode::AccountUnconfirmed => "account_unconfirmed",
+            ErrorCode::AgyLoginsUnreadable => "agy_logins_unreadable",
+            ErrorCode::SavedCopyNotUpdated => "saved_copy_not_updated",
         }
     }
 
@@ -134,6 +150,18 @@ impl ErrorCode {
             }
             ErrorCode::InstallUnconfirmed => {
                 "The computer with this login stopped answering while the sign-in was being saved. Check the account before signing in again."
+            }
+            ErrorCode::AgyMissing => {
+                "agy is not installed on the computer with this login. Nothing was changed."
+            }
+            ErrorCode::AccountUnconfirmed => {
+                "Google did not confirm which account that sign-in is. Nothing was changed."
+            }
+            ErrorCode::AgyLoginsUnreadable => {
+                "The Antigravity logins on that computer could not be read. Nothing was changed."
+            }
+            ErrorCode::SavedCopyNotUpdated => {
+                "The login on that computer was renewed, but the saved copy here was not. Sign in again."
             }
         }
     }

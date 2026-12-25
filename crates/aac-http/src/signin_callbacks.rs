@@ -11,7 +11,7 @@ use std::path::Path;
 
 const INPUT_MAX: u64 = 256 * 1024;
 
-const CODEX_PASSED_ENV: [&str; 15] = [
+const SIGNIN_PASSED_ENV: [&str; 15] = [
     "PATH",
     "HOME",
     "USER",
@@ -242,13 +242,13 @@ fn evaluate(request: Request) -> Option<Value> {
 }
 
 fn passed_env<'a>(value: impl Fn(&str) -> Option<&'a str>) -> serde_json::Map<String, Value> {
-    CODEX_PASSED_ENV
+    SIGNIN_PASSED_ENV
         .into_iter()
         .filter_map(|key| Some((key.to_owned(), json!(value(key)?))))
         .collect()
 }
 
-pub(crate) fn codex_passed_env(
+pub(crate) fn signin_passed_env(
     env: impl Iterator<Item = (std::ffi::OsString, std::ffi::OsString)>,
 ) -> serde_json::Map<String, Value> {
     let env: std::collections::BTreeMap<String, String> = env

@@ -38,7 +38,7 @@ pub trait IdentityTransport: Send + Sync {
     ) -> Pin<Box<dyn Future<Output = Option<Value>> + Send + 'a>>;
 }
 
-struct GoogleUserinfo;
+pub(crate) struct GoogleUserinfo;
 
 impl IdentityTransport for GoogleUserinfo {
     fn userinfo<'a>(
@@ -167,7 +167,7 @@ fn logins(home: &Path, tracker: &mut ReadTracker) -> Vec<Login> {
     found
 }
 
-fn agy_token(value: &Value) -> Option<String> {
+pub(crate) fn agy_token(value: &Value) -> Option<String> {
     let token = value.get("token")?.as_object()?;
     let field = |name: &str| token.get(name).and_then(Value::as_str);
     let text = json!({
@@ -380,6 +380,91 @@ async fn prove_within(home: &Path, env: &SpecialEnv<'_>, budget: Duration) {
         let home = home.to_path_buf();
         let _ = tokio::task::spawn_blocking(move || merge_proofs(&home, verified)).await;
     }
+}
+
+/// The account a sign-in's token file belongs to, by the same check the reading makes: what
+/// Google already answered for this token, else what Google answers now.
+pub(crate) struct Account {
+    pub(crate) email: String,
+    pub(crate) subject: String,
+    pub(crate) identity: String,
+    pub(crate) verified_at: String,
+    proof: (String, Proof),
+}
+
+impl Account {
+    /// Keeps the answer for the login now in a T3 folder, so its reading needs no second check.
+    pub(crate) fn remember(&self, home: &Path) {
+        merge_proofs(home, vec![self.proof.clone()]);
+    }
+}
+
+pub(crate) async fn account_of(home: &Path, env: &SpecialEnv<'_>, raw: &[u8]) -> Option<Account> {
+    let login = Login {
+        folder: String::new(),
+        raw: raw.to_vec(),
+        value: decode_strict_json_object(raw)?,
+    };
+    let now_ms = now_unix_secs(env.now_secs) * 1000.0;
+    let proofs = read_proofs(home).unwrap_or_default();
+    let (key, proof) = match login.proof(&proofs, now_ms) {
+        Some(proof) => (login.key()?, proof.clone()),
+        None => {
+            let google = GoogleUserinfo;
+            let transport: &dyn IdentityTransport = env.identity.unwrap_or(&google);
+            let deadline = tokio::time::Instant::now() + PROVE_BUDGET;
+            tokio::time::timeout_at(
+                deadline,
+                check(home, env, transport, &login, now_ms, deadline),
+            )
+            .await
+            .ok()??
+        }
+    };
+    let (email, identity) = agy_identity(Some(&json!(proof.email)), Some(&json!(proof.subject)))?;
+    Some(Account {
+        email,
+        subject: proof.subject.clone(),
+        identity,
+        verified_at: proof.verified_at.clone(),
+        proof: (key, proof),
+    })
+}
+
+/// The `antigravity-acp` folders whose login belongs to this account, in the order the reading
+/// prefers them. A login Google was never asked about counts when its file names the account.
+/// `None` when the logins could not all be read.
+pub(crate) fn folders_of(home: &Path, email: &str, identity: &str) -> Option<Vec<PathBuf>> {
+    let mut tracker = ReadTracker::default();
+    let found = logins(home, &mut tracker);
+    let proofs = read_proofs(home).ok()?;
+    if tracker.total_failures() != 0 {
+        return None;
+    }
+    let mut folders: Vec<(String, PathBuf)> = found
+        .iter()
+        .filter(|login| {
+            let proven = login
+                .key()
+                .and_then(|key| proofs.get(&key))
+                .and_then(|proof| {
+                    agy_identity(Some(&json!(proof.email)), Some(&json!(proof.subject)))
+                });
+            match proven {
+                Some((_, key)) => key == identity,
+                None => login.email().as_deref() == Some(email),
+            }
+        })
+        .map(|login| {
+            let locator = sha256_hex(format!("antigravity:t3:{}", login.folder));
+            (
+                locator,
+                home.join(HOMES).join(&login.folder).join("antigravity-acp"),
+            )
+        })
+        .collect();
+    folders.sort();
+    Some(folders.into_iter().map(|(_, folder)| folder).collect())
 }
 
 pub(super) fn candidates(

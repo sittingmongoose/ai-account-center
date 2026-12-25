@@ -164,8 +164,6 @@ pub struct Command {
     pub env: BTreeMap<String, String>,
     /// Start the relay here, with a pseudo-terminal; otherwise the far side of `file` has it.
     pub pty: bool,
-    /// When set, drive the Antigravity sandboxed CLI on a native Rust PTY without Python.
-    pub antigravity_driver: Option<crate::signin_session::antigravity_driver::DriverSpec>,
 }
 
 /// Why a spawn failed (`SignInSpawnFailure`).
@@ -309,9 +307,6 @@ impl Utf8Decoder {
 /// path; the TypeScript runner never starts sign-in jobs on Windows either.
 #[cfg(unix)]
 pub fn spawn(command: &Command) -> Handle {
-    if let Some(driver) = &command.antigravity_driver {
-        return crate::signin_session::antigravity_driver::spawn(command, driver);
-    }
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     let (event_tx, events) = mpsc::unbounded_channel();
@@ -611,7 +606,6 @@ mod tests {
             args: vec!["-c".into(), "printf 'hello\\n'; exit 3".into()],
             env,
             pty: true,
-            antigravity_driver: None,
         });
         let mut data = String::new();
         let mut exit = None;
@@ -636,7 +630,6 @@ mod tests {
             args: vec![],
             env: BTreeMap::new(),
             pty: false,
-            antigravity_driver: None,
         });
         let event = handle.events.recv().await;
         assert!(matches!(
@@ -700,7 +693,6 @@ mod tests {
             args: vec!["-c".into(), script],
             env,
             pty: true,
-            antigravity_driver: None,
         });
         let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
         let mut sleep_pid = None;

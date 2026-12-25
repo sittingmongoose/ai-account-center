@@ -119,44 +119,13 @@ fn ccs_root(args: &Value) -> Result<PathBuf, Failure> {
     Ok(path)
 }
 
-fn parse_antigravity_driver(
-    value: Option<&Value>,
-) -> Result<Option<crate::signin_session::antigravity_driver::DriverSpec>, Failure> {
-    let Some(value) = value.filter(|v| !v.is_null()) else {
-        return Ok(None);
-    };
-    let object = value
-        .as_object()
-        .ok_or_else(|| refused("invalid sign-in driver"))?;
-    if object.len() != 2
-        || object
-            .keys()
-            .any(|key| !["tokenPath", "origin"].contains(&key.as_str()))
-    {
-        return Err(refused("invalid sign-in driver"));
-    }
-    let token_path = ascii_text(&value["tokenPath"], 1024)
-        .map(PathBuf::from)
-        .filter(|path| path.is_absolute())
-        .ok_or_else(|| refused("invalid sign-in driver"))?;
-    let origin = ascii_text(&value["origin"], 256)
-        .filter(|o| {
-            o.strip_prefix("https://")
-                .is_some_and(|h| !h.is_empty() && !h.contains('/'))
-        })
-        .ok_or_else(|| refused("invalid sign-in driver"))?;
-    Ok(Some(
-        crate::signin_session::antigravity_driver::DriverSpec { token_path, origin },
-    ))
-}
-
 fn parse_command(value: &Value) -> Result<Command, Failure> {
     let object = value
         .as_object()
         .ok_or_else(|| refused("invalid sign-in command"))?;
     if object
         .keys()
-        .any(|key| !["file", "args", "env", "pty", "antigravityDriver"].contains(&key.as_str()))
+        .any(|key| !["file", "args", "env", "pty"].contains(&key.as_str()))
     {
         return Err(refused("invalid sign-in command"));
     }
@@ -195,13 +164,11 @@ fn parse_command(value: &Value) -> Result<Command, Failure> {
     let pty = value["pty"]
         .as_bool()
         .ok_or_else(|| refused("invalid sign-in pty"))?;
-    let antigravity_driver = parse_antigravity_driver(object.get("antigravityDriver"))?;
     Ok(Command {
         file,
         args: argv,
         env: environment,
         pty,
-        antigravity_driver,
     })
 }
 

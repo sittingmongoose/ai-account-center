@@ -60,7 +60,6 @@ async fn a_stop_before_the_cli_has_its_session_reaches_the_cli_pid() {
         args: vec!["-c".into(), "printf '%s\\n' $$; exec sleep 30".into()],
         env,
         pty: true,
-        antigravity_driver: None,
     });
     let guard = KillGroupOnExit::new();
     let mut ready = String::new();
@@ -125,7 +124,6 @@ async fn a_cli_that_has_been_reaped_is_no_longer_signalled_by_its_number() {
         args: vec!["-c".into(), "echo ready; exec sleep 30".into()],
         env,
         pty: true,
-        antigravity_driver: None,
     });
     let ready = handle.events.recv().await;
     assert!(matches!(ready, Some(ProcessEvent::Data(_))), "{ready:?}");
@@ -163,7 +161,6 @@ async fn a_stop_while_the_relay_is_starting_is_a_seen_end() {
         args: vec!["-c".into(), "exec sleep 30".into()],
         env,
         pty: true,
-        antigravity_driver: None,
     });
     tokio::fs::read(dir.path().join("starting"))
         .await

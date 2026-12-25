@@ -155,7 +155,7 @@ fn login<'a>(inventory: &'a Option<Value>, account: &Account) -> Option<&'a Valu
                     .as_str()
                     .is_some_and(|email| email.eq_ignore_ascii_case(&account.email))
         })
-        .min_by(|a, b| a["locator"].as_str().cmp(&b["locator"].as_str()))
+        .min_by_key(|row| aac_agent::failover_special::antigravity_login_order(row))
 }
 
 struct Found<'a> {

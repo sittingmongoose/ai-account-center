@@ -103,7 +103,8 @@ fn listing_with_home(
         }
         Err(_) => Vec::new(),
     };
-    let antigravity = antigravity_preflight(home);
+    let antigravity = (!super::lifecycle_antigravity::computer_configured(here, root))
+        .then_some("preflight_failed");
     let (codex_step3, switch_pins) = match aac_files::login_rollback::read_switch(root) {
         Ok(Some(switch)) if switch.codex.is_some() => {
             (super::lifecycle_codex::Step3State::Active, switch.codex)
@@ -271,46 +272,6 @@ pub(super) fn codex_cli() -> Option<PathBuf> {
     }
     let path = paths.next()?;
     read::stat(&path).ok()?.file.then_some(path)
-}
-
-pub(super) fn antigravity_preflight(home: Option<&Path>) -> Option<&'static str> {
-    use crate::antigravity_probes::{bounded_run, current_uid, native_binary_problem_public};
-    if !cfg!(target_os = "linux") {
-        return Some("preflight_failed");
-    }
-    if home.is_none_or(|home| native_binary_problem_public(home, current_uid())) {
-        return Some("tool_missing");
-    }
-    let tools = ["/usr/bin/bwrap", "/usr/bin/dbus-run-session"];
-    if tools
-        .iter()
-        .any(|tool| !read::stat(Path::new(tool)).is_ok_and(|stat| stat.file))
-    {
-        return Some("preflight_failed");
-    }
-    bounded_run(
-        tools[0],
-        &[
-            "--die-with-parent",
-            "--unshare-user",
-            "--unshare-pid",
-            "--unshare-ipc",
-            "--unshare-uts",
-            "--ro-bind",
-            "/",
-            "/",
-            "--tmpfs",
-            "/tmp",
-            "--proc",
-            "/proc",
-            "--dev",
-            "/dev",
-            "/bin/true",
-        ],
-        10_000,
-    )
-    .is_none()
-    .then_some("preflight_failed")
 }
 
 #[derive(Clone, Copy)]

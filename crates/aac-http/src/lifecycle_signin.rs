@@ -20,21 +20,12 @@ struct Start {
 }
 
 #[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct AntigravityDriver {
-    token_path: String,
-    origin: String,
-}
-
-#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Command {
     file: String,
     args: Vec<String>,
     env: std::collections::BTreeMap<String, String>,
     pty: bool,
-    #[serde(default, rename = "antigravityDriver")]
-    antigravity_driver: Option<AntigravityDriver>,
 }
 
 fn identifier(value: &str) -> bool {
@@ -50,22 +41,8 @@ fn ascii(value: &str, cap: usize) -> bool {
 }
 
 impl Command {
-    fn bind(self, provider: &str) -> Option<Self> {
-        let driver_ok = match &self.antigravity_driver {
-            None => true,
-            Some(driver) => {
-                provider == "antigravity"
-                    && Path::new(&driver.token_path).is_absolute()
-                    && ascii(&driver.token_path, 1024)
-                    && ascii(&driver.origin, 256)
-                    && driver
-                        .origin
-                        .strip_prefix("https://")
-                        .is_some_and(|host| !host.is_empty() && !host.contains('/'))
-            }
-        };
-        (driver_ok
-            && Path::new(&self.file).is_absolute()
+    fn bind(self) -> Option<Self> {
+        (Path::new(&self.file).is_absolute()
             && ascii(&self.file, 1024)
             && self.args.len() <= 64
             && self
@@ -135,19 +112,13 @@ pub fn agent_start(ccs: &Path, input: &str) -> Option<(u64, Value)> {
     {
         return None;
     }
-    let command = start.command.bind(&start.provider)?;
-    let mut wire_command = json!({
+    let command = start.command.bind()?;
+    let wire_command = json!({
         "file": command.file,
         "args": command.args,
         "env": command.env,
         "pty": command.pty,
     });
-    if let Some(driver) = command.antigravity_driver {
-        wire_command["antigravityDriver"] = json!({
-            "tokenPath": driver.token_path,
-            "origin": driver.origin,
-        });
-    }
     Some((
         start.timeout_ms + 60_000,
         json!({
@@ -268,8 +239,18 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn antigravity_native_driver_passes_through_without_python() {
-        let request = json!({
+    fn an_antigravity_job_runs_a_relayed_command_and_no_longer_takes_a_screen_driver() {
+        let root = if cfg!(windows) {
+            r"C:\fixture\ccs"
+        } else {
+            "/fixture/ccs"
+        };
+        let file = if cfg!(windows) {
+            r"C:\fixture\python.exe"
+        } else {
+            "/usr/bin/python3"
+        };
+        let mut request = json!({
             "jobId": "job_0123456789abcdef",
             "frontDoorPid": 42,
             "provider": "antigravity",
@@ -280,24 +261,14 @@ mod tests {
             "platform": "ubuntu",
             "allowedOrigins": ["https://accounts.google.com"],
             "timeoutMs": 900000,
-            "command": {
-                "file": "/usr/bin/bwrap",
-                "args": ["--die-with-parent", "/usr/bin/dbus-run-session"],
-                "env": {"HOME": "/home/u"},
-                "pty": false,
-                "antigravityDriver": {
-                    "tokenPath": "/fixture/ccs/antigravity-signin/.staging-0123456789abcdef/home/.gemini/antigravity-cli/antigravity-oauth-token",
-                    "origin": "https://accounts.google.com"
-                }
-            }
+            "command": {"file": file, "args": ["-c", "import sys\n"], "env": {"HOME": "/home/u"}, "pty": false}
         });
         let (deadline, wire) =
-            agent_start(Path::new("/fixture/ccs"), &request.to_string()).expect("native driver");
+            agent_start(Path::new(root), &request.to_string()).expect("relayed command");
         assert_eq!(deadline, 960_000);
-        assert_eq!(wire["command"]["file"], "/usr/bin/bwrap");
-        assert_eq!(
-            wire["command"]["antigravityDriver"]["origin"],
-            "https://accounts.google.com"
-        );
+        assert_eq!(wire["command"], request["command"]);
+        request["command"]["antigravityDriver"] =
+            json!({"tokenPath": "/fixture/token", "origin": "https://accounts.google.com"});
+        assert!(agent_start(Path::new(root), &request.to_string()).is_none());
     }
 }

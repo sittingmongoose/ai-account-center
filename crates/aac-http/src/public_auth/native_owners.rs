@@ -30,6 +30,7 @@ use tokio::task::JoinHandle;
 mod lifecycle_antigravity;
 mod lifecycle_codex;
 mod lifecycle_codex_instance;
+mod lifecycle_held;
 mod lifecycle_jobs;
 mod lifecycle_keys;
 mod lifecycle_label;

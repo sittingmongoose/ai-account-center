@@ -6,7 +6,7 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 use std::sync::Arc;
 
-const OWNER_HOST_ID: &str = "ubuntu";
+pub(crate) const OWNER_HOST_ID: &str = "ubuntu";
 const NO_AGENT_MESSAGE: &str = "Antigravity limits need agy on a computer with the AAC agent.";
 const UNAVAILABLE_MESSAGE: &str = "Could not read Antigravity limits.";
 
