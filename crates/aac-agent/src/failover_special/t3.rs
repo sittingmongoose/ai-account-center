@@ -640,12 +640,16 @@ pub(crate) async fn account_of(home: &Path, env: &SpecialEnv<'_>, raw: &[u8]) ->
             let google = GoogleUserinfo;
             let transport: &dyn IdentityTransport = env.identity.unwrap_or(&google);
             let deadline = tokio::time::Instant::now() + PROVE_BUDGET;
-            tokio::time::timeout_at(
+            let verdict = tokio::time::timeout_at(
                 deadline,
                 check(home, env, transport, &login, now_ms, deadline),
             )
             .await
-            .ok()??
+            .ok()?;
+            match verdict {
+                Verdict::Proved(key, proof) => (key, proof),
+                _ => return None,
+            }
         }
     };
     let (email, identity) = agy_identity(Some(&json!(proof.email)), Some(&json!(proof.subject)))?;
