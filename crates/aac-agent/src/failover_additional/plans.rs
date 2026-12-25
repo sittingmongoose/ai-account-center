@@ -2453,7 +2453,7 @@ mod rev1_plan_body {
             .unwrap();
         println!("held {:?}", started.elapsed());
         assert_eq!(
-            error.failure_code.as_deref(),
+            error.failure_code,
             Some("inactive_subscription"),
             "the 403's late body still names the ended plan: {}",
             error.message
