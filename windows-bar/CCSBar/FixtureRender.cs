@@ -249,6 +249,9 @@ public static class FixtureRender
                 && !Meta("opencode-go:acct:2e034ec2").Contains("Sign-in needed", StringComparison.Ordinal)
                 && Meta("opencode-go:usage:beadcafe").Contains("Cached", StringComparison.Ordinal);
 
+            string DetailsText() => FindUid(window.ContentPanel, "details") is { } details
+                ? string.Join(" | ", All(details).OfType<TextBlock>().Select(block => block.Text))
+                : "";
             var refusedOnly = Clone(three);
             var noReading = refusedOnly.Accounts.First(account => account.Id == "opencode-go:acct:2e034ec2");
             noReading.Status = "needs_sign_in";
@@ -256,28 +259,33 @@ public static class FixtureRender
             noReading.Message = "The provider no longer accepts the key saved in OpenCode; replace it there.";
             noReading.Windows.Clear();
             window.ApplyDashboardSample(refusedOnly);
+            await Settle(window);
             window.ToggleDetailsForCheck("opencode-go:acct:2e034ec2");
             await Settle(window);
             window.ContentScroll.ScrollToEnd();
             await Settle(window);
             SavePng(window, Path.Combine(directory, $"panel-{name}-refused-key-details.png"));
             window.ContentScroll.ScrollToHome();
-            bool DetailsShow(string text) => FindUid(window.ContentPanel, "details") is { } details
-                && All(details).OfType<TextBlock>().Any(block => block.Text == text);
+            report.Notes[$"{name}_refused_key_details"] = DetailsText();
             report.Checks[$"{name}_refused_key_details_do_not_say_a_sign_in"] =
-                !DetailsShow("Sign-in required") && DetailsShow("New key needed");
-            window.ToggleDetailsForCheck("opencode-go:acct:2e034ec2");
+                report.Notes[$"{name}_refused_key_details"].Split(" | ").Contains("New key needed")
+                && !report.Notes[$"{name}_refused_key_details"].Split(" | ").Contains("Sign-in required");
+            window.ApplyDashboardSample(Clone(fixture));
+            await Settle(window);
             var signedOutOnly = Clone(three);
             var noBadge = signedOutOnly.Accounts.First(account => account.Id == "opencode-go:acct:2e034ec2");
             noBadge.Status = "needs_sign_in";
             noBadge.Badge = null;
             noBadge.Windows.Clear();
             window.ApplyDashboardSample(signedOutOnly);
+            await Settle(window);
             window.ToggleDetailsForCheck("opencode-go:acct:2e034ec2");
             await Settle(window);
+            report.Notes[$"{name}_signed_out_details"] = DetailsText();
             report.Checks[$"{name}_signed_out_details_still_say_sign_in_required"] =
-                DetailsShow("Sign-in required") && !DetailsShow("New key needed");
-            window.ToggleDetailsForCheck("opencode-go:acct:2e034ec2");
+                report.Notes[$"{name}_signed_out_details"].Split(" | ").Contains("Sign-in required")
+                && !report.Notes[$"{name}_signed_out_details"].Split(" | ").Contains("New key needed");
+            window.ApplyDashboardSample(Clone(three));
             await Settle(window);
 
             var keyOnly = Clone(three);
