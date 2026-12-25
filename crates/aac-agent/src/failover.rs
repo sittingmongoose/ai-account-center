@@ -1247,6 +1247,41 @@ fn home_hold(folder: &Path, ccs: &Path, now: Option<i64>) -> HomeHold {
     }
 }
 
+fn list_home(
+    homes: &mut Vec<InstanceHome>,
+    holds: &mut Vec<HomeHold>,
+    folder: &Path,
+    terminal_home: &Path,
+    ccs: &Path,
+    now: Option<i64>,
+) {
+    if homes.len() >= 256 || homes.iter().any(|known| known.folder == folder) {
+        return;
+    }
+    let hold = home_hold(folder, ccs, now);
+    let mut offers = Vec::new();
+    if let HomeHold::Held {
+        identity,
+        ended,
+        renewable,
+        refused,
+    } = &hold
+    {
+        offers.push(HomeOffer {
+            identity: identity.clone(),
+            needs_signin: *ended && (*refused || !*renewable),
+        });
+    }
+    homes.push(InstanceHome {
+        key: home_key(folder),
+        folder: folder.to_path_buf(),
+        terminal: folder == terminal_home,
+        locator: home_locator(folder),
+        offers,
+    });
+    holds.push(hold);
+}
+
 fn addresses_in(label: &str) -> Vec<String> {
     label
         .split(|c: char| c.is_whitespace() || "()<>[],;".contains(c))
@@ -1270,6 +1305,14 @@ pub(crate) fn instance_homes(home: &Path, ccs: &Path) -> Option<Vec<InstanceHome
         let mut homes: Vec<InstanceHome> = Vec::new();
         let mut holds: Vec<HomeHold> = Vec::new();
         let mut written: Vec<(PathBuf, String)> = Vec::new();
+        list_home(
+            &mut homes,
+            &mut holds,
+            &terminal_home,
+            &terminal_home,
+            ccs,
+            now,
+        );
         for instance in t3_instances(home, ccs, "codex") {
             written.push((
                 home_of_instance(home, "codex", &instance),
@@ -1280,39 +1323,11 @@ pub(crate) fn instance_homes(home: &Path, ccs: &Path) -> Option<Vec<InstanceHome
                 .iter()
                 .filter(|folder| folder.starts_with(home))
             {
-                if homes.iter().any(|known| known.folder == *folder) {
-                    continue;
-                }
-                if homes.len() >= 256 {
-                    break;
-                }
-                let hold = home_hold(folder, ccs, now);
-                let mut offers = Vec::new();
-                if let HomeHold::Held {
-                    identity,
-                    ended,
-                    renewable,
-                    refused,
-                    ..
-                } = &hold
-                {
-                    offers.push(HomeOffer {
-                        identity: identity.clone(),
-                        needs_signin: *ended && (*refused || !*renewable),
-                    });
-                }
-                homes.push(InstanceHome {
-                    key: home_key(folder),
-                    folder: folder.clone(),
-                    terminal: *folder == terminal_home,
-                    locator: home_locator(folder),
-                    offers,
-                });
-                holds.push(hold);
+                list_home(&mut homes, &mut holds, folder, &terminal_home, ccs, now);
             }
         }
         let mut known: Vec<(String, String)> =
-            core_candidates_captured("codex", home, ccs, Damaged::Refuses)
+            core_candidates_captured("codex", home, ccs, Damaged::Skipped)
                 .into_iter()
                 .filter(|captured| captured.login.is_some())
                 .filter_map(|captured| {

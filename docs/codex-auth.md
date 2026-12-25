@@ -108,17 +108,18 @@ locator.
 
 A computer can hold two homes of one account, and AAC reads only the first of
 them. The inventory also answers, per home, which accounts it may serve and
-whether one of them needs a sign-in there: its own login's account once that
-login has ended and Codex can no longer renew it (the renewal memory holds a
-refusal of that exact token, or there is no refresh token left), or the account
-an instance names in its own name when this is that instance's home and it holds
-no readable login at all. The row then says so under the account's label, "The
-terminal's Codex on <computer> is signed out" or "T3's Codex on <computer> is
-signed out", with a button to sign in at that home alone; a home the row was read
-from is never offered, and a home no account claims is not shown; a kept reading
-keeps the home its row offered. The agent refuses a home that another account
-owns, or one that stops needing a sign-in before the click, and nothing is
-written.
+whether one of them needs a sign-in there - `~/.codex` itself always listed
+beside the instances' homes, whether or not an instance names it. A home's own
+login's account is offered once that login has ended and Codex can no longer
+renew it (the renewal memory holds a refusal of that exact token, or there is no
+refresh token left); the account an instance names in its own name is offered
+when this is that instance's written home and it holds no readable login at all.
+The row then says so under the account's label, "The terminal's Codex on
+<computer> is signed out" or "T3's Codex on <computer> is signed out", with a
+button to sign in at that home alone; a home the row was read from is never
+offered, and a home no account claims is not shown; a kept reading keeps the home
+its row offered. The agent refuses a home that another account owns, or one that
+stops needing a sign-in before the click, and nothing is written.
 
 A reading asks for a renewal in the same pass when OpenAI refuses the login or its
 access token has ended. The request says why (`refused`), so Codex renews although
