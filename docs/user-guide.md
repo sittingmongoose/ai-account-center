@@ -144,10 +144,9 @@ Sign in again and Remove act on a saved copy. A login that cannot be confirmed i
 asked about again only after ten minutes or once its file has changed, so a dead
 one does not hold up the readings of that computer. Clicking Sign in again while
 an earlier sign-in is still being cleaned up is accepted and waits behind that
-clean-up; two sign-ins
-of one account still never run at the same time, and the waiting one can be
-cancelled at once, before it starts anything. The panel shows Google's sign-in page and you paste back the code Google
-gives you. The sign-in is staged in a private temporary home and put in place
+clean-up; two sign-ins of one account still never run at the same time, and the
+waiting one can be cancelled at once, before it starts anything. The panel shows
+Google's sign-in page and you paste back the code Google gives you. The sign-in is staged in a private temporary home and put in place
 only after Google confirms which account it is. Sign in again refuses another
 account and changes nothing. For the same account it replaces the login the row
 reads on that computer (T3's own first, then a saved profile copy), and the
