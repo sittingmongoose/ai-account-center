@@ -2167,7 +2167,7 @@ impl PlanTransport for ReqwestPlanTransport {
                 .and_then(|h| h.to_str().ok())
                 .map(str::to_owned);
             let mut raw = Vec::new();
-            if matches!(status, 401 | 403) {
+            if status == 401 {
                 let wait =
                     REFUSAL_BODY_WAIT.min(self.deadline.saturating_duration_since(Instant::now()));
                 let _ = tokio::time::timeout(wait, async {
@@ -2180,6 +2180,17 @@ impl PlanTransport for ReqwestPlanTransport {
                     }
                 })
                 .await;
+            } else if status == 403 {
+                while let Ok(Some(chunk)) = resp.chunk().await {
+                    if Instant::now() >= self.deadline {
+                        break;
+                    }
+                    let take = chunk.len().min(MAX_BYTES + 1 - raw.len());
+                    raw.extend_from_slice(&chunk[..take]);
+                    if raw.len() > MAX_BYTES {
+                        break;
+                    }
+                }
             } else if (200..=299).contains(&status) {
                 loop {
                     match resp.chunk().await {
@@ -2303,6 +2314,7 @@ mod rev1_plan_body {
         Huge,
         BrokenOff,
         Stalled,
+        Late,
     }
 
     const EXPIRED: &[u8] = br#"{"error":{"code":"api_key_expired","message":"API key expired."}}"#;
@@ -2321,6 +2333,7 @@ mod rev1_plan_body {
                 Body::Expired => EXPIRED.len(),
                 Body::Huge => 2 * 1024 * 1024,
                 Body::BrokenOff | Body::Stalled => 100,
+                Body::Late => EXPIRED.len(),
             };
             let head = format!(
                 "HTTP/1.1 {status}\r\n{extra}Content-Length: {length}\r\nConnection: close\r\n\r\n"
@@ -2343,6 +2356,11 @@ mod rev1_plan_body {
                     let _ = socket.write_all(b"{\"err");
                     let _ = socket.flush();
                     std::thread::sleep(std::time::Duration::from_secs(9));
+                }
+                Body::Late => {
+                    let _ = socket.flush();
+                    std::thread::sleep(std::time::Duration::from_millis(1_500));
+                    let _ = socket.write_all(EXPIRED);
                 }
             }
             let _ = socket.flush();
@@ -2423,6 +2441,23 @@ mod rev1_plan_body {
     #[test]
     fn rev1_b2_plan_429_with_a_whole_body_keeps_retry_after() {
         limited(Body::Whole);
+    }
+    #[test]
+    fn r1b_a_403_is_classified_by_a_body_that_arrives_after_a_second_and_a_half() {
+        let url = serve("403 Forbidden", "", Body::Late);
+        let transport = ReqwestPlanTransport::new(7, None).unwrap();
+        let started = Instant::now();
+        let error = run(transport.request(&url, &[], None, false))
+            .err()
+            .unwrap();
+        println!("held {:?}", started.elapsed());
+        assert_eq!(error.status, "needs_sign_in", "{}", error.message);
+        assert!(error.credential_rejected, "{}", error.message);
+        assert!(
+            error.credential_expired,
+            "the 403's body names the expired key, so the 403 keeps the wait it had: {}",
+            error.message
+        );
     }
     #[test]
     fn r2_a_401_that_stalls_holds_the_reading_a_second_and_is_still_the_refusal() {

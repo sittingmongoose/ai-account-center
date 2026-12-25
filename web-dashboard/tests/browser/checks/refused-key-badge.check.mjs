@@ -78,11 +78,14 @@ async function cursorBadgeAt(t, width, height, mobile) {
 		.map((button) => button.textContent.trim()));
 	await t.check(`the refused Cursor key's card offers replacing the key, not signing in at ${width}px`,
 		buttons.includes('Replace key') && !buttons.includes('Sign in'), JSON.stringify(buttons));
+	const how = await t.page.evaluate(() => document.querySelector('.route:not([hidden]) section[data-provider="cursor"] .pf-how')?.textContent?.trim() ?? '');
+	await t.check(`the refused Cursor key's card names the command where a phone can read it at ${width}px`,
+		how.includes('dashboard cursor-key set'), how);
 	await t.check(`no sideways scroll at ${width}px`, await t.page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
 	await t.page.evaluate(() => document.querySelector('[data-row="cursor:keyrefused"]')?.scrollIntoView({ block: 'center' }));
 	await t.page.waitForTimeout(400);
 	await t.shot(`refused-cursor-key-${width}`,
-		`The Cursor account's refused key badges "New key needed" over "The provider no longer accepts the Cursor key; run cursor-key set to replace it."; a Cursor account with no key keeps "Sign-in needed" at ${width}px`);
+		`The Cursor account's refused key badges "New key needed" over "The provider no longer accepts the Cursor key; run cursor-key set to replace it.", and the card's foot names the dashboard command; a Cursor account with no key keeps "Sign-in needed" at ${width}px`);
 }
 
 export const tests = {

@@ -151,6 +151,10 @@ mod tests {
         for word in ["settings_key", "opencode_key", "omp_key", "environment_key"] {
             let sentence = expired_refusal_sentence(word)
                 .unwrap_or_else(|| panic!("{word} has no expired sentence"));
+            assert!(
+                sentence.starts_with("This key has expired; make a new one and replace it "),
+                "{word}: {sentence}"
+            );
             assert!(sentence.ends_with('.'), "{word}: {sentence}");
             assert!(
                 sentence.chars().count() <= 90,
@@ -166,30 +170,56 @@ mod tests {
 
     #[test]
     fn only_the_providers_own_word_swaps_the_sentence_for_the_expired_one() {
-        for word in [
-            "settings_key",
-            "opencode_key",
-            "omp_key",
-            "environment_key",
-            "cursor_key",
-        ] {
+        let cases = [
+            (
+                "settings_key",
+                "This key has expired; make a new one and replace it on this account.",
+                "The provider no longer accepts this key; replace it on this account.",
+            ),
+            (
+                "opencode_key",
+                "This key has expired; make a new one and replace it in OpenCode.",
+                "The provider no longer accepts the key saved in OpenCode; replace it there.",
+            ),
+            (
+                "omp_key",
+                "This key has expired; make a new one and replace it in OMP.",
+                "The provider no longer accepts the key saved in OMP; replace it there.",
+            ),
+            (
+                "environment_key",
+                "This key has expired; make a new one and replace it in the environment.",
+                "The provider no longer accepts the key set in the environment; replace it there.",
+            ),
+        ];
+        for (word, expired_sentence, plain) in cases {
             assert_eq!(
                 row_refusal_sentence(word, true),
-                expired_refusal_sentence(word)
-                    .or_else(|| refusal_sentence(word))
-                    .or_else(|| refusal_sentence("sign_in"))
+                Some(expired_sentence),
+                "an expired {word}"
             );
-            assert_eq!(
-                row_refusal_sentence(word, false),
-                refusal_sentence(word),
-                "{word}"
-            );
+            assert_eq!(row_refusal_sentence(word, false), Some(plain), "{word}");
         }
         assert_eq!(
-            row_refusal_sentence("sign_in", true),
-            refusal_sentence("sign_in")
+            row_refusal_sentence("cursor_key", false),
+            Some(
+                "The provider no longer accepts the Cursor key; run cursor-key set to replace it."
+            ),
+            "cursor_key"
         );
-        assert_eq!(row_refusal_sentence("", true), refusal_sentence(""));
+        assert_eq!(
+            row_refusal_sentence("cursor_key", true),
+            Some(
+                "The provider no longer accepts the Cursor key; run cursor-key set to replace it."
+            ),
+            "cursor_key has no expired sentence of its own"
+        );
+        assert_eq!(
+            row_refusal_sentence("sign_in", true),
+            Some("Sign in again on the configured source to refresh usage."),
+            "a real sign-in has no expired sentence"
+        );
+        assert_eq!(row_refusal_sentence("", true), None, "no word, no sentence");
     }
 
     #[test]

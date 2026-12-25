@@ -853,6 +853,10 @@ pub fn row_actions(
     }
 }
 
+pub fn cursor_key_command() -> &'static str {
+    "The Cursor key is kept by the dashboard, not by Cursor: run ai-account-center dashboard cursor-key set on the dashboard's computer, then re-check."
+}
+
 pub fn foot_actions(
     provider: &str,
     accounts: &[Value],
@@ -937,7 +941,7 @@ pub fn foot_actions(
                     icon: "key".into(),
                     probe: format!("session-signin:{provider}"),
                     enabled: false,
-                    tip: "The Cursor key is kept by the dashboard, not by Cursor: run ai-account-center dashboard cursor-key set on the dashboard's computer, then re-check.".into(),
+                    tip: cursor_key_command().into(),
                     ..gates::action()
                 },
                 None => {

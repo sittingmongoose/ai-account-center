@@ -120,6 +120,13 @@ struct SavedReading {
     claude_desktop: Option<ClaudeDesktop>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct RefusedCredential {
+    word: String,
+    revision: String,
+    expired: bool,
+}
+
 #[derive(Clone, Debug, Default)]
 struct State {
     identity: Option<UsageIdentity>,
@@ -130,8 +137,7 @@ struct State {
     fresh_until: f64,
     primary_sign_in: Vec<String>,
     primary_failure: Option<String>,
-    refused_credential: Option<String>,
-    refused_expired: bool,
+    refused: Option<RefusedCredential>,
     observed_plan: Option<String>,
     observed_plan_at: Option<String>,
     observed_plan_peer: Option<contract::MuseUsagePeer>,
@@ -445,11 +451,18 @@ impl FailoverCoordinator {
             {
                 state.primary_failure = Some(failure.to_owned());
             }
-            if let Some(refused) = obj.get("refusedCredential").and_then(Value::as_str)
-                && is_credential_word(refused)
+            if let (Some(word), Some(revision)) = (
+                obj.get("refusedCredential").and_then(Value::as_str),
+                obj.get("refusedCredentialRevision").and_then(Value::as_str),
+            ) && is_credential_word(word)
+                && revision.len() == 64
+                && revision.bytes().all(|b| b.is_ascii_hexdigit())
             {
-                state.refused_credential = Some(refused.to_owned());
-                state.refused_expired = obj.get("refusedCredentialExpired") == Some(&json!(true));
+                state.refused = Some(RefusedCredential {
+                    word: word.to_owned(),
+                    revision: revision.to_owned(),
+                    expired: obj.get("refusedCredentialExpired") == Some(&json!(true)),
+                });
             }
             let identity = parse_identity(obj.get("identity").unwrap_or(&Value::Null));
             let identity_matches_target = identity.as_ref().is_some_and(|id| {
@@ -577,9 +590,10 @@ impl FailoverCoordinator {
             "observedPlanAt": state.observed_plan_at.clone().map(Value::String).unwrap_or(Value::Null),
             "observedPlanPeer": state.observed_plan_peer.as_ref().map(|p| json!({"host": p.host, "identity": p.identity.value()})).unwrap_or(Value::Null),
         });
-        if let Some(refused) = &state.refused_credential {
-            value["refusedCredential"] = json!(refused);
-            if state.refused_expired {
+        if let Some(refused) = &state.refused {
+            value["refusedCredential"] = json!(refused.word);
+            value["refusedCredentialRevision"] = json!(refused.revision);
+            if refused.expired {
                 value["refusedCredentialExpired"] = json!(true);
             }
         }
@@ -727,9 +741,30 @@ fn has_usage_value(account: &Value) -> bool {
         && account.get("sampledAt").is_some_and(|s| !s.is_null())
 }
 
-fn reading_accepted(state: &mut State) {
-    state.refused_credential = None;
-    state.refused_expired = false;
+fn primary_answer(state: &mut State, response: &Value, revision: &str) {
+    let code = response.get("failureCode").and_then(Value::as_str);
+    let accepted = response
+        .get("sample")
+        .is_some_and(|sample| sample.get("status").and_then(Value::as_str) == Some("ok"));
+    state.primary_failure = code.map(str::to_owned);
+    state.refused = if accepted {
+        None
+    } else if code == Some("needs_sign_in") {
+        response
+            .get("refusedCredential")
+            .and_then(Value::as_str)
+            .filter(|word| is_credential_word(word))
+            .map(|word| RefusedCredential {
+                word: word.to_owned(),
+                revision: revision.to_owned(),
+                expired: response.get("refusedCredentialExpired") == Some(&json!(true)),
+            })
+    } else {
+        state
+            .refused
+            .take()
+            .filter(|refused| refused.revision == revision)
+    };
 }
 
 fn selector_unread(selector: &str, gaps: &[String]) -> bool {
@@ -1574,7 +1609,7 @@ impl FailoverCoordinator {
             }
             if template.get("status").and_then(Value::as_str) == Some("ok") {
                 state.primary_failure = None;
-                reading_accepted(state);
+                state.refused = None;
                 if primaries[0].0.platform == "mac" || primaries[0].0.platform == "windows" {
                     state
                         .primary_sign_in
@@ -1759,16 +1794,7 @@ impl FailoverCoordinator {
             .and_then(Value::as_str)
             .map(str::to_owned);
         if primary_source {
-            state.primary_failure = failure_code.clone();
-        }
-        if primary_source && failure_code.as_deref() == Some("needs_sign_in") {
-            state.refused_credential = response
-                .get("refusedCredential")
-                .and_then(Value::as_str)
-                .filter(|word| is_credential_word(word))
-                .map(str::to_owned);
-            state.refused_expired = state.refused_credential.is_some()
-                && response.get("refusedCredentialExpired") == Some(&json!(true));
+            primary_answer(state, &response, &candidate.revision);
         }
         if target.provider == "claude"
             && primary_source
@@ -1920,9 +1946,6 @@ impl FailoverCoordinator {
                 claude_desktop: claude_desktop_provenance(target, host, candidate),
             });
             state.fresh = Some(reading.status == "ok");
-            if reading.status == "ok" {
-                reading_accepted(state);
-            }
             if state.fresh == Some(true) {
                 let refresh_after = if failure_code.is_none() {
                     response
@@ -2183,8 +2206,11 @@ impl FailoverCoordinator {
         let code = state.primary_failure.clone();
         let refusal = aac_core::usage_words::refusal_row(
             code.as_deref(),
-            state.refused_credential.as_deref(),
-            state.refused_expired,
+            state.refused.as_ref().map(|refused| refused.word.as_str()),
+            state
+                .refused
+                .as_ref()
+                .is_some_and(|refused| refused.expired),
         );
         let requires_sign_in = refusal.is_some()
             || code
@@ -5197,6 +5223,205 @@ mod tests {
             row["message"], LOGIN,
             "an older agent after a newer one: {row}"
         );
+    }
+
+    struct Sources {
+        now: f64,
+        candidates: Vec<Value>,
+        replies: HashMap<String, Value>,
+    }
+
+    struct Answering(Arc<Mutex<Sources>>);
+
+    impl FailoverDeps for Answering {
+        fn transport<'a>(
+            &'a self,
+            _host: &'a UsageHost,
+            request: &'a Value,
+        ) -> Pin<Box<dyn Future<Output = Result<Value, ()>> + Send + 'a>> {
+            let state = Arc::clone(&self.0);
+            let request = request.clone();
+            Box::pin(async move {
+                let held = state.lock().unwrap_or_else(|e| e.into_inner());
+                if request["action"] == "inventory" {
+                    return Ok(json!({
+                        "version":1,"action":"inventory","candidates":held.candidates
+                    }));
+                }
+                let locator = request["candidate"]["locator"]
+                    .as_str()
+                    .unwrap_or("")
+                    .to_owned();
+                let Some(mut reply) = held.replies.get(&locator).cloned() else {
+                    return Ok(answer_with_code("provider_error"));
+                };
+                reply["candidate"] = request["candidate"].clone();
+                Ok(reply)
+            })
+        }
+        fn hosts<'a>(&'a self) -> Pin<Box<dyn Future<Output = Vec<UsageHost>> + Send + 'a>> {
+            Box::pin(async { Vec::new() })
+        }
+        fn now(&self) -> f64 {
+            self.0.lock().unwrap_or_else(|e| e.into_inner()).now
+        }
+    }
+
+    fn a_candidate(locator: &str, selector: &str, revision: &str) -> Value {
+        json!({
+            "locator": locator.repeat(64), "selectors": [selector],
+            "revision": revision.repeat(64),
+            "identity": {"kind": "opencode-go-key", "key": "a".repeat(64)},
+            "email": Value::Null, "plan": Value::Null
+        })
+    }
+
+    fn a_reading(now: f64) -> Value {
+        let at = aac_num::ecma::to_iso_string(now as i64).expect("iso");
+        json!({
+            "version": 1, "action": "collect", "failureCode": Value::Null,
+            "sample": {"status": "ok", "sampledAt": at, "fetchedAt": at,
+                "windows": [{"key": "weekly", "label": "Weekly", "usedPercent": 16}]}
+        })
+    }
+
+    fn refused_key_template() -> Value {
+        json!({
+            "id": "opencode-go:acct:2e034ec2", "provider": "opencode-go",
+            "providerLabel": "OpenCode Go", "label": "Key 2e034ec2",
+            "platform": "ubuntu", "status": "unavailable", "email": Value::Null,
+            "windows": []
+        })
+    }
+
+    #[tokio::test]
+    async fn r1b_a_clean_reading_from_another_source_keeps_the_refused_keys_words() {
+        const KEY: &str = "The provider no longer accepts this key; replace it on this account.";
+        const BADGE: &str = "New key needed";
+        let dir = tempfile::tempdir().expect("account root");
+        let now = 1_795_280_400_000.0;
+        let mut replies = HashMap::new();
+        replies.insert(
+            "1".repeat(64),
+            refused_key_reply("a_settings_key_refused_with_401"),
+        );
+        replies.insert("3".repeat(64), a_reading(now));
+        let state = Arc::new(Mutex::new(Sources {
+            now,
+            candidates: vec![
+                a_candidate("1", "aac-key:2e034ec2", "2"),
+                a_candidate("3", "discover", "2"),
+            ],
+            replies,
+        }));
+        let coordinator =
+            FailoverCoordinator::new(Arc::new(Answering(Arc::clone(&state))), collection_owners());
+        let target = peek_target(dir.path().to_owned());
+        let row = coordinator.collect(&target, &refused_key_template()).await;
+        println!("another source reads cleanly {row}");
+        assert_eq!(
+            row["message"], KEY,
+            "the refused key keeps its sentence: {row}"
+        );
+        assert_eq!(row["badge"], BADGE, "and its badge: {row}");
+        assert_eq!(row["status"], "needs_sign_in", "{row}");
+    }
+
+    #[tokio::test]
+    async fn r1b_the_refused_keys_own_source_reading_cleanly_ends_the_refusal() {
+        const KEY: &str = "The provider no longer accepts this key; replace it on this account.";
+        const BADGE: &str = "New key needed";
+        let dir = tempfile::tempdir().expect("account root");
+        let state = Arc::new(Mutex::new(Refused {
+            now: 1_795_280_400_000.0,
+            reply: Some(refused_key_reply("a_settings_key_refused_with_401")),
+        }));
+        let coordinator =
+            FailoverCoordinator::new(Arc::new(Refusing(Arc::clone(&state))), collection_owners());
+        let target = peek_target(dir.path().to_owned());
+        let refused = coordinator.collect(&target, &refused_key_template()).await;
+        assert_eq!(refused["message"], KEY, "{refused}");
+        assert_eq!(refused["badge"], BADGE, "{refused}");
+        {
+            let mut held = state.lock().unwrap_or_else(|e| e.into_inner());
+            held.now += 3_600_000.0;
+            held.reply = None;
+        }
+        let row = coordinator.collect(&target, &refused_key_template()).await;
+        println!("the key reads cleanly {row}");
+        assert_eq!(
+            row.get("badge").cloned().unwrap_or(Value::Null),
+            Value::Null,
+            "the key works again, so nothing is refused: {row}"
+        );
+        assert_ne!(row["message"], json!(KEY), "{row}");
+    }
+
+    #[tokio::test]
+    async fn r1b_a_new_key_does_not_inherit_the_refusal_of_the_one_it_replaced() {
+        const KEY: &str = "The provider no longer accepts this key; replace it on this account.";
+        const BADGE: &str = "New key needed";
+        let dir = tempfile::tempdir().expect("account root");
+        let now = 1_795_280_400_000.0;
+        let mut replies = HashMap::new();
+        replies.insert(
+            "1".repeat(64),
+            refused_key_reply("a_settings_key_refused_with_401"),
+        );
+        let state = Arc::new(Mutex::new(Sources {
+            now,
+            candidates: vec![a_candidate("1", "aac-key:2e034ec2", "2")],
+            replies,
+        }));
+        let coordinator =
+            FailoverCoordinator::new(Arc::new(Answering(Arc::clone(&state))), collection_owners());
+        let target = peek_target(dir.path().to_owned());
+        let refused = coordinator.collect(&target, &refused_key_template()).await;
+        assert_eq!(refused["message"], KEY, "{refused}");
+        assert_eq!(refused["badge"], BADGE, "{refused}");
+        {
+            let mut held = state.lock().unwrap_or_else(|e| e.into_inner());
+            held.now += 3_600_000.0;
+            held.candidates = vec![a_candidate("1", "aac-key:2e034ec2", "5")];
+            held.replies
+                .insert("1".repeat(64), answer_with_code("provider_error"));
+        }
+        let replaced = coordinator.collect(&target, &refused_key_template()).await;
+        println!("the new key times out {replaced}");
+        assert_eq!(
+            replaced.get("badge").cloned().unwrap_or(Value::Null),
+            Value::Null,
+            "the key that was refused is gone, so no badge: {replaced}"
+        );
+        assert_ne!(replaced["message"], json!(KEY), "{replaced}");
+    }
+
+    #[tokio::test]
+    async fn r1b_the_same_key_timing_out_keeps_the_refusal() {
+        const KEY: &str = "The provider no longer accepts this key; replace it on this account.";
+        const BADGE: &str = "New key needed";
+        let dir = tempfile::tempdir().expect("account root");
+        let state = Arc::new(Mutex::new(Refused {
+            now: 1_795_280_400_000.0,
+            reply: Some(refused_key_reply("a_settings_key_refused_with_401")),
+        }));
+        let coordinator =
+            FailoverCoordinator::new(Arc::new(Refusing(Arc::clone(&state))), collection_owners());
+        let target = peek_target(dir.path().to_owned());
+        let refused = coordinator.collect(&target, &refused_key_template()).await;
+        assert_eq!(refused["badge"], BADGE, "{refused}");
+        {
+            let mut held = state.lock().unwrap_or_else(|e| e.into_inner());
+            held.now += 3_600_000.0;
+            held.reply = Some(answer_with_code("provider_error"));
+        }
+        let row = coordinator.collect(&target, &refused_key_template()).await;
+        println!("the same key times out {row}");
+        assert_eq!(
+            row["message"], KEY,
+            "the key is still the one refused: {row}"
+        );
+        assert_eq!(row["badge"], BADGE, "{row}");
     }
 
     #[tokio::test]
