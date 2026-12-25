@@ -2286,10 +2286,13 @@ mod rev1_plan_body {
     #[derive(Clone, Copy)]
     enum Body {
         Whole,
+        Expired,
         Huge,
         BrokenOff,
         Stalled,
     }
+
+    const EXPIRED: &[u8] = br#"{"error":{"code":"api_key_expired","message":"API key expired."}}"#;
 
     fn serve(status: &'static str, extra: &'static str, body: Body) -> String {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -2302,6 +2305,7 @@ mod rev1_plan_body {
             let _ = socket.read(&mut request);
             let length = match body {
                 Body::Whole => 2,
+                Body::Expired => EXPIRED.len(),
                 Body::Huge => 2 * 1024 * 1024,
                 Body::BrokenOff | Body::Stalled => 100,
             };
@@ -2312,6 +2316,9 @@ mod rev1_plan_body {
             match body {
                 Body::Whole => {
                     let _ = socket.write_all(b"{}");
+                }
+                Body::Expired => {
+                    let _ = socket.write_all(EXPIRED);
                 }
                 Body::Huge => {
                     let _ = socket.write_all(&vec![b'x'; 2 * 1024 * 1024]);
@@ -2354,6 +2361,11 @@ mod rev1_plan_body {
             "401 was reported as: {}",
             error.message
         );
+        assert!(
+            !error.credential_expired,
+            "only the named code says the key expired: {}",
+            error.message
+        );
     }
 
     fn limited(body: Body) {
@@ -2386,6 +2398,14 @@ mod rev1_plan_body {
     #[test]
     fn rev1_b2_plan_401_with_a_huge_body_is_refused() {
         rejected(Body::Huge);
+    }
+    #[test]
+    fn a_401_that_names_the_expired_key_says_so_and_a_plain_one_does_not() {
+        let expired = ask("401 Unauthorized", "", Body::Expired);
+        assert_eq!(expired.status, "needs_sign_in", "{}", expired.message);
+        assert!(expired.credential_rejected, "{}", expired.message);
+        assert!(expired.credential_expired, "{}", expired.message);
+        rejected(Body::Whole);
     }
     #[test]
     fn rev1_b2_plan_429_with_a_whole_body_keeps_retry_after() {

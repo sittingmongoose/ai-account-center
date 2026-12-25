@@ -684,6 +684,7 @@ fn projected_account(account: &Value) -> ProjectedAccount {
         host: member(account, "host").as_str().unwrap_or("").to_owned(),
         active: false,
         status: String::new(),
+        badge: None,
         cache_reason: None,
         reset_ineligible_reason: None,
         sampled_at: None,
