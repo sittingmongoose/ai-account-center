@@ -21,8 +21,8 @@ public struct ProviderGroup: Identifiable, Sendable {
       short = String(short.dropFirst(4))
     }
     let read = TrayFormat.relative(AccountFormatting.date(rep.sampledAt ?? rep.fetchedAt), now: now)
-    let state = rep.status == "ok" || rep.status == "cached" ? "\(TrayFormat.statusWord(rep.status)) \(read)"
-      : TrayFormat.statusWord(rep.status)
+    let state = rep.status == "ok" || rep.status == "cached" ? "\(rep.badgeWord) \(read)"
+      : rep.badgeWord
     return (short, state)
   }
 
@@ -42,7 +42,7 @@ public struct ProviderGroup: Identifiable, Sendable {
     if accounts.count > 1 {
       return "\(short) · 1 of \(accounts.count)"
     }
-    return "\(TrayFormat.statusWord(rep.status)) \(read)"
+    return "\(rep.badgeWord) \(read)"
   }
 }
 
@@ -103,7 +103,7 @@ enum ProviderGroupBuilder {
       representative: representative,
       primaryWindows: Array((primary.isEmpty ? visible : primary).prefix(3)),
       supplementaryWindows: visible.filter { Self.isSupplementary($0) },
-      statusLabel: Self.statusLabel(representative.status)
+      statusLabel: Self.statusLabel(representative)
     )
     group.provider = provider
     return group
@@ -140,7 +140,12 @@ enum ProviderGroupBuilder {
     }
   }
 
-  private static func statusLabel(_ status: String) -> String {
+  private static func statusLabel(_ account: DashboardAccount) -> String {
+    if let badge = account.badge, !badge.isEmpty { return badge }
+    return Self.statusWord(account.status)
+  }
+
+  private static func statusWord(_ status: String) -> String {
     switch status {
     case "ok": return "Live"
     case "cached": return "Cached"

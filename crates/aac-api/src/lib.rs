@@ -3,6 +3,7 @@ pub mod details;
 pub mod home;
 pub mod login_delivery;
 pub mod logins;
+pub mod words;
 
 use serde::{Deserialize, Serialize};
 

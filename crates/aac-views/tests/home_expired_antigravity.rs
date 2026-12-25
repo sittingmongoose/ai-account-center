@@ -671,3 +671,47 @@ fn only_a_pool_reading_decides_the_columns_beside_failed_and_signed_out_rows() -
     assert_eq!(beside.rows[1].cells[0].na_text, "Unavailable");
     Ok(())
 }
+
+#[test]
+fn a_bound_profile_words_its_status_from_the_row_and_not_from_the_status_alone()
+-> Result<(), String> {
+    let bound = json!([{
+        "id": "free", "email": "free@example.com", "hostId": "ubuntu",
+        "available": true, "selected": false
+    }]);
+    let word = |badge: Option<&str>| -> Result<String, String> {
+        let mut case = case("antigravity-plan#3");
+        case["profiles"] = bound.clone();
+        let mut dashboard = case["dashboard"].clone();
+        let account = dashboard["accounts"]
+            .as_array_mut()
+            .ok_or("dashboard.accounts")?
+            .iter_mut()
+            .find(|account| account["id"] == ACCOUNT)
+            .ok_or("the free profile")?;
+        account["status"] = json!("needs_sign_in");
+        if let Some(badge) = badge {
+            account["badge"] = json!(badge);
+        }
+        let view = serde_json::to_value(build_case(&case, dashboard)?)
+            .map_err(|error| error.to_string())?;
+        let row = view["sections"]
+            .as_array()
+            .and_then(|sections| {
+                sections
+                    .iter()
+                    .find(|section| section["id"] == "antigravity")
+            })
+            .and_then(|section| section["rows"].as_array())
+            .and_then(|rows| rows.iter().find(|row| row["id"] == ACCOUNT))
+            .ok_or("the free profile's row")?;
+        Ok(row["status"].as_str().unwrap_or("").to_owned())
+    };
+    let refused = word(Some("New key needed"))?;
+    assert!(refused.contains("New key needed"), "{refused}");
+    assert!(!refused.contains("Sign-in needed"), "{refused}");
+    let signed_out = word(None)?;
+    assert!(signed_out.contains("Sign-in needed"), "{signed_out}");
+    assert!(!signed_out.contains("New key needed"), "{signed_out}");
+    Ok(())
+}

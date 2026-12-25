@@ -1337,3 +1337,49 @@ fn a_single_codex_pin_candidate_keeps_partial_hosts_for_the_name_step() {
     assert_eq!(ctl.state.flows["codex"]["step"], json!("name"));
     assert_eq!(ctl.state.flows["codex"]["partialHosts"], json!(["Nas lab"]));
 }
+
+#[test]
+fn a_recheck_of_a_refused_key_asks_for_the_key_and_of_a_signed_out_one_for_the_sign_in() {
+    for (provider, badge, wanted) in [
+        (
+            "opencode-go",
+            Some("New key needed"),
+            "New key needed. The provider no longer accepts the key saved in OpenCode; replace it there.",
+        ),
+        (
+            "cursor",
+            Some("New key needed"),
+            "New key needed. The provider no longer accepts the Cursor key; run cursor-key set to replace it.",
+        ),
+        (
+            "opencode-go",
+            None,
+            "Sign-in needed. Sign in, then re-check.",
+        ),
+    ] {
+        let id = format!("{provider}:usage:aaaaaaaa");
+        let sentence = if badge.is_none() {
+            "Sign in again on the configured source to refresh usage."
+        } else if provider == "cursor" {
+            "The provider no longer accepts the Cursor key; run cursor-key set to replace it."
+        } else {
+            "The provider no longer accepts the key saved in OpenCode; replace it there."
+        };
+        let mut row = json!({
+            "id": id, "provider": provider, "status": "needs_sign_in", "windows": [],
+            "message": sentence
+        });
+        if let Some(badge) = badge {
+            row["badge"] = json!(badge);
+        }
+        let mut ctl = controller(dashboard(json!([row.clone()]), json!({})));
+        let route = format!("POST {}", routes::recheck(&id, None).path);
+        let mut server = Server::new(vec![(
+            route.as_str(),
+            vec![Answer::Ok(json!({ "account": row }))],
+        )]);
+        act(&mut ctl, &mut server, "recheck", &id);
+        let said = server.toasts.last().expect("a toast");
+        assert_eq!(said.2, wanted, "{provider} {badge:?}");
+    }
+}

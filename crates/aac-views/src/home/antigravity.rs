@@ -1,5 +1,5 @@
 use super::Acc;
-use super::windows::{Win, antigravity_canonical, antigravity_service, visible};
+use super::windows::{Win, antigravity_canonical, antigravity_service, status_word, visible};
 use crate::js::*;
 use serde_json::Value;
 
@@ -101,28 +101,30 @@ pub fn native(cx: &super::Ctx, accounts: &[Value], inventory: Option<&Value>) ->
         };
         let selected = is_true(get(p, "selected"));
         let status_field = str_field(account.get("status"))?;
+        let word = status_word(account)?;
         let lead = if selected {
-            "Selected"
+            "Selected".to_owned()
         } else if status_field == Some("needs_sign_in") {
-            "Sign-in needed"
+            word.clone()
         } else if is_true(get(p, "available")) {
-            "Saved login"
+            "Saved login".to_owned()
         } else {
-            "Login unavailable"
+            "Login unavailable".to_owned()
         };
         let tail = match status_field {
+            Some("needs_sign_in") => format!(" · {word}"),
             Some(s) => lookup(
                 &[
                     ("cached", " · Cached"),
-                    ("needs_sign_in", " · Sign-in needed"),
                     ("no_quota", " · No quota"),
                     ("unavailable", " · Usage unavailable"),
                     ("error", " · Refresh failed"),
                 ],
                 s,
             )?
-            .unwrap_or(""),
-            None => "",
+            .unwrap_or("")
+            .to_owned(),
+            None => String::new(),
         };
         let note = [
             str_field(account.get("source"))?.unwrap_or("").to_string(),

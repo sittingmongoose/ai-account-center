@@ -287,7 +287,7 @@ pub fn reading_group(cx: &Ctx, account: Acc, profile: &str) -> R<FactGroup> {
         rest: {
             let message = text(account.get("message"));
             if message.is_empty() {
-                lookup(&READING_WORDS, status)?.unwrap_or("").into()
+                lookup(&READING_WORDS, &status)?.unwrap_or("").into()
             } else {
                 message.into()
             }
