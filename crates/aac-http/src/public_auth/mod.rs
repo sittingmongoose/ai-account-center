@@ -1742,6 +1742,7 @@ async fn parse_body(body: Body, auth: bool) -> Result<(Value, Bytes), Reply> {
 mod tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
+    use super::{policy::Network, storage::sha};
     use aac_test_support::tempfile;
     use futures_util::StreamExt;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -2704,6 +2705,70 @@ mod tests {
         }
         handle.abort();
         let _ = handle.await;
+    }
+
+    #[test]
+    fn a_session_file_wider_than_the_cap_opens_with_the_entries_a_save_keeps() {
+        const CAP: usize = 500;
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path().canonicalize().unwrap();
+        let auth = DashboardAuth::open_with(root, Overrides::default(), 4, false).unwrap();
+        let runtime = auth.0.runtime.lock().unwrap();
+        let at = now();
+        let epoch = runtime.files.epoch().unwrap();
+        let browsing = |remember: bool| {
+            json!({
+                "cookie": {
+                    "originalMaxAge": remember.then_some(7 * DAY),
+                    "expires": null,
+                    "secure": false,
+                    "httpOnly": true,
+                    "path": "/",
+                    "sameSite": "strict"
+                },
+                "authenticated": true,
+                "username": "fixture-admin",
+                "epoch": epoch,
+                "signedInOver": "plain",
+                "idleLifetimeMs": (!remember).then_some(7 * DAY),
+                "revoked": false
+            })
+        };
+        let record = |index: usize, remember: bool, last_seen: i64| {
+            json!({
+                "key": sha(&format!("browser-{index}")),
+                "data": browsing(remember).to_string(),
+                "expires": last_seen + 7 * DAY
+            })
+        };
+        let mut entries = vec![record(0, true, at - (CAP as i64 + 1) * 1_000)];
+        for index in 1..=CAP {
+            entries.push(record(index, false, at - (CAP - index) as i64 * 1_000));
+        }
+        entries.sort_by(|left, right| right["expires"].as_i64().cmp(&left["expires"].as_i64()));
+        runtime
+            .files
+            .write_json(
+                "auth/sessions.json",
+                &json!({"version":1,"sessions":entries}),
+            )
+            .unwrap();
+        let opened = Sessions::open(&runtime.files, "0".repeat(64));
+        let connection =
+            Network::default().connection(&HeaderMap::new(), "127.0.0.1".parse().unwrap(), false);
+        assert!(
+            opened
+                .read_record(&sha("browser-0"), &connection, at)
+                .is_some(),
+            "an over-full file keeps the remembered browser over longer-lived browsers that did not ask to be remembered"
+        );
+        assert!(
+            opened
+                .read_record(&sha("browser-1"), &connection, at)
+                .is_none(),
+            "an over-full file drops the longest unused browser that did not ask to be remembered"
+        );
+        assert_eq!(opened.count_others(None, Ok(epoch), at), CAP);
     }
 
     #[tokio::test]

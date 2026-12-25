@@ -2401,3 +2401,177 @@ async fn codex_candidates_requires_admin_session_and_refuses_anonymous_and_devic
     assert_eq!(admin.status(), StatusCode::OK);
     assert_eq!(srv.downstream_hits.load(Ordering::SeqCst), before + 1);
 }
+
+const SESSION_CAP: usize = 500;
+
+async fn fill_browsers(srv: &InProcessServer, count: usize, remember: Option<bool>) -> Vec<String> {
+    let mut cookies = Vec::with_capacity(count);
+    for _ in 0..count {
+        cookies.push(srv.login(USERNAME, PASSWORD, remember).await);
+    }
+    cookies
+}
+
+async fn browser_answer(srv: &InProcessServer, cookie: &str) -> StatusCode {
+    srv.req(Method::GET, "/api/auth/session")
+        .header(header::COOKIE, cookie)
+        .send()
+        .await
+        .unwrap()
+        .status()
+}
+
+async fn browsers_out(srv: &InProcessServer, browsers: &[String]) -> Vec<usize> {
+    let mut out = Vec::new();
+    for (index, cookie) in browsers.iter().enumerate() {
+        if browser_answer(srv, cookie).await != StatusCode::OK {
+            out.push(index);
+        }
+    }
+    out
+}
+
+fn stored_browsers(root: &Path) -> usize {
+    let doc: Value =
+        serde_json::from_str(&fs::read_to_string(root.join("auth/sessions.json")).unwrap())
+            .unwrap();
+    doc["sessions"].as_array().unwrap().len()
+}
+
+#[tokio::test]
+async fn auth_a_remembered_browser_keeps_its_place_when_the_list_is_full() {
+    let srv = InProcessServer::start_with_doc(configured_auth_doc(None)).await;
+    let remembered = srv.login(USERNAME, PASSWORD, Some(true)).await;
+    let older = fill_browsers(&srv, SESSION_CAP - 1, Some(false)).await;
+    let latest = srv.login(USERNAME, PASSWORD, Some(false)).await;
+
+    assert_eq!(stored_browsers(&srv.root), SESSION_CAP);
+    assert_eq!(
+        browser_answer(&srv, &remembered).await,
+        StatusCode::OK,
+        "a browser that asked to be remembered still answers signed in on a full list"
+    );
+    let out = browsers_out(&srv, &older[..3]).await;
+    assert_eq!(out.len(), 1, "exactly one browser makes room: {out:?}");
+    assert!(
+        out[0] < 2,
+        "a browser that signed in first makes room: {out:?}"
+    );
+    assert_eq!(
+        browser_answer(&srv, older.last().unwrap()).await,
+        StatusCode::OK
+    );
+    assert_eq!(
+        browser_answer(&srv, &latest).await,
+        StatusCode::OK,
+        "the browser signing in now is never the one that goes"
+    );
+}
+
+#[tokio::test]
+async fn auth_a_full_list_of_remembered_browsers_drops_the_longest_unused() {
+    let srv = InProcessServer::start_with_doc(configured_auth_doc(None)).await;
+    let browsers = fill_browsers(&srv, SESSION_CAP, Some(true)).await;
+    let latest = srv.login(USERNAME, PASSWORD, Some(true)).await;
+
+    assert_eq!(stored_browsers(&srv.root), SESSION_CAP);
+    let out = browsers_out(&srv, &browsers[..3]).await;
+    assert_eq!(
+        out.len(),
+        1,
+        "with every browser remembered, exactly one makes room: {out:?}"
+    );
+    assert!(
+        out[0] < 2,
+        "with every browser remembered, the longest unused makes room: {out:?}"
+    );
+    assert_eq!(
+        browser_answer(&srv, browsers.last().unwrap()).await,
+        StatusCode::OK
+    );
+    assert_eq!(browser_answer(&srv, &latest).await, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn auth_a_full_list_without_remember_drops_the_longest_unused() {
+    let srv = InProcessServer::start_with_doc(configured_auth_doc(None)).await;
+    let browsers = fill_browsers(&srv, SESSION_CAP, Some(false)).await;
+    let latest = srv.login(USERNAME, PASSWORD, Some(false)).await;
+
+    assert_eq!(stored_browsers(&srv.root), SESSION_CAP);
+    let out = browsers_out(&srv, &browsers[..3]).await;
+    assert_eq!(
+        out.len(),
+        1,
+        "with no browser remembered, exactly one makes room: {out:?}"
+    );
+    assert!(
+        out[0] < 2,
+        "with no browser remembered, the longest unused makes room: {out:?}"
+    );
+    assert_eq!(
+        browser_answer(&srv, browsers.last().unwrap()).await,
+        StatusCode::OK
+    );
+    assert_eq!(browser_answer(&srv, &latest).await, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn auth_a_browser_in_use_keeps_its_place_when_the_list_is_full() {
+    let srv = InProcessServer::start_with_doc(configured_auth_doc(None)).await;
+    let browsers = fill_browsers(&srv, SESSION_CAP, Some(false)).await;
+    assert_eq!(browser_answer(&srv, &browsers[0]).await, StatusCode::OK);
+
+    let latest = srv.login(USERNAME, PASSWORD, Some(false)).await;
+
+    assert_eq!(stored_browsers(&srv.root), SESSION_CAP);
+    assert_eq!(
+        browser_answer(&srv, &browsers[0]).await,
+        StatusCode::OK,
+        "the browser used a moment ago is not the one that goes while another can"
+    );
+    let out = browsers_out(&srv, &browsers[1..4]).await;
+    assert_eq!(
+        out.len(),
+        1,
+        "exactly one browser that signed in earlier makes room: {out:?}"
+    );
+    assert!(
+        out[0] < 2,
+        "a browser that signed in first makes room: {out:?}"
+    );
+    assert_eq!(
+        browser_answer(&srv, browsers.last().unwrap()).await,
+        StatusCode::OK
+    );
+    assert_eq!(browser_answer(&srv, &latest).await, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn auth_a_restart_on_a_full_list_keeps_the_same_browsers() {
+    let srv = InProcessServer::start_with_doc(configured_auth_doc(None)).await;
+    let remembered = srv.login(USERNAME, PASSWORD, Some(true)).await;
+    let older = fill_browsers(&srv, SESSION_CAP - 1, Some(false)).await;
+    let latest = srv.login(USERNAME, PASSWORD, Some(false)).await;
+
+    let (_keep, root) = srv.stop_and_keep_root().await;
+    let srv = InProcessServer::reopen(root.clone()).await;
+
+    assert_eq!(stored_browsers(&root), SESSION_CAP);
+    assert_eq!(
+        browser_answer(&srv, &remembered).await,
+        StatusCode::OK,
+        "a restart on a full file keeps the browser that was kept"
+    );
+    let out = browsers_out(&srv, &older[..3]).await;
+    assert_eq!(out.len(), 1, "exactly one browser makes room: {out:?}");
+    assert!(
+        out[0] < 2,
+        "a browser that signed in first makes room: {out:?}"
+    );
+    assert_eq!(
+        browser_answer(&srv, older.last().unwrap()).await,
+        StatusCode::OK
+    );
+    assert_eq!(browser_answer(&srv, &latest).await, StatusCode::OK);
+}
