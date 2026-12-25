@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -604,7 +604,7 @@ impl Sessions {
             }
         }
         Self {
-            records: index(kept(records.into_values().collect(), at)),
+            records: index(kept(records.into_values().collect(), at, &BTreeSet::new())),
             watchers: BTreeMap::new(),
             secret,
             last_save: at,
@@ -671,7 +671,13 @@ impl Sessions {
         sessions: BTreeMap<String, Stored>,
         at: i64,
     ) -> Result<(), StoreError> {
-        let entries = kept(sessions.into_values().collect(), at);
+        let open: BTreeSet<String> = self
+            .watchers
+            .iter()
+            .filter(|(_, invalidated)| invalidated.receiver_count() > 0)
+            .map(|(key, _)| key.clone())
+            .collect();
+        let entries = kept(sessions.into_values().collect(), at, &open);
         files.write_json(SESSIONS, &json!({"version":1,"sessions":entries}))?;
         self.records = index(entries);
         self.watchers
@@ -805,7 +811,7 @@ pub(super) struct NewSession<'a> {
     pub(super) at: i64,
 }
 
-fn kept(entries: Vec<Stored>, at: i64) -> Vec<Stored> {
+fn kept(entries: Vec<Stored>, at: i64, open: &BTreeSet<String>) -> Vec<Stored> {
     let mut live: Vec<Stored> = entries
         .into_iter()
         .filter(|record| record.expires > at)
@@ -813,7 +819,7 @@ fn kept(entries: Vec<Stored>, at: i64) -> Vec<Stored> {
     if live.len() > SESSION_CAP {
         let mut ranked: Vec<((bool, bool, i64), Stored)> = live
             .into_iter()
-            .map(|record| (rank(&record, at), record))
+            .map(|record| (rank(&record, at, open), record))
             .collect();
         ranked.sort_by_key(|entry| entry.0);
         let surplus = ranked.len() - SESSION_CAP;
@@ -824,7 +830,7 @@ fn kept(entries: Vec<Stored>, at: i64) -> Vec<Stored> {
     live
 }
 
-fn rank(record: &Stored, at: i64) -> (bool, bool, i64) {
+fn rank(record: &Stored, at: i64, open: &BTreeSet<String>) -> (bool, bool, i64) {
     let (remembered, last_used) = match serde_json::from_str::<Session>(&record.data) {
         Ok(session) => (
             session.remembers(),
@@ -836,7 +842,11 @@ fn rank(record: &Stored, at: i64) -> (bool, bool, i64) {
         ),
         Err(_) => (false, i64::MIN),
     };
-    (last_used >= at, remembered, last_used)
+    (
+        open.contains(&record.key) || last_used >= at,
+        remembered,
+        last_used,
+    )
 }
 
 fn index(entries: Vec<Stored>) -> BTreeMap<String, Stored> {
