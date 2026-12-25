@@ -160,6 +160,11 @@ func checkPageRecovery() {
     precondition(failedAway.reopensAfter(active: true))
     failedAway.started()
     precondition(failedAway.unreachable() == .show, "A server that does not answer after the return is an error")
+    precondition(!failedAway.reopensAfter(active: false) && !failedAway.reopensAfter(network: "mobile"), "Nothing loads while the app is away")
+    precondition(failedAway.reopensAfter(active: true))
+
+    var silent = open(on: "home")
+    precondition(silent.unreachable() == .show, "A server that does not answer at the start is an error")
 
     var cutOff = open(on: "home")
     precondition(!cutOff.reopensAfter(active: false) && !cutOff.reopensAfter(active: true))
@@ -177,12 +182,21 @@ func checkPageRecovery() {
     offline.started()
     precondition(!offline.reopensAfter(network: nil) && !offline.reopensAfter(network: "home"), "An open page ignores the network")
 
+    var toldAfterTheDrop = open(on: "home")
+    precondition(!toldAfterTheDrop.reopensAfter(network: nil))
+    precondition(toldAfterTheDrop.unreachable() == .show)
+    precondition(toldAfterTheDrop.reopensAfter(network: "home"), "The same network counts again once it was gone")
+    var toldBeforeTheDrop = open(on: "home")
+    precondition(toldBeforeTheDrop.unreachable() == .show)
+    precondition(!toldBeforeTheDrop.reopensAfter(network: "home") && !toldBeforeTheDrop.reopensAfter(network: nil))
+    precondition(toldBeforeTheDrop.reopensAfter(network: "home"))
+
     var overtaken = open(on: nil)
     precondition(!overtaken.reopensAfter(network: "home"))
     precondition(overtaken.unreachable() == .reopen, "The network came back before the failure was told")
 
     var refused = open(on: "home")
-    precondition(!refused.reopensAfter(active: false))
+    precondition(refused.unreachable() == .show && !refused.reopensAfter(active: false))
     refused.refused()
     precondition(!refused.reopensAfter(network: "mobile") && !refused.reopensAfter(active: true),
                  "A refused address keeps its reason on the screen")

@@ -493,6 +493,7 @@ extension Dashboard: WKNavigationDelegate {
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        guard failure == nil else { return }
         follow(recovery.closed(), "The dashboard closed unexpectedly. Reload to reconnect.")
     }
 

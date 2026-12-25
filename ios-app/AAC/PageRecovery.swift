@@ -46,10 +46,8 @@ struct PageRecovery<Network: Equatable> {
 
     mutating func reopensAfter(network now: Network?) -> Bool {
         network = now
-        if !networkKnown {
-            networkKnown = true
-            triedNetwork = now
-        }
+        if now == nil || !networkKnown { triedNetwork = now }
+        networkKnown = true
         return active && loss == .unreachable && networkIsUntried
     }
 }
