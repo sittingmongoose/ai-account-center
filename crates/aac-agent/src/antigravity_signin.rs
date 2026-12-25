@@ -361,7 +361,7 @@ mod tests {
         fs,
         future::Future,
         io::Write,
-        os::unix::fs::PermissionsExt,
+        os::unix::fs::{DirBuilderExt, PermissionsExt},
         pin::Pin,
         process::{Command, Stdio},
     };
@@ -392,13 +392,17 @@ mod tests {
 
     fn login(email: &str, access: &str) -> String {
         json!({"auth_method": "consumer", "id_token_email": email, "token": {
-            "access_token": access, "refresh_token": format!("refresh of {access}"),
+            "access_token": access, "refresh_token": format!("refresh-of-{access}"),
             "token_type": "Bearer", "expiry": "2026-12-30T00:00:00Z", "expires_in": 3599}})
         .to_string()
     }
 
     fn folder(path: &Path, mode: u32) {
-        fs::create_dir_all(path).unwrap();
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(mode)
+            .create(path)
+            .unwrap();
         fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
     }
 
@@ -530,7 +534,7 @@ mod tests {
         assert!(
             String::from_utf8(sent)
                 .unwrap()
-                .contains("refresh of new-access")
+                .contains("refresh-of-new-access")
         );
         assert_eq!(world.staged_homes(), 0);
     }
@@ -628,7 +632,7 @@ mod tests {
         assert!(
             String::from_utf8(copy)
                 .unwrap()
-                .contains("refresh of new-access")
+                .contains("refresh-of-new-access")
         );
         assert_eq!(world.staged_homes(), 0);
     }

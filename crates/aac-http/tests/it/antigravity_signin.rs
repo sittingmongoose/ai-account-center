@@ -202,6 +202,7 @@ async fn antigravity_signin_that_loses_its_connection_ends_the_program_and_its_h
 #[tokio::test]
 async fn antigravity_signin_runs_once_at_a_time() {
     let mut world = World::open(LoginOn::AnotherComputer).await;
+    let _ended = end_of_the_program_holding(&world.login_home.join("alive"));
     let id = world.antigravity_waiting_for_the_code().await;
 
     let (status, body) = world
@@ -261,6 +262,7 @@ async fn antigravity_signin_on_a_computer_without_agy_says_so() {
 async fn antigravity_add_saves_a_new_profile_and_leaves_the_logins_there_alone() {
     let mut world = World::open(LoginOn::AnotherComputer).await;
     world.google_answers_for("second@example.test", "second");
+    let _ended = end_of_the_program_holding(&world.login_home.join("alive"));
 
     let (status, body) = world
         .send(

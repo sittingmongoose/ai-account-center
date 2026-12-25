@@ -573,7 +573,7 @@ pub async fn run_session(
     };
     let _ = journal.record(&entry);
 
-    let pty = spec.command.pty;
+    let relayed = spec.command.starts_a_relay();
     let (handle, mut events) = jobs::start(
         id.clone(),
         spec,
@@ -614,7 +614,7 @@ pub async fn run_session(
                     changed = true;
                 }
                 if entry.cli_pid.is_none() && entry.relay_pid.is_some() {
-                    let cli = if pty {
+                    let cli = if relayed {
                         entry.relay_pid.and_then(|relay| linux_children(relay).into_iter().next())
                     } else {
                         entry.relay_pid

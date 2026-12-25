@@ -9,7 +9,7 @@ use std::{
     fs,
     io::{BufRead, Read},
     net::{Ipv4Addr, TcpListener},
-    os::unix::fs::PermissionsExt,
+    os::unix::fs::{DirBuilderExt, PermissionsExt},
     path::{Path, PathBuf},
     process::Stdio,
     time::Duration,
@@ -123,7 +123,11 @@ pub(crate) enum LoginOn {
 }
 
 pub(crate) fn folder(path: &Path) {
-    fs::create_dir_all(path).unwrap();
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(path)
+        .unwrap();
     fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
 }
 

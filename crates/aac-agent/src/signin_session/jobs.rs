@@ -390,7 +390,8 @@ async fn run(
                             stopped = request.0 == State::Cancelled;
                             finish!(ended: ended, request.0, request.1);
                         }
-                        let relay_had_started = spec.command.pty || job.state != State::Starting;
+                        let relay_had_started =
+                            spec.command.starts_a_relay() || job.state != State::Starting;
                         if !ended && relay_had_started {
                             finish!(ended: false, State::Failed, Some(ErrorCode::StillRunning));
                         }

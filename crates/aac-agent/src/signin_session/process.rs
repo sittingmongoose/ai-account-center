@@ -166,6 +166,15 @@ pub struct Command {
     pub pty: bool,
 }
 
+impl Command {
+    /// Whether the process this command starts here is the relay, which alone may end its CLI.
+    pub(crate) fn starts_a_relay(&self) -> bool {
+        self.pty
+            || (self.file == PTY_PYTHON
+                && self.args.get(1).map(String::as_str) == Some(PTY_RELAY_PROGRAM))
+    }
+}
+
 /// Why a spawn failed (`SignInSpawnFailure`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SpawnFailure {
@@ -327,7 +336,7 @@ pub fn spawn(command: &Command) -> Handle {
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .process_group(0)
-        .kill_on_drop(!command.pty);
+        .kill_on_drop(!command.starts_a_relay());
 
     let child = match build.spawn() {
         Ok(child) => child,
