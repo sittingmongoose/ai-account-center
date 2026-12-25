@@ -77,7 +77,7 @@ only through a login a tool owns on that computer, a T3 instance's own home or
 `~/.codex`, whose identity is the recorded one. A login of another account is
 never used, and neither is a saved copy or the local session files. A profile
 with no such login shows **unavailable** with the reason. Each of those logins is
-kept alive by its own round, apart from reading: a few seconds after the server
+kept alive by its own round, apart from reading: two minutes after the server
 starts and then every six hours it takes each Linux usage computer in turn, the
 first one included, and on that computer asks Codex, through that computer's own
 agent, to renew every login of a pinned account that a tool owns, one after

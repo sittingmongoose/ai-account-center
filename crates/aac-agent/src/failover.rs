@@ -784,9 +784,47 @@ fn signed_out_t3_home(home: &Path, ccs: &Path, address: &str) -> Option<SignedOu
 
 pub(crate) struct Captured {
     pub(crate) row: Value,
+    pub(crate) file: PathBuf,
     pub(crate) login: Option<ToolCodexLogin>,
     pub(crate) ends_at: Option<i64>,
     pub(crate) renewable: bool,
+}
+
+fn folded(rows: Vec<Captured>) -> Vec<Captured> {
+    let key = |captured: &Captured| {
+        std::fs::canonicalize(&captured.file).unwrap_or_else(|_| captured.file.clone())
+    };
+    let mut out: Vec<Captured> = Vec::new();
+    for mut row in rows {
+        let file = key(&row);
+        match out.iter_mut().find(|held| key(held) == file) {
+            Some(held) => {
+                let mut selectors: Vec<String> = held.row["selectors"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .chain(row.row["selectors"].as_array().into_iter().flatten())
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect();
+                if codex_login_order(&row.row, &held.row).is_lt() {
+                    held.row = std::mem::take(&mut row.row);
+                    held.file = row.file.clone();
+                    held.login = row.login.clone();
+                }
+                selectors.sort();
+                selectors.dedup();
+                held.row["selectors"] = json!(selectors);
+                held.renewable = held.renewable || row.renewable;
+                held.ends_at = match (held.ends_at, row.ends_at) {
+                    (Some(before), Some(after)) => Some(before.max(after)),
+                    (before, after) => before.or(after),
+                };
+            }
+            None => out.push(row),
+        }
+    }
+    out
 }
 
 impl Captured {
@@ -813,13 +851,9 @@ fn core_candidates_captured(
     damaged: Damaged,
 ) -> Vec<Captured> {
     let mut unique: Vec<Captured> = vec![];
-    let mut seen: std::collections::BTreeSet<PathBuf> = std::collections::BTreeSet::new();
     for (root, selectors) in roots(home, ccs, provider) {
         if !root.starts_with(home) && !root.starts_with(ccs) {
             proof::reject();
-            continue;
-        }
-        if !seen.insert(std::fs::canonicalize(&root).unwrap_or_else(|_| root.clone())) {
             continue;
         }
         let (storage, binding, revision, address, plan, private, facts, captured) = if provider
@@ -924,6 +958,7 @@ fn core_candidates_captured(
         } else if unique.len() < 64 {
             unique.push(Captured {
                 row: item,
+                file: storage.clone(),
                 login: captured,
                 ends_at,
                 renewable,
@@ -984,12 +1019,6 @@ pub enum ToolLogin {
     NotListed,
 }
 
-/// Central Logins step 3 reset claims: the tool-owned Codex login (a T3 instance's home or the
-/// computer's own `~/.codex`, never an AAC saved copy) whose identity key is `identity`. It is
-/// found with the quota inventory's own discovery and identity rule, and the lowest locator wins
-/// when several match, as the dashboard's quota rows pick. Read-only: captures the file once into
-/// memory and strips the refresh token so callers can run Codex only in a private sanitized temp
-/// home without ever touching T3's live login.
 fn t3_owned(row: &Value) -> bool {
     row["selectors"]
         .as_array()
@@ -1035,6 +1064,7 @@ fn captured_logins(
                 && captured.login.is_some()
         })
         .collect();
+    found = folded(found);
     found.sort_by(|a, b| codex_login_order(&a.row, &b.row));
     Some(found)
 }
@@ -1072,11 +1102,15 @@ pub(crate) fn codex_login_facts(home: &Path, ccs: &Path) -> Option<Vec<Value>> {
     let listed =
         proof::scope_opt(|| core_candidates_captured("codex", home, ccs, Damaged::Refuses))?;
     Some(
-        listed
-            .into_iter()
-            .filter(|captured| tool_owned(&captured.row) && captured.login.is_some())
-            .map(|captured| captured.facts())
-            .collect(),
+        folded(
+            listed
+                .into_iter()
+                .filter(|captured| tool_owned(&captured.row) && captured.login.is_some())
+                .collect(),
+        )
+        .iter()
+        .map(|captured| captured.facts())
+        .collect(),
     )
 }
 
