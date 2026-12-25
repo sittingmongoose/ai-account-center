@@ -130,6 +130,7 @@ struct State {
     fresh_until: f64,
     primary_sign_in: Vec<String>,
     primary_failure: Option<String>,
+    refused_credential: Option<String>,
     observed_plan: Option<String>,
     observed_plan_at: Option<String>,
     observed_plan_peer: Option<contract::MuseUsagePeer>,
@@ -443,6 +444,11 @@ impl FailoverCoordinator {
             {
                 state.primary_failure = Some(failure.to_owned());
             }
+            if let Some(refused) = obj.get("refusedCredential").and_then(Value::as_str)
+                && is_credential_word(refused)
+            {
+                state.refused_credential = Some(refused.to_owned());
+            }
             let identity = parse_identity(obj.get("identity").unwrap_or(&Value::Null));
             let identity_matches_target = identity.as_ref().is_some_and(|id| {
                 target
@@ -554,7 +560,7 @@ impl FailoverCoordinator {
             }
             value
         });
-        let value = json!({
+        let mut value = json!({
             "version": 1,
             "key": key,
             "identity": state.identity.as_ref().map(|i| i.value()).unwrap_or(Value::Null),
@@ -569,6 +575,9 @@ impl FailoverCoordinator {
             "observedPlanAt": state.observed_plan_at.clone().map(Value::String).unwrap_or(Value::Null),
             "observedPlanPeer": state.observed_plan_peer.as_ref().map(|p| json!({"host": p.host, "identity": p.identity.value()})).unwrap_or(Value::Null),
         });
+        if let Some(refused) = &state.refused_credential {
+            value["refusedCredential"] = json!(refused);
+        }
         let bytes = js_json::write(&value);
         if bytes.len() > 256 * 1024 {
             return;
@@ -1555,6 +1564,7 @@ impl FailoverCoordinator {
             }
             if template.get("status").and_then(Value::as_str) == Some("ok") {
                 state.primary_failure = None;
+                state.refused_credential = None;
                 if primaries[0].0.platform == "mac" || primaries[0].0.platform == "windows" {
                     state
                         .primary_sign_in
@@ -1740,6 +1750,13 @@ impl FailoverCoordinator {
             .map(str::to_owned);
         if primary_source {
             state.primary_failure = failure_code.clone();
+        }
+        if primary_source && failure_code.as_deref() == Some("needs_sign_in") {
+            state.refused_credential = response
+                .get("refusedCredential")
+                .and_then(Value::as_str)
+                .filter(|word| is_credential_word(word))
+                .map(str::to_owned);
         }
         if target.provider == "claude"
             && primary_source
@@ -1957,6 +1974,10 @@ impl FailoverCoordinator {
     }
 }
 
+fn is_credential_word(word: &str) -> bool {
+    aac_core::usage_words::refusal_sentence(word).is_some()
+}
+
 fn rate_limit_message(message: &str) -> bool {
     let lower = message.to_lowercase();
     if lower.contains("too many requests") {
@@ -2144,9 +2165,13 @@ impl FailoverCoordinator {
 
     fn with_sign_in(&self, target: &UsageFailoverTarget, account: Value, state: &State) -> Value {
         let mut account = account;
+        let refused = state.refused_credential.as_deref();
         let message_for = |code: &str| -> Option<&'static str> {
             match code {
-                "needs_sign_in" => Some("Sign in again on the configured source to refresh usage."),
+                "needs_sign_in" => Some(
+                    aac_core::usage_words::refusal_sentence(refused.unwrap_or_default())
+                        .unwrap_or("Sign in again on the configured source to refresh usage."),
+                ),
                 "no_browser_cookie" => {
                     Some("Connect a browser quota session for the configured account.")
                 }
@@ -2177,6 +2202,7 @@ impl FailoverCoordinator {
         let requires_sign_in = code
             .as_deref()
             .is_some_and(|c| ["needs_sign_in", "no_browser_cookie", "choose_team"].contains(&c));
+        let subscription_ended = code.as_deref() == Some("inactive_subscription");
         if let Some(code) = &code
             && let Some(message) = message_for(code)
         {
@@ -2190,9 +2216,9 @@ impl FailoverCoordinator {
                 .and_then(Value::as_str)
                 .unwrap_or("")
                 .to_owned();
-            if status != "needs_sign_in"
-                && (!has_usage_value(&account) || (requires_sign_in && provider != "claude"))
-            {
+            let supersedes_reading =
+                (requires_sign_in && provider != "claude") || subscription_ended;
+            if status != "needs_sign_in" && (!has_usage_value(&account) || supersedes_reading) {
                 account["status"] = json!(if requires_sign_in {
                     "needs_sign_in"
                 } else {
@@ -2283,9 +2309,13 @@ impl FailoverCoordinator {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use aac_agent::failover_additional::{
+        AdditionalEnv, CollectionError, PlanHttpBody, PlanTransport, collect_with, inventory_with,
+    };
     use aac_files::registry;
     use aac_test_support::tempfile;
     use std::collections::BTreeMap;
+    use std::io::{Read as _, Write as _};
 
     #[test]
     fn unread_claude_instances_leave_default_outside_the_legacy_wildcard() {
@@ -4813,5 +4843,338 @@ mod tests {
             let stripped = contract::strip_claude_extras(&reading).value();
             assert!(stripped.get("resetIneligibleReason").is_none());
         }
+    }
+
+    struct Refused {
+        now: f64,
+        reply: Option<Value>,
+    }
+
+    struct Refusing(Arc<Mutex<Refused>>);
+
+    impl FailoverDeps for Refusing {
+        fn transport<'a>(
+            &'a self,
+            _host: &'a UsageHost,
+            request: &'a Value,
+        ) -> Pin<Box<dyn Future<Output = Result<Value, ()>> + Send + 'a>> {
+            let state = Arc::clone(&self.0);
+            let request = request.clone();
+            Box::pin(async move {
+                let fixture = state.lock().unwrap_or_else(|e| e.into_inner());
+                if request["action"] == "inventory" {
+                    return Ok(json!({
+                        "version":1,"action":"inventory",
+                        "candidates":[{
+                            "locator":"1".repeat(64),
+                            "selectors":["aac-key:2e034ec2"],
+                            "revision":"2".repeat(64),
+                            "identity":{"kind":"opencode-go-key","key":"a".repeat(64)},
+                            "email":Value::Null,"plan":Value::Null
+                        }]
+                    }));
+                }
+                let Some(reply) = fixture.reply.clone() else {
+                    let at = aac_num::ecma::to_iso_string(fixture.now as i64).expect("iso");
+                    return Ok(json!({
+                        "version":1,"action":"collect","candidate":request["candidate"].clone(),
+                        "failureCode":Value::Null,
+                        "sample":{"status":"ok","sampledAt":at,"fetchedAt":at,
+                            "windows":[{"key":"monthly","label":"Monthly","usedPercent":42}]}
+                    }));
+                };
+                let mut reply = reply;
+                reply["candidate"] = request["candidate"].clone();
+                Ok(reply)
+            })
+        }
+        fn hosts<'a>(&'a self) -> Pin<Box<dyn Future<Output = Vec<UsageHost>> + Send + 'a>> {
+            Box::pin(async { Vec::new() })
+        }
+        fn now(&self) -> f64 {
+            self.0.lock().unwrap_or_else(|e| e.into_inner()).now
+        }
+    }
+
+    const REFUSED_KEY_REPLIES: &str =
+        include_str!("../../../../tests/fixtures/refused-key-replies.json");
+
+    fn refused_key_replies() -> Value {
+        serde_json::from_str(REFUSED_KEY_REPLIES).expect("the shared replies")
+    }
+
+    fn refused_key_reply(case: &str) -> Value {
+        refused_key_replies()[case].clone()
+    }
+
+    #[tokio::test]
+    async fn rev2_the_shared_refused_key_replies_read_as_their_word_on_the_row() {
+        const LOGIN: &str = "Sign in again on the configured source to refresh usage.";
+        for (case, reply) in refused_key_replies().as_object().expect("cases").iter() {
+            let dir = tempfile::tempdir().expect("account root");
+            let state = Arc::new(Mutex::new(Refused {
+                now: 1_791_979_200_000.0,
+                reply: Some(reply.clone()),
+            }));
+            let coordinator = FailoverCoordinator::new(
+                Arc::new(Refusing(Arc::clone(&state))),
+                collection_owners(),
+            );
+            let target = peek_target(dir.path().to_owned());
+            let template = json!({
+                "id": "opencode-go:acct:2e034ec2", "provider": "opencode-go",
+                "providerLabel": "OpenCode Go", "label": "Key 2e034ec2",
+                "platform": "ubuntu", "status": "unavailable", "email": Value::Null,
+                "windows": []
+            });
+            let row = coordinator.collect(&target, &template).await;
+            let expected = reply["refusedCredential"]
+                .as_str()
+                .and_then(aac_core::usage_words::refusal_sentence)
+                .unwrap_or(LOGIN);
+            assert_eq!(row["status"], "needs_sign_in", "{case}: {row}");
+            assert_eq!(row["message"], expected, "{case}: {row}");
+        }
+    }
+
+    fn write_private_file(home: &Path, relative: &str, bytes: &[u8]) {
+        let path = home.join(relative);
+        let parent = path.parent().expect("a parent folder");
+        std::fs::create_dir_all(parent).expect("a folder");
+        std::fs::write(&path, bytes).expect("a file");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
+                .expect("a private file");
+            let mut folder = Some(parent.to_path_buf());
+            while let Some(current) = folder {
+                if !current.starts_with(home) || current == home {
+                    break;
+                }
+                std::fs::set_permissions(&current, std::fs::Permissions::from_mode(0o700))
+                    .expect("a private folder");
+                folder = current.parent().map(Path::to_path_buf);
+            }
+        }
+    }
+
+    fn stand_in_refusal(body: &'static str) -> String {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let address = listener.local_addr().expect("address");
+        std::thread::spawn(move || {
+            let Ok((mut socket, _)) = listener.accept() else {
+                return;
+            };
+            let mut request = [0u8; 4096];
+            let _ = socket.read(&mut request);
+            let answer = format!(
+                "HTTP/1.1 403 Forbidden\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = socket.write_all(answer.as_bytes());
+            let _ = socket.flush();
+        });
+        format!("http://{address}/usage")
+    }
+
+    fn refused_answer(url: &str) -> (u16, Vec<u8>) {
+        let rest = url.strip_prefix("http://").expect("a stand-in address");
+        let (authority, path) = match rest.split_once('/') {
+            Some((authority, path)) => (authority, format!("/{path}")),
+            None => (rest, "/".to_owned()),
+        };
+        let mut socket = std::net::TcpStream::connect(authority).expect("connect");
+        socket
+            .write_all(format!("GET {path} HTTP/1.1\r\nHost: {authority}\r\n\r\n").as_bytes())
+            .expect("request");
+        let mut raw = Vec::new();
+        socket.read_to_end(&mut raw).expect("answer");
+        let split = raw
+            .windows(4)
+            .position(|w| w == b"\r\n\r\n")
+            .expect("headers");
+        let head = String::from_utf8_lossy(&raw[..split]).into_owned();
+        let status = head
+            .split_whitespace()
+            .nth(1)
+            .and_then(|code| code.parse().ok())
+            .expect("a status");
+        (status, raw[split + 4..].to_vec())
+    }
+
+    struct PlanReplay(CollectionError);
+
+    impl PlanTransport for PlanReplay {
+        fn request<'a>(
+            &'a self,
+            _url: &'a str,
+            _headers: &'a [(String, String)],
+            _body: Option<&'a [u8]>,
+            _text: bool,
+        ) -> Pin<Box<dyn Future<Output = Result<PlanHttpBody, CollectionError>> + Send + 'a>>
+        {
+            Box::pin(async move { Err(self.0.clone()) })
+        }
+    }
+
+    #[tokio::test]
+    async fn a_stand_in_403_entitlement_answer_reaches_the_page_sentence_through_the_collector() {
+        let body = r#"{"type":"error","error":{"type":"EntitlementError","message":"OpenCode Go subscription required."}}"#;
+        let url = stand_in_refusal(body);
+        let (status, raw) = refused_answer(&url);
+        assert_eq!(status, 403);
+        let words = aac_agent::refusal(aac_agent::OPENCODE_GO_URL, status, &raw)
+            .expect("the stand-in's 403 is a refusal");
+        assert_eq!(words.failure_code, Some("inactive_subscription"));
+        assert_eq!(words.status, "error");
+
+        let dir = tempfile::tempdir().expect("home");
+        let home = dir.path().canonicalize().expect("canonical home");
+        write_private_file(
+            &home,
+            ".local/share/opencode/auth.json",
+            json!({"opencode-go": {"type": "api", "key": "sk-opencode-go-fixture-cccccccc"}})
+                .to_string()
+                .as_bytes(),
+        );
+        let mut vars = BTreeMap::new();
+        vars.insert(
+            "XDG_CONFIG_HOME".to_owned(),
+            home.join(".config").to_string_lossy().into_owned(),
+        );
+        let env = AdditionalEnv {
+            env_vars: Some(&vars),
+            ..Default::default()
+        };
+        let inventory = inventory_with("opencode-go", &home, "ubuntu", None, &env);
+        let candidate = inventory
+            .candidates
+            .first()
+            .cloned()
+            .expect("the key auth.json holds");
+        assert_eq!(candidate["selectors"][0], "discover");
+
+        let replay = PlanReplay(aac_agent::failover_additional::CollectionError {
+            credential_rejected: words.credential_rejected,
+            status: words.status,
+            message: words.message,
+            failure_code: words.failure_code,
+            retry_after: words.retry_after.then_some(60.0),
+        });
+        let reply = collect_with(
+            &candidate,
+            &home,
+            "ubuntu",
+            None,
+            &AdditionalEnv {
+                env_vars: Some(&vars),
+                plan_transport: Some(&replay),
+                ..Default::default()
+            },
+        )
+        .await;
+        assert_eq!(reply["failureCode"], "inactive_subscription", "{reply}");
+        assert_eq!(reply["sample"], Value::Null, "{reply}");
+
+        let mut reply = reply;
+        reply["version"] = json!(1);
+        reply["action"] = json!("collect");
+        let state = Arc::new(Mutex::new(Refused {
+            now: 1_791_979_200_000.0,
+            reply: Some(reply),
+        }));
+        let ccs = tempfile::tempdir().expect("account root");
+        let coordinator =
+            FailoverCoordinator::new(Arc::new(Refusing(Arc::clone(&state))), collection_owners());
+        let target = peek_target(ccs.path().to_path_buf());
+        let template = json!({
+            "id": "opencode-go:acct:2e034ec2", "provider": "opencode-go",
+            "providerLabel": "OpenCode Go", "label": "OpenCode Go key",
+            "platform": "ubuntu", "status": "unavailable", "email": Value::Null,
+            "windows": []
+        });
+        let row = coordinator.collect(&target, &template).await;
+        assert_eq!(row["status"], "unavailable", "{row}");
+        assert_eq!(row["windows"], json!([]), "no number is invented: {row}");
+        assert_eq!(
+            row["message"], "The configured account subscription is inactive.",
+            "{row}"
+        );
+        assert_eq!(
+            row["message"], words.message,
+            "one sentence, wherever it is produced"
+        );
+    }
+
+    fn answer_with_code(code: &str) -> Value {
+        json!({"version":1,"action":"collect","sample":Value::Null,"failureCode":code})
+    }
+
+    #[tokio::test]
+    async fn rev1_c_the_words_follow_each_next_answer_and_survive_a_restart() {
+        const KEY: &str = "The provider no longer accepts this key; replace it in Settings.";
+        const LOGIN: &str = "Sign in again on the configured source to refresh usage.";
+        const ENDED: &str = "The configured account subscription is inactive.";
+        let dir = tempfile::tempdir().expect("account root");
+        let state = Arc::new(Mutex::new(Refused {
+            now: 1_791_979_200_000.0,
+            reply: None,
+        }));
+        let fresh = || {
+            FailoverCoordinator::new(Arc::new(Refusing(Arc::clone(&state))), collection_owners())
+        };
+        let coordinator = fresh();
+        let target = peek_target(dir.path().to_owned());
+        let template = json!({
+            "id": "opencode-go:acct:2e034ec2", "provider": "opencode-go",
+            "providerLabel": "OpenCode Go", "label": "Key 2e034ec2",
+            "platform": "ubuntu", "status": "unavailable", "email": Value::Null,
+            "windows": []
+        });
+        let next = |reply: Option<Value>| {
+            let mut held = state.lock().unwrap_or_else(|e| e.into_inner());
+            held.now += 3_600_000.0;
+            held.reply = reply;
+        };
+        let row = coordinator.collect(&target, &template).await;
+        println!("1 {row}");
+        assert_eq!(row["status"], "ok", "{row}");
+        next(Some(answer_with_code("inactive_subscription")));
+        let row = coordinator.collect(&target, &template).await;
+        println!("2 {row}");
+        assert_eq!(row["status"], "unavailable", "{row}");
+        assert_eq!(row["message"], ENDED, "{row}");
+        assert_eq!(row["windows"][0]["status"], "cached", "{row}");
+        next(None);
+        let row = coordinator.collect(&target, &template).await;
+        println!("3 {row}");
+        assert_eq!(row["status"], "ok", "{row}");
+        assert_eq!(row["message"], Value::Null, "{row}");
+        next(Some(answer_with_code("provider_error")));
+        let row = coordinator.collect(&target, &template).await;
+        println!("4 {row}");
+        assert_eq!(row["status"], "cached", "{row}");
+        assert_ne!(row["message"], ENDED, "{row}");
+        next(Some(refused_key_reply("a_settings_key_refused_with_401")));
+        let row = coordinator.collect(&target, &template).await;
+        println!("5 {row}");
+        assert_eq!(row["message"], KEY, "{row}");
+        let restarted = fresh();
+        let row = restarted.collect(&target, &template).await;
+        println!("6 {row}");
+        assert_eq!(row["message"], KEY, "after a restart: {row}");
+        next(None);
+        let row = restarted.collect(&target, &template).await;
+        println!("7 {row}");
+        assert_eq!(row["status"], "ok", "{row}");
+        assert_eq!(row["message"], Value::Null, "{row}");
+        next(Some(refused_key_reply("a_403_without_an_ended_plan")));
+        let row = restarted.collect(&target, &template).await;
+        println!("8 {row}");
+        assert_eq!(
+            row["message"], LOGIN,
+            "an older agent after a newer one: {row}"
+        );
     }
 }

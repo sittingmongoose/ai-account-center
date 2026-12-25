@@ -23,7 +23,6 @@ use std::{
 pub(crate) const MAX_BYTES: usize = 1024 * 1024;
 const MAX_KEY_FILE_BYTES: usize = 4096;
 const KEY_ENTROPY: &[u8] = b"AAC/account-key/v1";
-const OPENCODE_GO_URL: &str = "https://opencode.ai/zen/go/v1/usage";
 
 static KEY_ID_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"\A[a-f0-9]{8}\z").unwrap_or_else(|_| unreachable!("constant regex"))
@@ -289,6 +288,7 @@ fn valid_windows(windows: Vec<Value>) -> Result<Vec<Value>, CollectionError> {
         .collect();
     if result.is_empty() {
         return Err(CollectionError {
+            credential_rejected: false,
             status: "error",
             message: "The usage service returned no valid plan quota windows.",
             failure_code: None,
@@ -301,6 +301,7 @@ fn valid_windows(windows: Vec<Value>) -> Result<Vec<Value>, CollectionError> {
 pub(crate) fn parse_go(payload: &Value) -> Result<(Option<String>, Vec<Value>), CollectionError> {
     let Some(usage) = payload.get("usage").and_then(Value::as_object) else {
         return Err(CollectionError {
+            credential_rejected: false,
             status: "error",
             message: "The usage service returned an invalid plan quota response.",
             failure_code: None,
@@ -315,6 +316,7 @@ pub(crate) fn parse_go(payload: &Value) -> Result<(Option<String>, Vec<Value>), 
     ] {
         let Some(item) = usage.get(key).and_then(Value::as_object) else {
             return Err(CollectionError {
+                credential_rejected: false,
                 status: "error",
                 message: "The usage service returned an incomplete plan quota response.",
                 failure_code: None,
@@ -327,6 +329,7 @@ pub(crate) fn parse_go(payload: &Value) -> Result<(Option<String>, Vec<Value>), 
         );
         let Some(pct) = item.get("percent").and_then(api_number) else {
             return Err(CollectionError {
+                credential_rejected: false,
                 status: "error",
                 message: "The usage service returned an incomplete plan quota response.",
                 failure_code: None,
@@ -335,6 +338,7 @@ pub(crate) fn parse_go(payload: &Value) -> Result<(Option<String>, Vec<Value>), 
         };
         if !status_ok {
             return Err(CollectionError {
+                credential_rejected: false,
                 status: "error",
                 message: "The usage service returned an incomplete plan quota response.",
                 failure_code: None,
@@ -368,6 +372,7 @@ pub(crate) fn parse_mistral(payload: &Value) -> Result<Vec<Value>, CollectionErr
         };
         let Some(budget) = budget.as_object() else {
             return Err(CollectionError {
+                credential_rejected: false,
                 status: "error",
                 message: "The usage service returned an invalid plan quota response.",
                 failure_code: None,
@@ -730,6 +735,7 @@ pub(crate) fn parse_zai(payload: &Value) -> Result<(Option<String>, Vec<Value>),
     };
     if payload.get("success") == Some(&Value::Bool(false)) || bad_code {
         return Err(CollectionError {
+            credential_rejected: false,
             status: "error",
             message: "The usage service could not return this coding plan.",
             failure_code: None,
@@ -738,6 +744,7 @@ pub(crate) fn parse_zai(payload: &Value) -> Result<(Option<String>, Vec<Value>),
     }
     let Some(data) = payload.get("data").and_then(Value::as_object) else {
         return Err(CollectionError {
+            credential_rejected: false,
             status: "error",
             message: "The usage service returned an invalid plan quota response.",
             failure_code: None,
@@ -746,6 +753,7 @@ pub(crate) fn parse_zai(payload: &Value) -> Result<(Option<String>, Vec<Value>),
     };
     let Some(limits) = data.get("limits").and_then(Value::as_array) else {
         return Err(CollectionError {
+            credential_rejected: false,
             status: "error",
             message: "The usage service returned an invalid plan quota response.",
             failure_code: None,
@@ -842,6 +850,7 @@ pub(crate) fn parse_zai(payload: &Value) -> Result<(Option<String>, Vec<Value>),
                     .is_some_and(|v| v.is_array() || v.is_object())
                 {
                     return Err(CollectionError {
+                        credential_rejected: false,
                         status: "error",
                         message: "The usage service returned an invalid plan quota response.",
                         failure_code: None,
@@ -892,6 +901,7 @@ pub(crate) fn parse_zai_reset_packs(
     now_secs: Option<f64>,
 ) -> Result<Vec<Value>, CollectionError> {
     let err = || CollectionError {
+        credential_rejected: false,
         status: "error",
         message: "Reset pack inventory could not be read.",
         failure_code: None,
@@ -983,6 +993,7 @@ pub(crate) fn qwen_credential(secret: &str) -> Result<(String, &'static str), Co
     let packed = serde_json::from_str::<Value>(secret).ok();
     let Some(obj) = packed.as_ref().and_then(Value::as_object) else {
         return Err(CollectionError {
+            credential_rejected: false,
             status: "unavailable",
             message: "The saved Qwen API key has no console session; live token-plan usage requires its existing console cookie.",
             failure_code: None,
@@ -995,6 +1006,7 @@ pub(crate) fn qwen_credential(secret: &str) -> Result<(String, &'static str), Co
         .filter(|s| !s.trim().is_empty())
     else {
         return Err(CollectionError {
+            credential_rejected: false,
             status: "unavailable",
             message: "The saved Qwen API key has no console session; live token-plan usage requires its existing console cookie.",
             failure_code: None,
@@ -1007,6 +1019,7 @@ pub(crate) fn qwen_credential(secret: &str) -> Result<(String, &'static str), Co
         || cookie.contains('\0')
     {
         return Err(CollectionError {
+            credential_rejected: false,
             status: "unavailable",
             message: "The saved Qwen console session is invalid.",
             failure_code: None,
@@ -1016,6 +1029,7 @@ pub(crate) fn qwen_credential(secret: &str) -> Result<(String, &'static str), Co
     let base = match obj.get("baseUrl") {
         None => "https://token-plan.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1",
         Some(v) => v.as_str().ok_or(CollectionError {
+            credential_rejected: false,
             status: "unavailable",
             message: "The saved Qwen token-plan region is unsupported.",
             failure_code: None,
@@ -1027,6 +1041,7 @@ pub(crate) fn qwen_credential(secret: &str) -> Result<(String, &'static str), Co
         "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1" => "cn",
         _ => {
             return Err(CollectionError {
+                credential_rejected: false,
                 status: "unavailable",
                 message: "The saved Qwen token-plan region is unsupported.",
                 failure_code: None,
@@ -1042,6 +1057,7 @@ pub(crate) fn qwen_gateway_cookie(
     console_cookie: &str,
 ) -> Result<String, CollectionError> {
     let packed: Value = serde_json::from_str(secret).map_err(|_| CollectionError {
+        credential_rejected: false,
         status: "unavailable",
         message: "The saved Qwen gateway session is invalid.",
         failure_code: None,
@@ -1050,6 +1066,7 @@ pub(crate) fn qwen_gateway_cookie(
     let cookie = match packed.get("gatewayCookie") {
         None => console_cookie,
         Some(v) => v.as_str().ok_or(CollectionError {
+            credential_rejected: false,
             status: "unavailable",
             message: "The saved Qwen gateway session is invalid.",
             failure_code: None,
@@ -1062,6 +1079,7 @@ pub(crate) fn qwen_gateway_cookie(
         || cookie.contains('\0')
     {
         return Err(CollectionError {
+            credential_rejected: false,
             status: "unavailable",
             message: "The saved Qwen gateway session is invalid.",
             failure_code: None,
@@ -1117,6 +1135,7 @@ fn unwrap_qwen(payload: &Value, markers: &[&str]) -> Result<Value, CollectionErr
             || obj.get("success") == Some(&Value::Bool(false))
         {
             return Err(CollectionError {
+                credential_rejected: false,
                 status: "needs_sign_in",
                 message: "The Qwen console session could not access token-plan usage.",
                 failure_code: None,
@@ -1142,6 +1161,7 @@ fn unwrap_qwen(payload: &Value, markers: &[&str]) -> Result<Value, CollectionErr
         };
     }
     Err(CollectionError {
+        credential_rejected: false,
         status: "error",
         message: "The Qwen console returned no valid token-plan quota response.",
         failure_code: None,
@@ -1249,6 +1269,7 @@ pub(crate) async fn fetch_qwen(
         };
     let Some(sec_token) = sec_token.filter(|s| !s.is_empty() && s.len() <= 16_384) else {
         return Err(CollectionError {
+            credential_rejected: false,
             status: "needs_sign_in",
             message: "The saved Qwen console session has expired or is incomplete.",
             failure_code: None,
@@ -1276,6 +1297,7 @@ pub(crate) async fn fetch_qwen(
             let decoded = percent_decode(val);
             if decoded.contains('\r') || decoded.contains('\n') || decoded.contains('\0') {
                 return Err(CollectionError {
+                    credential_rejected: false,
                     status: "unavailable",
                     message: "The saved Qwen console session is invalid.",
                     failure_code: None,
@@ -1317,6 +1339,7 @@ pub(crate) async fn fetch_qwen(
             {
                 PlanHttpBody::Json(v) => Ok(v),
                 PlanHttpBody::Text(_) => Err(CollectionError {
+                    credential_rejected: false,
                     status: "error",
                     message: "The usage service is unavailable or returned an invalid response.",
                     failure_code: None,
@@ -1677,6 +1700,7 @@ pub(crate) fn aac_key_credential(
         Some(json!({
             "secret": secret,
             "source": "Dashboard key",
+            "credential": "settings_key",
             "email": null,
             "expires": null
         }))
@@ -1730,6 +1754,7 @@ pub(crate) fn qwen_console_capsule(
     Some(json!({
         "secret": Value::Object(packed).to_string(),
         "source": "Brave console",
+        "credential": "sign_in",
         "email": null,
         "expires": null
     }))
@@ -2055,6 +2080,7 @@ impl ReqwestPlanTransport {
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .map_err(|_| CollectionError {
+                credential_rejected: false,
                 status: "error",
                 message: "The usage service is unavailable or returned an invalid response.",
                 failure_code: None,
@@ -2080,6 +2106,7 @@ impl PlanTransport for ReqwestPlanTransport {
             let remaining = self.deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
                 return Err(CollectionError {
+                    credential_rejected: false,
                     status: "error",
                     message: "The usage service timed out.",
                     failure_code: None,
@@ -2099,88 +2126,75 @@ impl PlanTransport for ReqwestPlanTransport {
                 req = req.header(k.as_str(), v.as_str());
             }
             let mut resp = req.send().await.map_err(|_| CollectionError {
+                credential_rejected: false,
                 status: "error",
                 message: "The usage service is unavailable or returned an invalid response.",
                 failure_code: None,
                 retry_after: None,
             })?;
             let status = resp.status().as_u16();
-            match status {
-                401 => {
-                    return Err(CollectionError {
-                        status: "needs_sign_in",
-                        message: "The saved credential was rejected by the usage service.",
-                        failure_code: None,
-                        retry_after: None,
-                    });
-                }
-                403 if url == OPENCODE_GO_URL => {
-                    return Err(CollectionError {
-                        status: "error",
-                        message: "OpenCode Go usage access is unavailable; the saved key's sign-in status could not be verified.",
-                        failure_code: Some("provider_error"),
-                        retry_after: None,
-                    });
-                }
-                403 => {
-                    return Err(CollectionError {
-                        status: "needs_sign_in",
-                        message: "The saved account cannot access this plan's usage.",
-                        failure_code: None,
-                        retry_after: None,
-                    });
-                }
-                429 => {
-                    let retry_hdr = resp
-                        .headers()
-                        .get("retry-after")
-                        .and_then(|h| h.to_str().ok());
-                    let retry = retry_after_seconds(retry_hdr, now_unix_secs(self.now_override));
-                    return Err(CollectionError {
-                        status: "error",
-                        message: "The usage service asked to slow down; try again later.",
-                        failure_code: Some("rate_limited"),
-                        retry_after: Some(retry),
-                    });
-                }
-                300.. => {
-                    return Err(CollectionError {
-                        status: "error",
-                        message: "The usage service could not complete the request.",
-                        failure_code: None,
-                        retry_after: None,
-                    });
-                }
-                _ => {}
-            }
+            let retry_hdr = resp
+                .headers()
+                .get("retry-after")
+                .and_then(|h| h.to_str().ok())
+                .map(str::to_owned);
             let mut raw = Vec::new();
-            while let Some(chunk) = resp.chunk().await.map_err(|_| CollectionError {
-                status: "error",
-                message: "The usage service is unavailable or returned an invalid response.",
-                failure_code: None,
-                retry_after: None,
-            })? {
-                if Instant::now() >= self.deadline {
-                    return Err(CollectionError {
-                        status: "error",
-                        message: "The usage service timed out.",
-                        failure_code: None,
-                        retry_after: None,
-                    });
+            if status == 403 || (200..=299).contains(&status) {
+                loop {
+                    match resp.chunk().await {
+                        Ok(Some(chunk)) => {
+                            if Instant::now() >= self.deadline {
+                                return Err(CollectionError {
+                                    credential_rejected: false,
+                                    status: "error",
+                                    message: "The usage service timed out.",
+                                    failure_code: None,
+                                    retry_after: None,
+                                });
+                            }
+                            let take = chunk.len().min(MAX_BYTES + 1 - raw.len());
+                            raw.extend_from_slice(&chunk[..take]);
+                            if raw.len() > MAX_BYTES {
+                                break;
+                            }
+                        }
+                        Ok(None) => break,
+                        Err(_) if status == 403 => break,
+                        Err(_) => {
+                            return Err(CollectionError {
+                                credential_rejected: false,
+                                status: "error",
+                                message: "The usage service is unavailable or returned an invalid response.",
+                                failure_code: None,
+                                retry_after: None,
+                            });
+                        }
+                    }
                 }
-                let take = chunk.len().min(MAX_BYTES + 1 - raw.len());
-                raw.extend_from_slice(&chunk[..take]);
-                if raw.len() > MAX_BYTES {
-                    return Err(CollectionError {
-                        status: "error",
-                        message: "The usage service returned an oversized response.",
-                        failure_code: None,
-                        retry_after: None,
-                    });
-                }
+            }
+            if let Some(refusal) = crate::quota::refusal(url, status, &raw) {
+                return Err(CollectionError {
+                    credential_rejected: refusal.credential_rejected,
+                    status: refusal.status,
+                    message: refusal.message,
+                    failure_code: refusal.failure_code,
+                    retry_after: refusal.retry_after.then(|| {
+                        retry_after_seconds(retry_hdr.as_deref(), now_unix_secs(self.now_override))
+                    }),
+                });
+            }
+            if raw.len() > MAX_BYTES {
+                return Err(CollectionError {
+                    credential_rejected: false,
+                    status: "error",
+                    message: "The usage service returned an oversized response.",
+                    failure_code: None,
+                    retry_after: None,
+                });
             }
             if text {
                 let s = String::from_utf8(raw).map_err(|_| CollectionError {
+                    credential_rejected: false,
                     status: "error",
                     message: "The usage service is unavailable or returned an invalid response.",
                     failure_code: None,
@@ -2189,6 +2203,7 @@ impl PlanTransport for ReqwestPlanTransport {
                 return Ok(PlanHttpBody::Text(s));
             }
             let val: Value = serde_json::from_slice(&raw).map_err(|_| CollectionError {
+                credential_rejected: false,
                 status: "error",
                 message: "The usage service is unavailable or returned an invalid response.",
                 failure_code: None,
@@ -2196,6 +2211,7 @@ impl PlanTransport for ReqwestPlanTransport {
             })?;
             if !val.is_object() {
                 return Err(CollectionError {
+                    credential_rejected: false,
                     status: "error",
                     message: "The usage service is unavailable or returned an invalid response.",
                     failure_code: None,
@@ -2224,5 +2240,121 @@ pub(crate) fn env_var_names(provider: ProviderId) -> &'static [&'static str] {
         ProviderId::Zai => &["ZAI_API_KEY", "ZHIPU_API_KEY"],
         ProviderId::OpencodeGo => &["OPENCODE_GO_API_KEY", "OPENCODE_API_KEY"],
         _ => &[],
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod rev1_plan_body {
+    use super::*;
+    use std::io::{Read as _, Write as _};
+
+    #[derive(Clone, Copy)]
+    enum Body {
+        Whole,
+        Huge,
+        BrokenOff,
+        Stalled,
+    }
+
+    fn serve(status: &'static str, extra: &'static str, body: Body) -> String {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            let Ok((mut socket, _)) = listener.accept() else {
+                return;
+            };
+            let mut request = [0u8; 4096];
+            let _ = socket.read(&mut request);
+            let length = match body {
+                Body::Whole => 2,
+                Body::Huge => 2 * 1024 * 1024,
+                Body::BrokenOff | Body::Stalled => 100,
+            };
+            let head = format!(
+                "HTTP/1.1 {status}\r\n{extra}Content-Length: {length}\r\nConnection: close\r\n\r\n"
+            );
+            let _ = socket.write_all(head.as_bytes());
+            match body {
+                Body::Whole => {
+                    let _ = socket.write_all(b"{}");
+                }
+                Body::Huge => {
+                    let _ = socket.write_all(&vec![b'x'; 2 * 1024 * 1024]);
+                }
+                Body::BrokenOff => {
+                    let _ = socket.write_all(b"{\"err");
+                }
+                Body::Stalled => {
+                    let _ = socket.write_all(b"{\"err");
+                    let _ = socket.flush();
+                    std::thread::sleep(std::time::Duration::from_secs(9));
+                }
+            }
+            let _ = socket.flush();
+        });
+        format!("http://{address}/usage")
+    }
+
+    fn run<F: std::future::Future>(future: F) -> F::Output {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(future)
+    }
+
+    fn ask(status: &'static str, extra: &'static str, body: Body) -> CollectionError {
+        let url = serve(status, extra, body);
+        let transport = ReqwestPlanTransport::new(7, None).unwrap();
+        let started = Instant::now();
+        let answer = run(transport.request(&url, &[], None, false));
+        println!("elapsed {:?}", started.elapsed());
+        answer.err().unwrap()
+    }
+
+    fn rejected(body: Body) {
+        let error = ask("401 Unauthorized", "", body);
+        assert_eq!(
+            error.status, "needs_sign_in",
+            "401 was reported as: {}",
+            error.message
+        );
+    }
+
+    fn limited(body: Body) {
+        let error = ask("429 Too Many Requests", "Retry-After: 120\r\n", body);
+        assert_eq!(
+            error.failure_code,
+            Some("rate_limited"),
+            "429 was reported as: {}",
+            error.message
+        );
+        assert_eq!(error.retry_after, Some(120.0));
+    }
+
+    #[test]
+    fn rev1_b1_plan_401_with_a_broken_off_body_is_still_refused() {
+        rejected(Body::BrokenOff);
+    }
+    #[test]
+    fn rev1_b1_plan_401_with_a_stalled_body_is_still_refused() {
+        rejected(Body::Stalled);
+    }
+    #[test]
+    fn rev1_b1_plan_429_with_a_broken_off_body_keeps_retry_after() {
+        limited(Body::BrokenOff);
+    }
+    #[test]
+    fn rev1_b2_plan_401_with_a_whole_body_is_refused() {
+        rejected(Body::Whole);
+    }
+    #[test]
+    fn rev1_b2_plan_401_with_a_huge_body_is_refused() {
+        rejected(Body::Huge);
+    }
+    #[test]
+    fn rev1_b2_plan_429_with_a_whole_body_keeps_retry_after() {
+        limited(Body::Whole);
     }
 }

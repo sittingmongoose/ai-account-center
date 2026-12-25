@@ -1,0 +1,22 @@
+{
+  "a_settings_key_refused_with_401": {
+    "version": 1,
+    "action": "collect",
+    "sample": null,
+    "failureCode": "needs_sign_in",
+    "refusedCredential": "settings_key"
+  },
+  "an_opencode_key_refused_with_401": {
+    "version": 1,
+    "action": "collect",
+    "sample": null,
+    "failureCode": "needs_sign_in",
+    "refusedCredential": "opencode_key"
+  },
+  "a_403_without_an_ended_plan": {
+    "version": 1,
+    "action": "collect",
+    "sample": null,
+    "failureCode": "needs_sign_in"
+  }
+}

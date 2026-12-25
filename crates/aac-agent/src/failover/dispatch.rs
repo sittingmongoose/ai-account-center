@@ -342,9 +342,24 @@ const FAILURES: &[&str] = &[
     "inactive_subscription",
 ];
 pub(super) fn failure(code: &str, candidate: &Value, retry: &Value) -> Value {
-    let mut out = json!({"version":1,"action":"collect","candidate":candidate,"sample":null,"failureCode":if FAILURES.contains(&code){code}else{"unavailable"}});
+    failure_from(code, candidate, retry, &Value::Null)
+}
+pub(super) fn failure_from(code: &str, candidate: &Value, retry: &Value, source: &Value) -> Value {
+    let code = if FAILURES.contains(&code) {
+        code
+    } else {
+        "unavailable"
+    };
+    let mut out = json!({"version":1,"action":"collect","candidate":candidate,"sample":null,"failureCode":code});
     if number(retry, true).is_some_and(|n| n <= 86400.0) {
         out["retryAfterSeconds"] = retry.clone();
+    }
+    if code == "needs_sign_in"
+        && let Some(word) = source["refusedCredential"]
+            .as_str()
+            .filter(|word| aac_core::usage_words::refusal_sentence(word).is_some())
+    {
+        out["refusedCredential"] = json!(word);
     }
     out
 }
@@ -354,11 +369,16 @@ pub(super) fn same(a: &Value, b: &Value) -> bool {
         .all(|k| a[k] == b[k])
 }
 pub(super) fn changed(result: &Value) -> Value {
-    let mut out = failure("source_changed", &Value::Null, &Value::Null);
+    let mut out = failure_from("source_changed", &Value::Null, &Value::Null, result);
     if result["failureCode"] == "rate_limited"
         || result["failureCode"] == "source_changed" && result["rateLimited"] == true
     {
-        out = failure("source_changed", &Value::Null, &result["retryAfterSeconds"]);
+        out = failure_from(
+            "source_changed",
+            &Value::Null,
+            &result["retryAfterSeconds"],
+            result,
+        );
         out["rateLimited"] = json!(true);
     }
     out
@@ -371,9 +391,9 @@ pub(super) fn unverified(result: &Value) -> Value {
             .as_str()
             .filter(|c| FAILURES.contains(c))
         {
-            failure(code, &Value::Null, &result["retryAfterSeconds"])
+            failure_from(code, &Value::Null, &result["retryAfterSeconds"], result)
         } else {
-            failure("unavailable", &Value::Null, &Value::Null)
+            failure_from("unavailable", &Value::Null, &Value::Null, result)
         }
     }
 }
@@ -385,12 +405,12 @@ pub(super) fn finish(
     now: i64,
 ) -> Value {
     if !result.is_object() {
-        return failure("invalid_response", public, &Value::Null);
+        return failure_from("invalid_response", public, &Value::Null, result);
     }
     let quota = sample(&result["sample"], provider, platform, now);
     let mut out = if !result["failureCode"].is_null() {
         let code = result["failureCode"].as_str().unwrap_or("unavailable");
-        let mut out = failure(code, public, &result["retryAfterSeconds"]);
+        let mut out = failure_from(code, public, &result["retryAfterSeconds"], result);
         if code == "source_changed" && result["rateLimited"] == true {
             out["rateLimited"] = json!(true);
         }
@@ -414,7 +434,7 @@ pub(super) fn finish(
         }
         out
     } else {
-        failure("invalid_response", public, &Value::Null)
+        failure_from("invalid_response", public, &Value::Null, result)
     };
     if ["muse", "cursor"].contains(&provider)
         && let (Some(plan), Some(at)) = (
@@ -977,5 +997,271 @@ mod diagnostics_tests {
         assert_eq!(out["failureCode"], "rate_limited");
         assert_eq!(out["claudeHttp"].as_array().expect("safe HTTP").len(), 2);
         assert!(!out.to_string().contains("private-fixture"));
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod rev1_dispatch {
+    use super::*;
+    use crate::failover_additional::{
+        AdditionalAdapter, AdditionalEnv, CollectionError, PlanHttpBody, PlanTransport,
+        collect_with,
+    };
+    use std::future::Future;
+    use std::path::Path;
+    use std::pin::Pin;
+
+    struct Replay(CollectionError);
+
+    impl PlanTransport for Replay {
+        fn request<'a>(
+            &'a self,
+            _url: &'a str,
+            _headers: &'a [(String, String)],
+            _body: Option<&'a [u8]>,
+            _text: bool,
+        ) -> Pin<Box<dyn Future<Output = Result<PlanHttpBody, CollectionError>> + Send + 'a>>
+        {
+            Box::pin(async move { Err(self.0.clone()) })
+        }
+    }
+
+    struct Real {
+        adapter: AdditionalAdapter,
+        answer: CollectionError,
+        collected: Value,
+    }
+
+    impl Adapter for Real {
+        fn inventory(&mut self, c: &Context) -> Result<Value, ()> {
+            self.adapter
+                .inventory_for(&c.provider, c.platform, &c.home, &c.ccs)
+        }
+        async fn collect(&mut self, candidate: &Value, c: &Context) -> Value {
+            let replay = Replay(self.answer.clone());
+            self.collected = collect_with(
+                candidate,
+                &c.home,
+                c.platform,
+                Some(&c.ccs),
+                &AdditionalEnv {
+                    plan_transport: Some(&replay),
+                    ..Default::default()
+                },
+            )
+            .await;
+            self.collected.clone()
+        }
+    }
+
+    async fn through_dispatch(answer: CollectionError) -> (Value, Value) {
+        let dir = aac_test_support::tempfile::tempdir().unwrap();
+        let home = dir.path().canonicalize().unwrap();
+        let folder = home.join(".local/share/opencode");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(
+            folder.join("auth.json"),
+            json!({"opencode-go":{"type":"api","key":"sk-opencode-go-fixture-hhhhhhhh"}})
+                .to_string(),
+        )
+        .unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(
+                folder.join("auth.json"),
+                std::fs::Permissions::from_mode(0o600),
+            )
+            .unwrap();
+            std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let mut adapter = Real {
+            adapter: AdditionalAdapter::new(),
+            answer,
+            collected: Value::Null,
+        };
+        let base = json!({"version":1,"action":"inventory","provider":"opencode-go",
+            "homeDir":home.to_string_lossy(),"ccsDir":home.join(".ccs").to_string_lossy()});
+        let listed = execute(&base, &mut adapter, 1_791_979_200_000).await;
+        let mut collect = base.clone();
+        collect["action"] = json!("collect");
+        collect["candidate"] = listed["candidates"][0].clone();
+        let reply = execute(&collect, &mut adapter, 1_791_979_200_000).await;
+        (adapter.collected, reply)
+    }
+
+    fn refused() -> CollectionError {
+        CollectionError {
+            credential_rejected: true,
+            status: "needs_sign_in",
+            message: "The saved credential was rejected by the usage service.",
+            failure_code: None,
+            retry_after: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn rev1_a1_the_agent_reply_says_which_credential_was_refused() {
+        let (_, reply) = through_dispatch(refused()).await;
+        assert_eq!(reply["failureCode"], "needs_sign_in", "{reply}");
+        assert_eq!(
+            reply["refusedCredential"], "opencode_key",
+            "agent reply: {reply}"
+        );
+    }
+
+    #[tokio::test]
+    async fn rev1_a2_the_collector_itself_marks_the_key_and_dispatch_keeps_retry_after() {
+        let (collected, _) = through_dispatch(refused()).await;
+        assert_eq!(
+            collected["refusedCredential"], "opencode_key",
+            "collector: {collected}"
+        );
+        let (_, limited) = through_dispatch(CollectionError {
+            credential_rejected: false,
+            status: "error",
+            message: "The usage service asked to slow down; try again later.",
+            failure_code: Some("rate_limited"),
+            retry_after: Some(120.0),
+        })
+        .await;
+        assert_eq!(limited["failureCode"], "rate_limited", "{limited}");
+        assert_eq!(limited["retryAfterSeconds"], 120.0, "{limited}");
+    }
+
+    const REFUSED_KEY_REPLIES: &str =
+        include_str!("../../../../tests/fixtures/refused-key-replies.json");
+    const PER_RUN_REPLY_FIELDS: [&str; 1] = ["candidate"];
+
+    fn refused_key_case(case: &str) -> Value {
+        let replies: Value = serde_json::from_str(REFUSED_KEY_REPLIES).expect("the shared replies");
+        replies[case].clone()
+    }
+
+    fn without_per_run_fields(reply: &Value) -> Value {
+        let mut reply = reply.clone();
+        let fields = reply.as_object_mut().expect("a reply object");
+        for field in PER_RUN_REPLY_FIELDS {
+            fields.remove(field);
+        }
+        reply
+    }
+
+    fn write_private(home: &Path, relative: &str, bytes: &[u8]) {
+        let path = home.join(relative);
+        let folder = path.parent().expect("a folder");
+        std::fs::create_dir_all(folder).expect("a folder");
+        std::fs::write(&path, bytes).expect("a file");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(folder, std::fs::Permissions::from_mode(0o700))
+                .expect("a private folder");
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
+                .expect("a private file");
+        }
+    }
+
+    fn refused_account_home() -> (aac_test_support::tempfile::TempDir, std::path::PathBuf) {
+        let dir = aac_test_support::tempfile::tempdir().expect("home");
+        let home = dir.path().canonicalize().expect("canonical home");
+        write_private(
+            &home,
+            ".local/share/opencode/auth.json",
+            json!({"opencode-go":{"type":"api","key":"sk-opencode-go-fixture-hhhhhhhh"}})
+                .to_string()
+                .as_bytes(),
+        );
+        write_private(
+            &home,
+            ".ccs/account-usage/keys/opencode-go-bbbbbbbb.json",
+            json!({"version":1,"provider":"opencode-go","keyId":"bbbbbbbb",
+                "secret":"sk-opencode-go-fixture-ffffffff"})
+            .to_string()
+            .as_bytes(),
+        );
+        (dir, home)
+    }
+
+    async fn reply_for(selector: &str, answer: CollectionError, home: &Path) -> Value {
+        let ccs = home.join(".ccs");
+        let mut adapter = Real {
+            adapter: AdditionalAdapter::new(),
+            answer,
+            collected: Value::Null,
+        };
+        let base = json!({"version":1,"action":"inventory","provider":"opencode-go",
+            "homeDir":home.to_string_lossy(),"ccsDir":ccs.to_string_lossy()});
+        let listed = execute(&base, &mut adapter, 1_791_979_200_000).await;
+        let candidate = listed["candidates"]
+            .as_array()
+            .expect("candidates")
+            .iter()
+            .find(|c| {
+                c["selectors"][0]
+                    .as_str()
+                    .is_some_and(|s| s.starts_with(selector))
+            })
+            .unwrap_or_else(|| panic!("no {selector} candidate: {listed}"))
+            .clone();
+        let mut collect = base.clone();
+        collect["action"] = json!("collect");
+        collect["candidate"] = candidate;
+        execute(&collect, &mut adapter, 1_791_979_200_000).await
+    }
+
+    fn refused_401() -> CollectionError {
+        CollectionError {
+            credential_rejected: true,
+            status: "needs_sign_in",
+            message: "The saved credential was rejected by the usage service.",
+            failure_code: None,
+            retry_after: None,
+        }
+    }
+
+    fn refused_403_without_an_ended_plan() -> CollectionError {
+        CollectionError {
+            credential_rejected: false,
+            status: "needs_sign_in",
+            message: "The saved account cannot access this plan's usage.",
+            failure_code: None,
+            retry_after: None,
+        }
+    }
+
+    fn assert_shared_document(case: &str, reply: &Value) {
+        assert_eq!(
+            without_per_run_fields(reply),
+            refused_key_case(case),
+            "{case}, per run: {PER_RUN_REPLY_FIELDS:?}: {reply}"
+        );
+    }
+
+    #[tokio::test]
+    async fn rev2_a_found_key_refused_with_401_and_a_403_equal_the_shared_document() {
+        let (_dir, home) = refused_account_home();
+        assert_shared_document(
+            "an_opencode_key_refused_with_401",
+            &reply_for("discover", refused_401(), &home).await,
+        );
+        assert_shared_document(
+            "a_403_without_an_ended_plan",
+            &reply_for("discover", refused_403_without_an_ended_plan(), &home).await,
+        );
+    }
+
+    #[cfg_attr(
+        windows,
+        ignore = "a dashboard key is DPAPI-wrapped on Windows, and a test cannot seal one"
+    )]
+    #[tokio::test]
+    async fn rev2_a_settings_key_refused_with_401_equals_the_shared_document() {
+        let (_dir, home) = refused_account_home();
+        assert_shared_document(
+            "a_settings_key_refused_with_401",
+            &reply_for("aac-key:", refused_401(), &home).await,
+        );
     }
 }

@@ -142,6 +142,7 @@ impl Credential {
         json!({
             "access": self.access,
             "source": self.source,
+            "credential": "sign_in",
             "refresh": self.refresh,
             "expires": self.expires,
             "email": self.email,

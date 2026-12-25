@@ -72,12 +72,19 @@ impl Http for Client {
             .and_then(|h| h.to_str().ok())
             .map(str::to_owned);
         let mut body = Vec::new();
-        if status < 400 {
-            while let Some(chunk) = response.chunk().await.map_err(|_| ())? {
-                let take = chunk.len().min(CAP + 1 - body.len());
-                body.extend_from_slice(&chunk[..take]);
-                if body.len() > CAP {
-                    break;
+        if status == 403 || (200..=299).contains(&status) {
+            loop {
+                match response.chunk().await {
+                    Ok(Some(chunk)) => {
+                        let take = chunk.len().min(CAP + 1 - body.len());
+                        body.extend_from_slice(&chunk[..take]);
+                        if body.len() > CAP {
+                            break;
+                        }
+                    }
+                    Ok(None) => break,
+                    Err(_) if status == 403 => break,
+                    Err(_) => return Err(()),
                 }
             }
         }
@@ -759,6 +766,78 @@ fn retry(value: Option<&str>, now: f64) -> f64 {
         PLAN_RETRY_AFTER.ceiling_s as f64,
     )
 }
+/// The OpenCode Go usage address AAC asks.
+pub const OPENCODE_GO_URL: &str = "https://opencode.ai/zen/go/v1/usage";
+/// The words one refused usage request carries.
+pub struct Refusal {
+    /// Whether the provider rejected the credential itself rather than the request.
+    pub credential_rejected: bool,
+    /// The status a refused reading takes.
+    pub status: &'static str,
+    /// The one sentence the account's row shows.
+    pub message: &'static str,
+    /// The structured failover failure code, where the refusal has one.
+    pub failure_code: Option<&'static str>,
+    /// Whether the refusal carries Retry-After seconds.
+    pub retry_after: bool,
+}
+fn entitlement_error(body: &[u8]) -> bool {
+    bounded_json(body, CAP).is_some_and(|value| {
+        value
+            .get("error")
+            .and_then(|error| error.get("type"))
+            .and_then(Value::as_str)
+            == Some("EntitlementError")
+    })
+}
+/// The refusal a usage answer carries, or None when it is a reading.
+pub fn refusal(url: &str, status: u16, body: &[u8]) -> Option<Refusal> {
+    match status {
+        401 => Some(Refusal {
+            credential_rejected: true,
+            status: "needs_sign_in",
+            message: "The saved credential was rejected by the usage service.",
+            failure_code: None,
+            retry_after: false,
+        }),
+        403 if entitlement_error(body) => Some(Refusal {
+            credential_rejected: false,
+            status: "error",
+            message: "The configured account subscription is inactive.",
+            failure_code: Some("inactive_subscription"),
+            retry_after: false,
+        }),
+        403 if url == OPENCODE_GO_URL => Some(Refusal {
+            credential_rejected: false,
+            status: "error",
+            message: "OpenCode Go usage access is unavailable; the saved key's sign-in status could not be verified.",
+            failure_code: Some("provider_error"),
+            retry_after: false,
+        }),
+        403 => Some(Refusal {
+            credential_rejected: false,
+            status: "needs_sign_in",
+            message: "The saved account cannot access this plan's usage.",
+            failure_code: None,
+            retry_after: false,
+        }),
+        429 => Some(Refusal {
+            credential_rejected: false,
+            status: "error",
+            message: "The usage service asked to slow down; try again later.",
+            failure_code: Some("rate_limited"),
+            retry_after: true,
+        }),
+        300..=399 | 400.. => Some(Refusal {
+            credential_rejected: false,
+            status: "error",
+            message: "The usage service could not complete the request.",
+            failure_code: None,
+            retry_after: false,
+        }),
+        _ => None,
+    }
+}
 async fn fetch(
     client: &impl Http,
     url: &str,
@@ -780,48 +859,14 @@ async fn fetch_body(
             "The usage service is unavailable or returned an invalid response.",
         )
     })?;
-    match response.status {
-        401 => {
-            return Err(error(
-                "needs_sign_in",
-                "The saved credential was rejected by the usage service.",
-            ));
+    if response.status == 429 {
+        let parsed = proof::scope(|| json!(retry(response.retry.as_deref(), now as f64)));
+        if parsed == proof::fallback() {
+            return Err(parsed);
         }
-        403 if url == "https://opencode.ai/zen/go/v1/usage" => {
-            return Err(error(
-                "error",
-                "OpenCode Go usage access is unavailable; the saved key's sign-in status could not be verified.",
-            ));
-        }
-        403 => {
-            return Err(error(
-                "needs_sign_in",
-                "The saved account cannot access this plan's usage.",
-            ));
-        }
-        429 => {
-            let parsed = proof::scope(|| json!(retry(response.retry.as_deref(), now as f64)));
-            if parsed == proof::fallback() {
-                return Err(parsed);
-            }
-            return Err(error(
-                "error",
-                "The usage service asked to slow down; try again later.",
-            ));
-        }
-        400.. => {
-            return Err(error(
-                "error",
-                "The usage service could not complete the request.",
-            ));
-        }
-        300..=399 => {
-            return Err(error(
-                "error",
-                "The usage service could not complete the request.",
-            ));
-        }
-        _ => {}
+    }
+    if let Some(refusal) = refusal(url, response.status, &response.body) {
+        return Err(error(refusal.status, refusal.message));
     }
     if response.body.len() > CAP {
         return Err(error(
@@ -1113,7 +1158,7 @@ async fn run_inner(args: &Value) -> Result<Value, Failure> {
             ],
         ),
         _ => (
-            "https://opencode.ai/zen/go/v1/usage",
+            OPENCODE_GO_URL,
             vec![
                 ("Authorization", bearer.as_str()),
                 ("x-opencode-session", session.as_str()),
@@ -1215,32 +1260,8 @@ async fn fetch_text(
         .get(url, headers, None)
         .await
         .map_err(|_| proof::fallback())?;
-    match response.status {
-        401 => {
-            return Err(error(
-                "needs_sign_in",
-                "The saved credential was rejected by the usage service.",
-            ));
-        }
-        403 => {
-            return Err(error(
-                "needs_sign_in",
-                "The saved account cannot access this plan's usage.",
-            ));
-        }
-        429 => {
-            return Err(error(
-                "error",
-                "The usage service asked to slow down; try again later.",
-            ));
-        }
-        300..=u16::MAX => {
-            return Err(error(
-                "error",
-                "The usage service could not complete the request.",
-            ));
-        }
-        _ => {}
+    if let Some(refusal) = refusal(url, response.status, &response.body) {
+        return Err(error(refusal.status, refusal.message));
     }
     if response.body.len() > CAP {
         return Err(error(
@@ -1520,7 +1541,7 @@ mod publication_tests {
 
     #[test]
     fn quota_read_uses_pasted_qwen_web_session_without_python_fallback() {
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = aac_test_support::tempfile::tempdir().expect("tempdir");
         let ccs = dir.path().join(".ccs");
         let raw_cookie = "login_aliyunid_ticket=fixture-ticket; login_aliyunid_csrf=tok%2B1%3D%3D";
         let parsed = aac_files::web_session::parse_pasted(
@@ -1546,5 +1567,339 @@ mod publication_tests {
                 .is_some_and(|s| s.contains("fixture-ticket"))
         );
         assert_ne!(found, proof::fallback());
+    }
+}
+
+#[cfg(test)]
+mod refusal_tests {
+    use super::*;
+
+    struct Answer {
+        status: u16,
+        retry: Option<String>,
+        body: Vec<u8>,
+    }
+
+    impl Http for Answer {
+        async fn get(
+            &self,
+            _url: &str,
+            _headers: &[(&str, &str)],
+            _body: Option<&[u8]>,
+        ) -> Result<Response, ()> {
+            Ok(Response {
+                status: self.status,
+                retry: self.retry.clone(),
+                body: self.body.clone(),
+            })
+        }
+    }
+
+    fn read(status: u16, body: &str) -> Result<Value, Value> {
+        let answer = Answer {
+            status,
+            retry: None,
+            body: body.as_bytes().to_vec(),
+        };
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("runtime")
+            .block_on(fetch_body(&answer, OPENCODE_GO_URL, &[], 0, None))
+    }
+
+    const ENTITLEMENT: &str = r#"{"type":"error","error":{"type":"EntitlementError","message":"OpenCode Go subscription required."}}"#;
+
+    #[test]
+    fn an_entitlement_refusal_reports_an_ended_subscription_without_repeating_the_provider() {
+        let refused = read(403, ENTITLEMENT).expect_err("a refused reading");
+        assert_eq!(
+            refused["message"],
+            "The configured account subscription is inactive."
+        );
+        assert_eq!(refused["status"], "error");
+        assert!(!refused.to_string().contains("subscription required"));
+        let words = refusal(OPENCODE_GO_URL, 403, ENTITLEMENT.as_bytes()).expect("a refusal");
+        assert_eq!(words.failure_code, Some("inactive_subscription"));
+        assert!(!words.retry_after);
+        assert!(
+            !words.credential_rejected,
+            "an ended plan is not a rejected credential"
+        );
+        let elsewhere = refusal(
+            "https://api.kimi.com/coding/v1/usages",
+            403,
+            ENTITLEMENT.as_bytes(),
+        )
+        .expect("a refusal");
+        assert_eq!(
+            elsewhere.message, "The configured account subscription is inactive.",
+            "the sentence is true for any address, not only OpenCode Go"
+        );
+        assert_eq!(elsewhere.failure_code, Some("inactive_subscription"));
+    }
+
+    #[test]
+    fn a_403_without_an_entitlement_error_keeps_todays_sentence() {
+        let other = r#"{"type":"error","error":{"type":"Forbidden","message":"no"}}"#;
+        assert_eq!(
+            read(403, other).expect_err("a refused reading")["message"],
+            "OpenCode Go usage access is unavailable; the saved key's sign-in status could not be verified."
+        );
+        let answer = Answer {
+            status: 403,
+            retry: None,
+            body: other.as_bytes().to_vec(),
+        };
+        let elsewhere = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("runtime")
+            .block_on(fetch_body(
+                &answer,
+                "https://api.kimi.com/coding/v1/usages",
+                &[],
+                0,
+                None,
+            ))
+            .expect_err("a refused reading");
+        assert_eq!(
+            elsewhere["message"],
+            "The saved account cannot access this plan's usage."
+        );
+        assert_eq!(elsewhere["status"], "needs_sign_in");
+    }
+
+    #[test]
+    fn a_401_still_names_the_rejected_credential_and_a_429_still_asks_to_slow_down() {
+        let rejected = read(401, "").expect_err("a refused reading");
+        assert!(
+            refusal(OPENCODE_GO_URL, 401, b"")
+                .expect("a refusal")
+                .credential_rejected,
+            "the provider rejected the credential itself"
+        );
+        assert!(
+            !refusal(OPENCODE_GO_URL, 403, b"")
+                .expect("a refusal")
+                .credential_rejected,
+            "a 403 is not proof of a dead key"
+        );
+        assert_eq!(rejected["status"], "needs_sign_in");
+        assert_eq!(
+            rejected["message"],
+            "The saved credential was rejected by the usage service."
+        );
+        let busy = read(429, "").expect_err("a refused reading");
+        assert_eq!(busy["status"], "error");
+        assert_eq!(
+            busy["message"],
+            "The usage service asked to slow down; try again later."
+        );
+    }
+
+    #[test]
+    fn a_usage_answer_is_read_as_a_reading() {
+        let body = r#"{"usage":{"rolling":{"status":"ok","percent":30,"resetsAt":"2026-11-21T15:00:00.000Z"},"weekly":{"status":"rate-limited","percent":100,"resetsAt":"2026-11-23T00:00:00.000Z"},"monthly":{"status":"ok","percent":50,"resetsAt":"2026-12-01T00:00:00.000Z"}}}"#;
+        let answer = read(200, body).expect("a reading");
+        assert_eq!(answer["usage"]["monthly"]["percent"], 50);
+        assert_ne!(answer, proof::fallback());
+    }
+}
+
+#[cfg(all(test, feature = "parity-fixtures", unix))]
+mod stand_in_tests {
+    use super::*;
+    use std::io::{Read as _, Write as _};
+    use std::os::unix::fs::PermissionsExt;
+
+    fn serve_once(response: Vec<u8>) -> String {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().expect("address");
+        std::thread::spawn(move || {
+            let Ok((mut socket, _)) = listener.accept() else {
+                return;
+            };
+            let mut request = [0u8; 4096];
+            let _ = socket.read(&mut request);
+            let _ = socket.write_all(&response);
+            let _ = socket.flush();
+        });
+        format!("http://{addr}/usage")
+    }
+
+    fn answer(status: &str, body: &str) -> Vec<u8> {
+        format!(
+            "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+        .into_bytes()
+    }
+
+    fn row_for(endpoint: String) -> Value {
+        let dir = tempfile::tempdir().expect("home");
+        let home = dir.path().canonicalize().expect("canonical home");
+        let keys = home.join(".ccs/account-usage/keys");
+        std::fs::create_dir_all(&keys).expect("keys folder");
+        std::fs::set_permissions(&keys, std::fs::Permissions::from_mode(0o700))
+            .expect("folder mode");
+        let key = keys.join("opencode-go-aaaaaaaa.json");
+        std::fs::write(
+            &key,
+            json!({
+                "version":1, "provider":"opencode-go", "keyId":"aaaaaaaa",
+                "secret":"sk-opencode-go-fixture-aaaaaaaa"
+            })
+            .to_string(),
+        )
+        .expect("key file");
+        std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600)).expect("key mode");
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("runtime")
+            .block_on(run_inner(&json!({
+                "provider":"opencode-go","platform":"ubuntu","home":home.to_string_lossy(),
+                "endpoint":endpoint,"now":1_791_979_200_i64,
+                "credential":{"kind":"aac-key","keyId":"aaaaaaaa"},
+                "account":"opencode-go:acct:aaaaaaaa"
+            })))
+            .expect("row")
+    }
+
+    #[test]
+    fn a_stand_in_entitlement_refusal_reaches_the_row_sentence() {
+        let body = r#"{"type":"error","error":{"type":"EntitlementError","message":"OpenCode Go subscription required."}}"#;
+        let row = row_for(serve_once(answer("403 Forbidden", body)));
+        assert_eq!(row["status"], "error", "{row}");
+        assert_eq!(
+            row["message"],
+            "The configured account subscription is inactive."
+        );
+    }
+
+    #[test]
+    fn a_stand_in_403_without_an_entitlement_error_keeps_todays_sentence() {
+        let body = r#"{"type":"error","error":{"type":"Forbidden","message":"no"}}"#;
+        let row = row_for(serve_once(answer("403 Forbidden", body)));
+        assert_eq!(
+            row["message"],
+            "OpenCode Go usage access is unavailable; the saved key's sign-in status could not be verified."
+        );
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod rev1_quota_body {
+    use super::*;
+    use std::io::{Read as _, Write as _};
+
+    #[derive(Clone, Copy)]
+    enum Body {
+        Whole,
+        Huge,
+        BrokenOff,
+        Stalled,
+    }
+
+    fn serve(status: &'static str, extra: &'static str, body: Body) -> String {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            let Ok((mut socket, _)) = listener.accept() else {
+                return;
+            };
+            let mut request = [0u8; 4096];
+            let _ = socket.read(&mut request);
+            let length = match body {
+                Body::Whole => 2,
+                Body::Huge => 2 * 1024 * 1024,
+                Body::BrokenOff | Body::Stalled => 100,
+            };
+            let head = format!(
+                "HTTP/1.1 {status}\r\n{extra}Content-Length: {length}\r\nConnection: close\r\n\r\n"
+            );
+            let _ = socket.write_all(head.as_bytes());
+            match body {
+                Body::Whole => {
+                    let _ = socket.write_all(b"{}");
+                }
+                Body::Huge => {
+                    let _ = socket.write_all(&vec![b'x'; 2 * 1024 * 1024]);
+                }
+                Body::BrokenOff => {
+                    let _ = socket.write_all(b"{\"err");
+                }
+                Body::Stalled => {
+                    let _ = socket.write_all(b"{\"err");
+                    let _ = socket.flush();
+                    std::thread::sleep(std::time::Duration::from_secs(9));
+                }
+            }
+            let _ = socket.flush();
+        });
+        format!("http://{address}/usage")
+    }
+
+    fn run<F: std::future::Future>(future: F) -> F::Output {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(future)
+    }
+
+    fn ask(status: &'static str, extra: &'static str, body: Body) -> Value {
+        let client = Client {
+            client: reqwest::Client::new(),
+            deadline: Instant::now() + Duration::from_secs(7),
+            endpoint: Some(serve(status, extra, body)),
+        };
+        let started = Instant::now();
+        let answer = run(fetch_body(&client, OPENCODE_GO_URL, &[], 0, None));
+        println!("elapsed {:?}", started.elapsed());
+        answer.expect_err("refused")
+    }
+
+    fn rejected(body: Body) {
+        let error = ask("401 Unauthorized", "", body);
+        assert_eq!(
+            error["message"],
+            "The saved credential was rejected by the usage service."
+        );
+    }
+
+    fn limited(body: Body) {
+        let error = ask("429 Too Many Requests", "Retry-After: 120\r\n", body);
+        assert_eq!(
+            error["message"],
+            "The usage service asked to slow down; try again later."
+        );
+    }
+
+    #[test]
+    fn rev1_b1_quota_401_with_a_broken_off_body_is_still_refused() {
+        rejected(Body::BrokenOff);
+    }
+    #[test]
+    fn rev1_b1_quota_401_with_a_stalled_body_is_still_refused() {
+        rejected(Body::Stalled);
+    }
+    #[test]
+    fn rev1_b1_quota_429_with_a_broken_off_body_still_asks_to_slow_down() {
+        limited(Body::BrokenOff);
+    }
+    #[test]
+    fn rev1_b2_quota_401_with_a_whole_body_is_refused() {
+        rejected(Body::Whole);
+    }
+    #[test]
+    fn rev1_b2_quota_401_with_a_huge_body_is_refused() {
+        rejected(Body::Huge);
+    }
+    #[test]
+    fn rev1_b2_quota_429_with_a_whole_body_asks_to_slow_down() {
+        limited(Body::Whole);
     }
 }

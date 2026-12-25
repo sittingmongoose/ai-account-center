@@ -817,6 +817,7 @@ async fn cursor_native_and_failover_parity_all_plans_edge_cases_and_identity_con
     let fail_client = QueuePlanTransport::json_replies(vec![
         Ok(json!({"membershipType": "premium"})),
         Err(CollectionError {
+            credential_rejected: false,
             status: "error",
             message: "Provider unavailable",
             failure_code: None,

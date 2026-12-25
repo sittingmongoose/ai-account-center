@@ -270,6 +270,7 @@ async fn a_failed_subscription_read_leaves_only_the_plan_name_out() {
     let mock = Mock::new(vec![
         Ok(budget()),
         Err(CollectionError {
+            credential_rejected: false,
             status: "error",
             message: "fixture",
             failure_code: None,
@@ -327,6 +328,7 @@ async fn a_rejected_key_needs_sign_in() {
     stored_key(&s);
     let found = candidates(&s, &env(&s.home));
     let mock = Mock::new(vec![Err(CollectionError {
+        credential_rejected: false,
         status: "needs_sign_in",
         message: "fixture",
         failure_code: None,
