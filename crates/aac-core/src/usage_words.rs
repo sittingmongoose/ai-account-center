@@ -96,6 +96,9 @@ pub fn refusal_row(
     if answer.is_some_and(|answer| answer_sentence(answer).is_some()) {
         return None;
     }
+    if answer != Some("needs_sign_in") && credential.is_none() {
+        return None;
+    }
     let word = credential.unwrap_or("sign_in");
     let sentence = row_refusal_sentence(word, expired).or_else(|| refusal_sentence("sign_in"))?;
     Some((sentence, refusal_badge(credential)))

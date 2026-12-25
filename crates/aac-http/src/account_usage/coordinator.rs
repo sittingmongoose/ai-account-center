@@ -727,6 +727,11 @@ fn has_usage_value(account: &Value) -> bool {
         && account.get("sampledAt").is_some_and(|s| !s.is_null())
 }
 
+fn reading_accepted(state: &mut State) {
+    state.refused_credential = None;
+    state.refused_expired = false;
+}
+
 fn selector_unread(selector: &str, gaps: &[String]) -> bool {
     let family = selector
         .split_once(':')
@@ -1569,8 +1574,7 @@ impl FailoverCoordinator {
             }
             if template.get("status").and_then(Value::as_str) == Some("ok") {
                 state.primary_failure = None;
-                state.refused_credential = None;
-                state.refused_expired = false;
+                reading_accepted(state);
                 if primaries[0].0.platform == "mac" || primaries[0].0.platform == "windows" {
                     state
                         .primary_sign_in
@@ -1916,6 +1920,9 @@ impl FailoverCoordinator {
                 claude_desktop: claude_desktop_provenance(target, host, candidate),
             });
             state.fresh = Some(reading.status == "ok");
+            if reading.status == "ok" {
+                reading_accepted(state);
+            }
             if state.fresh == Some(true) {
                 let refresh_after = if failure_code.is_none() {
                     response
