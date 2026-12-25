@@ -2243,6 +2243,7 @@ pub(crate) fn env_var_names(provider: ProviderId) -> &'static [&'static str] {
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used)]
 mod rev1_plan_body {
     use super::*;
     use std::io::{Read as _, Write as _};

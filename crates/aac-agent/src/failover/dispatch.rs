@@ -1001,6 +1001,7 @@ mod diagnostics_tests {
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used)]
 mod rev1_dispatch {
     use super::*;
     use crate::failover_additional::{

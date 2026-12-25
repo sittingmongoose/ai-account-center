@@ -1790,6 +1790,7 @@ mod stand_in_tests {
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used)]
 mod rev1_quota_body {
     use super::*;
     use std::io::{Read as _, Write as _};
