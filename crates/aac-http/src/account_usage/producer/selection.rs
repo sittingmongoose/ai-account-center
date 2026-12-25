@@ -23,6 +23,9 @@ fn bound_selectors(sources: &[Source], source: &Source) -> Vec<String> {
             Credential::AacKey { key_id } if !sources::is_discovered_key_record(other) => {
                 Some(format!("aac-key:{key_id}"))
             }
+            Credential::AntigravityProfile { profile_id } => {
+                Some(format!("antigravity-profile:{profile_id}"))
+            }
             _ => None,
         })
         .collect()
@@ -114,6 +117,7 @@ const MAX_REMEMBERED: usize = 128;
 fn discovered_kind(source: &Source) -> Option<&'static str> {
     match (&source.credential, source.provider.as_str()) {
         (Credential::Discover, "opencode-go") => Some("opencode-go-credential"),
+        (Credential::Discover, "antigravity") => Some("antigravity-subject"),
         _ => None,
     }
 }
@@ -234,7 +238,7 @@ impl Producer {
         mut sources: Vec<Source>,
         legacy: bool,
         problem: Option<(&'static str, &'static str)>,
-        antigravity: bool,
+        antigravity_unread: bool,
         now: i64,
         force: bool,
     ) -> Vec<Value> {
@@ -255,7 +259,7 @@ impl Producer {
         };
         let read: Vec<(Source, Option<UsageIdentity>, Value)> = stream::iter(sources)
             .filter(|(source, _)| {
-                std::future::ready(!antigravity || source.provider != "antigravity")
+                std::future::ready(!(antigravity_unread && source.provider == "antigravity"))
             })
             .map(|(source, pin)| async move {
                 let row = if let Some((status, message)) = problem {
@@ -359,6 +363,14 @@ impl Producer {
                     }
                 }
                 Some((discovered, hosts)) => {
+                    let discovered = Discovered {
+                        found: discovered.found,
+                        unread: discovered
+                            .unread
+                            .into_iter()
+                            .filter(|gap| gap != &source.selector)
+                            .collect(),
+                    };
                     let known = |selector: &str| {
                         sources
                             .iter()

@@ -342,7 +342,7 @@ impl Producer {
             disk.sources,
             disk.legacy,
             disk.source_problem,
-            companions.antigravity.is_some(),
+            companions.antigravity_problem.is_some(),
             now,
             force,
         );
