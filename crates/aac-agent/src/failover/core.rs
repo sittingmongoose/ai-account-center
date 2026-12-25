@@ -32,6 +32,12 @@ impl Adapter for Native {
                 );
                 let damaged = super::damaged_home_selectors(&c.home, &c.ccs);
                 if !damaged.is_empty() {
+                    if answer["candidates"]
+                        .as_array()
+                        .is_none_or(|readable| readable.is_empty())
+                    {
+                        answer["failed"] = json!(true);
+                    }
                     answer["incompleteSelectors"] = json!(damaged);
                 }
                 if let Some(logins) = super::codex_login_facts(&c.home, &c.ccs) {

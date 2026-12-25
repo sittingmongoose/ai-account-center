@@ -122,9 +122,10 @@ its row offered. The agent refuses a home that another account owns, or one that
 stops needing a sign-in before the click, and nothing is written.
 
 A home whose `auth.json` cannot be read at all is not a reason to refuse the
-computer's reading: it is left out of the list and named in
-`incompleteSelectors`, so the other homes still answer and that home can be
-signed in at.
+computer's reading while another home answers: it is left out of the list and
+named in `incompleteSelectors`, so the other homes still answer and that home can
+be signed in at. When no home answers at all, the reading is `failed`, as it
+always was for a damaged login.
 
 A reading asks for a renewal in the same pass when OpenAI refuses the login or its
 access token has ended. The request says why (`refused`), so Codex renews although

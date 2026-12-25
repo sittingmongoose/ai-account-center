@@ -922,11 +922,7 @@ pub(crate) fn damaged_home_selectors(home: &Path, ccs: &Path) -> Vec<String> {
         if !root.starts_with(home) && !root.starts_with(ccs) {
             continue;
         }
-        let auth = root.join("auth.json");
-        let damaged = proof::scope_opt(|| present(&auth, CORE_CAP, false))
-            .flatten()
-            .is_some_and(|bytes| codex_login_damaged(&bytes));
-        if damaged {
+        if matches!(home_hold(&root, ccs, None), HomeHold::Damaged) {
             selectors.extend(listed);
         }
     }
