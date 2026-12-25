@@ -295,4 +295,34 @@ mod tests {
             refusal_row(None, None, false)
         );
     }
+
+    #[test]
+    fn the_page_checks_rows_carry_the_words_this_code_writes() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../web-dashboard/tests/browser/checks/fixtures/key-badge-rows.json"
+        );
+        let text = std::fs::read_to_string(path).expect("the page check's rows");
+        let rows: serde_json::Value = serde_json::from_str(&text).expect("the page check's rows");
+        for (name, credential) in [
+            ("opencode refused key", "opencode_key"),
+            ("cursor refused key", "cursor_key"),
+            ("opencode signed out", "sign_in"),
+            ("cursor signed out", "sign_in"),
+        ] {
+            let (sentence, badge) = refusal_row(Some("needs_sign_in"), Some(credential), false)
+                .expect("a refusal's words");
+            let row = &rows["accounts"][name];
+            assert_eq!(
+                row["message"],
+                serde_json::json!(sentence),
+                "{name}: the page check's row says the sentence this code makes"
+            );
+            assert_eq!(
+                row["badge"].as_str(),
+                badge,
+                "{name}: the page check's row carries the badge this code makes"
+            );
+        }
+    }
 }

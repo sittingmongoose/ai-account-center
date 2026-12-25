@@ -2017,4 +2017,39 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn r2kb_the_logins_rows_the_page_check_draws_are_the_ones_the_card_makes() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../web-dashboard/tests/browser/checks/fixtures/key-badge-rows.json"
+        );
+        let text = std::fs::read_to_string(path).expect("the page check's rows");
+        let fixture: serde_json::Value =
+            serde_json::from_str(&text).expect("the page check's rows");
+        let cases = fixture["logins"]
+            .as_object()
+            .expect("the page check's cases");
+        assert!(!cases.is_empty());
+        for (name, case) in cases {
+            let row = account_row(&case["account"]).expect("a card row");
+            let wanted = &case["row"];
+            assert_eq!(
+                row.health,
+                wanted["health"].as_str().expect("health"),
+                "{name}"
+            );
+            assert_eq!(
+                row.health_text,
+                wanted["healthText"].as_str().expect("the row's words"),
+                "{name}"
+            );
+            assert_eq!(row.kind, wanted["kind"].as_str().expect("kind"), "{name}");
+            assert_eq!(
+                row.renewer,
+                wanted["renewer"].as_str().expect("renewer"),
+                "{name}"
+            );
+        }
+    }
 }

@@ -1,0 +1,143 @@
+{
+	"accounts": {
+		"opencode refused key": {
+			"id": "opencode-go:usage:aaaaaaaa",
+			"provider": "opencode-go",
+			"providerLabel": "OpenCode Go",
+			"label": "Key aaaaaaaa",
+			"email": null,
+			"plan": null,
+			"platform": "ubuntu",
+			"host": "ubuntu",
+			"source": "OpenCode on Ubuntu",
+			"status": "needs_sign_in",
+			"badge": "New key needed",
+			"message": "The provider no longer accepts the key saved in OpenCode; replace it there.",
+			"fetchedAt": "2026-12-25T09:54:00Z",
+			"sampledAt": null,
+			"isActive": false,
+			"hidden": false,
+			"trayHidden": false,
+			"windows": [],
+			"capabilities": {},
+			"signInNeeded": []
+		},
+		"opencode signed out": {
+			"id": "opencode-go:usage:bbbbbbbb",
+			"provider": "opencode-go",
+			"providerLabel": "OpenCode Go",
+			"label": "Key bbbbbbbb",
+			"email": null,
+			"plan": null,
+			"platform": "ubuntu",
+			"host": "ubuntu",
+			"source": "OpenCode on Ubuntu",
+			"status": "needs_sign_in",
+			"message": "Sign in again on the configured source to refresh usage.",
+			"fetchedAt": "2026-12-25T09:54:00Z",
+			"sampledAt": null,
+			"isActive": false,
+			"hidden": false,
+			"trayHidden": false,
+			"windows": [],
+			"capabilities": {},
+			"signInNeeded": []
+		},
+		"cursor refused key": {
+			"id": "cursor:usage",
+			"provider": "cursor",
+			"providerLabel": "Cursor",
+			"label": "Cursor",
+			"email": null,
+			"plan": null,
+			"platform": "linux",
+			"source": "Cursor API key",
+			"status": "needs_sign_in",
+			"badge": "New key needed",
+			"message": "The provider no longer accepts the Cursor key; run cursor-key set to replace it.",
+			"fetchedAt": "2026-12-25T09:54:00Z",
+			"sampledAt": null,
+			"isActive": false,
+			"hidden": false,
+			"trayHidden": false,
+			"windows": [],
+			"capabilities": {},
+			"signInNeeded": []
+		},
+		"cursor signed out": {
+			"id": "cursor:usage",
+			"provider": "cursor",
+			"providerLabel": "Cursor",
+			"label": "Cursor",
+			"email": null,
+			"plan": null,
+			"platform": "linux",
+			"source": "Cursor desktop app on Ubuntu",
+			"status": "needs_sign_in",
+			"message": "Sign in again on the configured source to refresh usage.",
+			"fetchedAt": "2026-12-25T09:54:00Z",
+			"sampledAt": null,
+			"isActive": false,
+			"hidden": false,
+			"trayHidden": false,
+			"windows": [],
+			"capabilities": {},
+			"signInNeeded": []
+		}
+	},
+	"logins": {
+		"refused OpenCode key": {
+			"account": {
+				"id": "opencode-go:usage",
+				"provider": "opencode-go",
+				"label": "OpenCode Go key",
+				"platform": "ubuntu",
+				"source": "OpenCode on Ubuntu",
+				"status": "needs_sign_in",
+				"badge": "New key needed"
+			},
+			"row": {
+				"provider": "opencode-go",
+				"health": "needs_you",
+				"healthText": "New key needed",
+				"kind": "static",
+				"renewer": "You, by hand"
+			}
+		},
+		"refused Cursor key": {
+			"account": {
+				"id": "cursor:usage",
+				"provider": "cursor",
+				"label": "Cursor",
+				"platform": "ubuntu",
+				"source": "Cursor API key",
+				"status": "needs_sign_in",
+				"badge": "New key needed"
+			},
+			"row": {
+				"provider": "cursor",
+				"health": "needs_you",
+				"healthText": "New key needed",
+				"kind": "static",
+				"renewer": "You, by hand"
+			}
+		},
+		"Cursor signed out": {
+			"account": {
+				"id": "cursor:usage",
+				"provider": "cursor",
+				"label": "Cursor",
+				"platform": "ubuntu",
+				"source": "Cursor desktop app on Ubuntu",
+				"status": "needs_sign_in"
+			},
+			"row": {
+				"provider": "cursor",
+				"health": "needs_you",
+				"healthText": "Sign in again",
+				"kind": "tool",
+				"renewer": "Cursor itself"
+			}
+		}
+	}
+}
