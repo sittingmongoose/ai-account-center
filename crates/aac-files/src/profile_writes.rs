@@ -1901,6 +1901,38 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "macos")]
+    fn a_mark_whose_start_time_differs_is_not_the_program_holding_its_number() {
+        let mut child = std::process::Command::new("sleep")
+            .arg("30")
+            .spawn()
+            .expect("a program");
+        let mark = ProcessMark::of(child.id());
+        assert!(
+            mark.process_start.is_some(),
+            "the mark of a Mac program carries its start time"
+        );
+        assert!(
+            mark.still_runs(),
+            "the mark of a running program still runs"
+        );
+        let mut moved = mark.clone();
+        moved.process_start = Some("1.000001".to_owned());
+        assert!(
+            !moved.still_runs(),
+            "a start time that differs is another program in this number"
+        );
+        let mut older = mark.clone();
+        older.process_start = None;
+        assert!(
+            older.still_runs(),
+            "a mark from before the update cannot prove the program ended"
+        );
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+
+    #[test]
     fn live_failure_rolls_back_or_reports_the_partial_commit()
     -> Result<(), Box<dyn std::error::Error>> {
         let (_dir, root) = temp_root()?;
