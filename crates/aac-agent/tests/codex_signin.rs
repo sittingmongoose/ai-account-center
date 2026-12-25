@@ -833,6 +833,8 @@ fn another_accounts_home_is_refused_by_the_agent_and_nothing_changes() {
     }));
     computer.sign_in_instance("gmail", &login("work", "own"));
     computer.sign_in_instance("party", &login("other", "own"));
+    folder(&computer.instance("gmail_new"));
+    folder(&computer.instance("party_new"));
     let theirs = computer.offered("other");
     assert_eq!(theirs.len(), 1, "{theirs:?}");
     assert_eq!(theirs[0]["kind"], "t3", "{theirs:?}");
@@ -867,6 +869,7 @@ fn a_home_signed_in_again_before_the_click_takes_nothing_and_loses_nothing() {
                 "config":{"homePath":"~/.codex-t3/gmail","shadowHomePath":"~/.codex-t3/gmail_new"}},
         }));
         computer.sign_in_instance("gmail", &login("work", "own"));
+        folder(&computer.instance("gmail_new"));
         let offered = computer.offered("work");
         assert_eq!(offered.len(), 1, "{offered:?}");
         computer.sign_in_instance("gmail_new", &text);
