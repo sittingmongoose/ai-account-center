@@ -1089,7 +1089,10 @@ mod tests {
         assert_eq!(word, "Sign-in needed");
         let older = json!({ "status": "needs_sign_in" });
         let (word, _, _, _) = row_status("codex", &older, None, &clock(1_763_121_600_000.0));
-        assert_eq!(word, "Sign-in needed", "an older dashboard row keeps today word");
+        assert_eq!(
+            word, "Sign-in needed",
+            "an older dashboard row keeps today word"
+        );
     }
 
     #[test]
