@@ -2842,6 +2842,7 @@ for line in sys.stdin:
     struct AgyAsks {
         inventory: Value,
         collect: Value,
+        seen: Vec<Value>,
     }
 
     struct AgyDeps {
@@ -2860,6 +2861,7 @@ for line in sys.stdin:
             let request = request.clone();
             Box::pin(async move {
                 let mut asks = asks.lock().unwrap_or_else(|e| e.into_inner());
+                asks.seen.push(request.clone());
                 if request["action"] == "inventory" {
                     return (!asks.inventory.is_null())
                         .then(|| asks.inventory.clone())
@@ -2944,7 +2946,11 @@ for line in sys.stdin:
     }
 
     fn agy_asks(inventory: Value, collect: Value) -> Arc<std::sync::Mutex<AgyAsks>> {
-        Arc::new(std::sync::Mutex::new(AgyAsks { inventory, collect }))
+        Arc::new(std::sync::Mutex::new(AgyAsks {
+            inventory,
+            collect,
+            seen: Vec::new(),
+        }))
     }
 
     fn agy_producer(dir: &Path, asks: &Arc<std::sync::Mutex<AgyAsks>>, now: i64) -> Producer {
@@ -2972,7 +2978,11 @@ for line in sys.stdin:
     }
 
     fn agy_says(asks: &Arc<std::sync::Mutex<AgyAsks>>, inventory: Value, collect: Value) {
-        *asks.lock().unwrap_or_else(|e| e.into_inner()) = AgyAsks { inventory, collect };
+        *asks.lock().unwrap_or_else(|e| e.into_inner()) = AgyAsks {
+            inventory,
+            collect,
+            seen: Vec::new(),
+        };
     }
 
     async fn antigravity_rows(candidates: Vec<Value>, sources: Vec<sources::Source>) -> Vec<Value> {
@@ -3249,6 +3259,43 @@ for line in sys.stdin:
         assert_eq!(
             found[0]["sampledAt"],
             aac_num::ecma::to_iso_string(AGY_NOW as i64).expect("iso")
+        );
+    }
+
+    #[tokio::test]
+    async fn diag_dump_the_pinned_row() {
+        let dir = one_this_computer();
+        let asks = agy_asks(
+            agy_inventory(
+                vec![agy_account("a", "t3@example.test", &["discover"])],
+                &[],
+            ),
+            agy_reading("t3@example.test"),
+        );
+        let sources = vec![antigravity_source("antigravity:usage", None)];
+        let expanded = agy_producer(dir.path(), &asks, AGY_NOW as i64)
+            .expand_discovery(sources.clone(), false)
+            .await;
+        eprintln!(
+            "DIAG expanded {:?}",
+            expanded
+                .iter()
+                .map(|(source, account)| (
+                    source.id.clone(),
+                    source.label.clone(),
+                    account.is_some()
+                ))
+                .collect::<Vec<_>>()
+        );
+        let rows = agy_pass(dir.path(), &asks, sources, AGY_NOW as i64).await;
+        eprintln!(
+            "DIAG rows {}",
+            serde_json::to_string_pretty(&rows).unwrap_or_default()
+        );
+        let seen = asks.lock().unwrap_or_else(|e| e.into_inner()).seen.clone();
+        eprintln!(
+            "DIAG seen {}",
+            serde_json::to_string_pretty(&seen).unwrap_or_default()
         );
     }
 
