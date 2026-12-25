@@ -24,7 +24,7 @@ build_view() {
 }
 
 builds=()
-build rules "$mac" "$src"/{DashboardOrigin,Tracking,HandGestures,HandVision,PageControl}.swift "$checks/main.swift" &
+build rules "$mac" "$src"/{DashboardOrigin,Tracking,HandGestures,HandVision,PageControl,PageRecovery}.swift "$checks/main.swift" &
 builds+=($!)
 build "$data" "$mac" -parse-as-library "$src"/{DashboardOrigin,DashboardData}.swift "$checks/Data/DataChecks.swift" &
 builds+=($!)

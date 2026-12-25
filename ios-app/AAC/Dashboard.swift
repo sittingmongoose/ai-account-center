@@ -2,6 +2,7 @@ import SwiftUI
 import WebKit
 import ARKit
 import AVFoundation
+import Network
 
 enum DashboardPrompt: Identifiable {
     case camera(TrackingRequest)
@@ -66,6 +67,7 @@ final class Dashboard: NSObject, ObservableObject {
     private var noticeCompletion: (() -> Void)?
     private var committed = false
     private var active = false
+    private var recovery = PageRecovery<NWPath>()
     private var displaySession = DisplaySession()
     private var display: HologramDisplay?
     private var session = TrackingSession()
@@ -135,19 +137,31 @@ final class Dashboard: NSObject, ObservableObject {
             }
             self?.deliverHinge()
         })
-        load()
+        load(start)
         return surface
     }
 
-    private func load() {
-        browser?.load(URLRequest(url: opened?.address ?? origin.url))
+    private var start: URL { opened?.address ?? origin.url }
+
+    private func load(_ address: URL) {
+        browser?.load(URLRequest(url: address))
     }
 
     func reload() {
+        connect()
+        load(start)
+    }
+
+    private func reopen() {
+        connect()
+        let page = browser?.backForwardList.currentItem?.url
+        load(page.flatMap { origin.matches($0) ? $0 : nil } ?? start)
+    }
+
+    private func connect() {
         shutdown()
         failure = nil
         loading = true
-        load()
     }
 
     func leave() {
@@ -182,6 +196,13 @@ final class Dashboard: NSObject, ObservableObject {
             deliverHinge()
         } else if phase == .background || permissionPending == nil {
             end(status: "suspended")
+        }
+        if recovery.reopensAfter(active: active) { reopen() }
+    }
+
+    func followNetwork() async {
+        for await path in NWPathMonitor() where recovery.reopensAfter(network: path.status == .satisfied ? path : nil) {
+            reopen()
         }
     }
 
@@ -437,9 +458,8 @@ extension Dashboard: WKNavigationDelegate {
     }
 
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
-        shutdown()
-        loading = true
-        failure = nil
+        connect()
+        recovery.started()
     }
 
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
@@ -473,15 +493,28 @@ extension Dashboard: WKNavigationDelegate {
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
-        fail("The dashboard closed unexpectedly. Reload to reconnect.")
+        follow(recovery.closed(), "The dashboard closed unexpectedly. Reload to reconnect.")
     }
 
     private func navigationFailed(_ error: Error) {
         guard failure == nil, (error as? URLError)?.code != .cancelled else { return }
-        fail(error.localizedDescription)
+        follow(recovery.unreachable(), error.localizedDescription)
+    }
+
+    private func follow(_ step: PageRecovery<NWPath>.Step, _ message: String) {
+        switch step {
+        case .wait: connect()
+        case .reopen: reopen()
+        case .show: show(message)
+        }
     }
 
     private func fail(_ message: String) {
+        recovery.refused()
+        show(message)
+    }
+
+    private func show(_ message: String) {
         shutdown()
         loading = false
         failure = message

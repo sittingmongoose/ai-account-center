@@ -39,9 +39,21 @@ test('an unencrypted link is offered to the browser like any other', () => {
 test('the reason the app gives for a refused address stays on the screen', () => {
   const failed = body('private func navigationFailed(');
   assert.ok(failed.indexOf('guard failure == nil') >= 0, 'WebKit\'s "Frame load interrupted" replaces the reason');
-  assert.ok(failed.indexOf('guard failure == nil') < failed.indexOf('fail(error.localizedDescription)'));
-  assert.match(body('func webView(_ webView: WKWebView, didStartProvisionalNavigation'), /failure = nil/);
-  assert.match(body('func reload()'), /failure = nil/);
+  assert.ok(failed.indexOf('guard failure == nil') < failed.indexOf('error.localizedDescription'));
+  assert.match(body('private func fail('), /recovery\.refused\(\)/, 'coming back to the app replaces the reason');
+  assert.match(body('private func connect()'), /failure = nil/);
+  assert.match(body('func webView(_ webView: WKWebView, didStartProvisionalNavigation'), /connect\(\)/);
+  assert.match(body('func reload()'), /connect\(\)/);
+});
+
+test('a page that iOS closed, or that lost its connection, opens again by itself where it was', () => {
+  assert.match(body('func webViewWebContentProcessDidTerminate('), /follow\(recovery\.closed\(\), /, 'a closed page waits for a tap');
+  assert.match(body('private func navigationFailed('), /follow\(recovery\.unreachable\(\), /, 'a lost connection waits for a tap');
+  assert.match(body('func phaseChanged('), /if recovery\.reopensAfter\(active: active\) \{ reopen\(\) \}/, 'coming back opens nothing');
+  assert.match(body('func followNetwork('), /in NWPathMonitor\(\) where recovery\.reopensAfter\(network: /);
+  assert.match(read('AccountCenterApp.swift'), /\.task \{ await dashboard\.followNetwork\(\) \}/, 'nobody follows the network');
+  assert.match(body('func webView(_ webView: WKWebView, didStartProvisionalNavigation'), /recovery\.started\(\)/);
+  assert.match(body('private func reopen()'), /backForwardList\.currentItem\?\.url[^]*origin\.matches\(\$0\)/, 'the page starts over on Home');
 });
 
 test('the screen stays awake exactly as long as the camera steers the scene', () => {
