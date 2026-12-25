@@ -367,7 +367,7 @@ mod tests {
     };
 
     const HOMES: &str = ".t3/userdata/providers/antigravity";
-    const JOB: &str = "0123456789abcdef0123456789abcdef";
+    const JOB: &str = "job_0123456789abcdef";
 
     struct Google;
 

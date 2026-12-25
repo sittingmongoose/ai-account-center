@@ -1,3 +1,4 @@
+//! The `antigravity` agent verb against a fake runtime.
 #![allow(clippy::unwrap_used)]
 
 use serde_json::json;

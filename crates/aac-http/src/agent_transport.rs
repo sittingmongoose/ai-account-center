@@ -960,6 +960,7 @@ impl Agents {
                 | "muse-login-identity"
                 | "t3-pins"
                 | "codex-signin"
+                | "antigravity-signin"
         )
     }
 
