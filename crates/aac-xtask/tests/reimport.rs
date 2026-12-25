@@ -1380,7 +1380,7 @@ fn a_backfill_over_a_price_change_prices_each_hour_at_its_own_price() {
         &rows,
         &[],
         "ubuntu",
-        change + 30 * D,
+        (change + 30 * D) as i64,
         &TestPricing::new(&ccs),
     );
     let mut costs: Vec<f64> = worker["cells"]
