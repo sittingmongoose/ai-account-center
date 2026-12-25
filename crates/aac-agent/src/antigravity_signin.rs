@@ -1018,7 +1018,7 @@ mod tests {
         let (first, second) = two_folders();
         let leftover = world.t3_login(first, "Person@Example.com", "leftover-access");
         let used = world.t3_login(second, "Person@Example.com", "used-access");
-        remembered(&world, second, "used-access", access_seen);
+        remembered(&world, &sha256_hex(second), "used-access", access_seen);
 
         let answer = world.signed_in("new-access", Some(&identity())).await;
 

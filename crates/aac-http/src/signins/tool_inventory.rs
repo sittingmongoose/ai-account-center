@@ -254,11 +254,7 @@ mod tests {
 
         value["unconfirmedSelectors"] = json!([]);
         let rows = project(&value, ToolProvider::Antigravity, NOW).expect("one login listed");
-        assert_eq!(
-            rows.len(),
-            1,
-            "an older agent names no unknown login: {rows:?}"
-        );
+        assert_eq!(rows.len(), 1, "an older agent names no unknown login");
 
         value["incompleteSelectors"] = json!(["discover"]);
         assert!(
