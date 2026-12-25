@@ -1676,6 +1676,7 @@ pub(crate) fn aac_key_credential(
         Some(json!({
             "secret": secret,
             "source": "Dashboard key",
+            "credential": "key",
             "email": null,
             "expires": null
         }))
@@ -1729,6 +1730,7 @@ pub(crate) fn qwen_console_capsule(
     Some(json!({
         "secret": Value::Object(packed).to_string(),
         "source": "Brave console",
+        "credential": "sign_in",
         "email": null,
         "expires": null
     }))

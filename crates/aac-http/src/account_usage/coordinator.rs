@@ -22,15 +22,6 @@ use std::sync::{Arc, Mutex};
 const DAY_MS: f64 = 86_400_000.0;
 const MAX_CLAUDE_429_STREAK: u8 = 5;
 
-/// What an account's saved credential is.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum CredentialKind {
-    /// A key saved in Settings; a provider that refuses it wants a new one.
-    Key,
-    /// A sign-in the provider's own tool keeps and refreshes.
-    SignIn,
-}
-
 /// A computer the coordinator may read.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UsageHost {
@@ -85,8 +76,6 @@ pub struct UsageFailoverTarget {
     pub ccs_dir: PathBuf,
     /// The full source/credential binding.
     pub binding: String,
-    /// What the account's saved credential is.
-    pub credential: CredentialKind,
     /// The configured primary sources.
     pub primary_sources: Vec<PrimarySource>,
     /// Windows Desktop quota uses the slower staggered cadence.
@@ -141,6 +130,7 @@ struct State {
     fresh_until: f64,
     primary_sign_in: Vec<String>,
     primary_failure: Option<String>,
+    refused_credential: Option<String>,
     observed_plan: Option<String>,
     observed_plan_at: Option<String>,
     observed_plan_peer: Option<contract::MuseUsagePeer>,
@@ -454,6 +444,11 @@ impl FailoverCoordinator {
             {
                 state.primary_failure = Some(failure.to_owned());
             }
+            if let Some(refused) = obj.get("refusedCredential").and_then(Value::as_str)
+                && is_credential_word(refused)
+            {
+                state.refused_credential = Some(refused.to_owned());
+            }
             let identity = parse_identity(obj.get("identity").unwrap_or(&Value::Null));
             let identity_matches_target = identity.as_ref().is_some_and(|id| {
                 target
@@ -565,7 +560,7 @@ impl FailoverCoordinator {
             }
             value
         });
-        let value = json!({
+        let mut value = json!({
             "version": 1,
             "key": key,
             "identity": state.identity.as_ref().map(|i| i.value()).unwrap_or(Value::Null),
@@ -580,6 +575,9 @@ impl FailoverCoordinator {
             "observedPlanAt": state.observed_plan_at.clone().map(Value::String).unwrap_or(Value::Null),
             "observedPlanPeer": state.observed_plan_peer.as_ref().map(|p| json!({"host": p.host, "identity": p.identity.value()})).unwrap_or(Value::Null),
         });
+        if let Some(refused) = &state.refused_credential {
+            value["refusedCredential"] = json!(refused);
+        }
         let bytes = js_json::write(&value);
         if bytes.len() > 256 * 1024 {
             return;
@@ -1566,6 +1564,7 @@ impl FailoverCoordinator {
             }
             if template.get("status").and_then(Value::as_str) == Some("ok") {
                 state.primary_failure = None;
+                state.refused_credential = None;
                 if primaries[0].0.platform == "mac" || primaries[0].0.platform == "windows" {
                     state
                         .primary_sign_in
@@ -1751,6 +1750,13 @@ impl FailoverCoordinator {
             .map(str::to_owned);
         if primary_source {
             state.primary_failure = failure_code.clone();
+        }
+        if primary_source && failure_code.as_deref() == Some("needs_sign_in") {
+            state.refused_credential = response
+                .get("refusedCredential")
+                .and_then(Value::as_str)
+                .filter(|word| is_credential_word(word))
+                .map(str::to_owned);
         }
         if target.provider == "claude"
             && primary_source
@@ -1968,6 +1974,10 @@ impl FailoverCoordinator {
     }
 }
 
+fn is_credential_word(word: &str) -> bool {
+    matches!(word, "key" | "sign_in")
+}
+
 fn rate_limit_message(message: &str) -> bool {
     let lower = message.to_lowercase();
     if lower.contains("too many requests") {
@@ -2155,9 +2165,10 @@ impl FailoverCoordinator {
 
     fn with_sign_in(&self, target: &UsageFailoverTarget, account: Value, state: &State) -> Value {
         let mut account = account;
+        let refused = state.refused_credential.as_deref();
         let message_for = |code: &str| -> Option<&'static str> {
             match code {
-                "needs_sign_in" if target.credential == CredentialKind::Key => {
+                "needs_sign_in" if refused == Some("key") => {
                     Some("The provider no longer accepts this key; add a new key in Settings.")
                 }
                 "needs_sign_in" => Some("Sign in again on the configured source to refresh usage."),
@@ -2191,6 +2202,7 @@ impl FailoverCoordinator {
         let requires_sign_in = code
             .as_deref()
             .is_some_and(|c| ["needs_sign_in", "no_browser_cookie", "choose_team"].contains(&c));
+        let subscription_ended = code.as_deref() == Some("inactive_subscription");
         if let Some(code) = &code
             && let Some(message) = message_for(code)
         {
@@ -2204,9 +2216,8 @@ impl FailoverCoordinator {
                 .and_then(Value::as_str)
                 .unwrap_or("")
                 .to_owned();
-            if status != "needs_sign_in"
-                && (!has_usage_value(&account) || (requires_sign_in && provider != "claude"))
-            {
+            let supersedes_reading = (requires_sign_in && provider != "claude") || subscription_ended;
+            if status != "needs_sign_in" && (!has_usage_value(&account) || supersedes_reading) {
                 account["status"] = json!(if requires_sign_in {
                     "needs_sign_in"
                 } else {
@@ -2297,9 +2308,13 @@ impl FailoverCoordinator {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use aac_agent::failover_additional::{
+        AdditionalEnv, CollectionError, PlanHttpBody, PlanTransport, collect_with, inventory_with,
+    };
     use aac_files::registry;
     use aac_test_support::tempfile;
     use std::collections::BTreeMap;
+    use std::io::{Read as _, Write as _};
 
     #[test]
     fn unread_claude_instances_leave_default_outside_the_legacy_wildcard() {
@@ -2414,7 +2429,6 @@ mod tests {
             provider: "opencode-go".to_owned(),
             ccs_dir,
             binding: "fixture".to_owned(),
-            credential: CredentialKind::Key,
             primary_sources: vec![PrimarySource {
                 host: UsageHost {
                     host: "ubuntu".to_owned(),
@@ -2501,7 +2515,6 @@ mod tests {
         let mut target = peek_target(dir.path().to_owned());
         target.account_id = "cursor:fixture".into();
         target.provider = "cursor".into();
-        target.credential = CredentialKind::SignIn;
         target.primary_sources[0].selector = "discover".into();
         let owners = collection_owners();
         let writer = FailoverCoordinator::new(Arc::new(NoReads), owners.clone());
@@ -2647,7 +2660,6 @@ mod tests {
             provider: "zai".into(),
             ccs_dir: dir.path().to_owned(),
             binding: r#"["zai:usage","zai","ubuntu",null,{"kind":"discover"}]"#.into(),
-            credential: CredentialKind::SignIn,
             primary_sources: vec![PrimarySource {
                 host: UsageHost {
                     host: "ubuntu".into(),
@@ -2821,7 +2833,6 @@ mod tests {
             binding:
                 r#"["zai:acct:0123abcd","zai","ubuntu",null,{"kind":"aac-key","keyId":"0123abcd"}]"#
                     .into(),
-            credential: CredentialKind::Key,
             primary_sources: vec![PrimarySource {
                 host: UsageHost {
                     host: "ubuntu".into(),
@@ -2879,7 +2890,6 @@ mod tests {
             ccs_dir: dir.path().to_owned(),
             binding: r#"["kimi-code:usage","kimi-code","mac","fixture-mac",{"kind":"discover"}]"#
                 .into(),
-            credential: CredentialKind::SignIn,
             primary_sources: vec![PrimarySource {
                 host: UsageHost {
                     host: "mac".into(),
@@ -3066,7 +3076,6 @@ mod tests {
                 provider: "claude".into(),
                 ccs_dir: dir.path().to_owned(),
                 binding: format!(r#"{{"id":"{id}","email":"{email}"}}"#),
-                credential: CredentialKind::SignIn,
                 primary_sources: vec![PrimarySource {
                     host: UsageHost {
                         host: "windows".into(),
@@ -3257,7 +3266,6 @@ mod tests {
             provider: "claude".into(),
             ccs_dir: dir.path().to_owned(),
             binding: format!(r#"{{"id":"{id}","selector":"{selector}"}}"#),
-            credential: CredentialKind::SignIn,
             primary_sources: vec![PrimarySource {
                 host: UsageHost {
                     host: "windows".into(),
@@ -3538,7 +3546,6 @@ mod tests {
             provider: "claude".into(),
             ccs_dir: dir.path().to_owned(),
             binding: r#"{"id":"default","email":"owner@example.test"}"#.into(),
-            credential: CredentialKind::SignIn,
             primary_sources: vec![PrimarySource {
                 host: UsageHost {
                     host: "windows".into(),
@@ -3559,7 +3566,6 @@ mod tests {
             provider: "claude".into(),
             ccs_dir: dir.path().to_owned(),
             binding: r#"{"id":"work","email":"work@example.test"}"#.into(),
-            credential: CredentialKind::SignIn,
             primary_sources: vec![PrimarySource {
                 host: UsageHost {
                     host: "windows".into(),
@@ -3580,7 +3586,6 @@ mod tests {
             provider: "claude".into(),
             ccs_dir: dir.path().to_owned(),
             binding: r#"{"id":"code-default","email":"code@example.test"}"#.into(),
-            credential: CredentialKind::SignIn,
             primary_sources: vec![PrimarySource {
                 host: UsageHost {
                     host: "windows".into(),
@@ -3853,7 +3858,6 @@ mod tests {
             provider: "claude".into(),
             ccs_dir: ccs.to_owned(),
             binding: "fixture".into(),
-            credential: CredentialKind::SignIn,
             primary_sources: vec![PrimarySource {
                 host: host("alexis-windows"),
                 selector: "claude-desktop-profile:default".into(),
@@ -4162,7 +4166,6 @@ mod tests {
             provider: "claude".into(),
             ccs_dir: root,
             binding: "fixture".into(),
-            credential: CredentialKind::SignIn,
             primary_sources: vec![PrimarySource {
                 host: primary,
                 selector: CONFIGURED.into(),
@@ -4841,96 +4844,304 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn a_refused_key_says_to_add_a_new_key_and_a_signed_in_account_keeps_its_sentence() {
-        struct Fixture {
-            now: f64,
-            failure: Option<Value>,
-        }
-        struct Deps(Arc<Mutex<Fixture>>);
-        impl FailoverDeps for Deps {
-            fn transport<'a>(
-                &'a self,
-                _host: &'a UsageHost,
-                request: &'a Value,
-            ) -> Pin<Box<dyn Future<Output = Result<Value, ()>> + Send + 'a>> {
-                let state = Arc::clone(&self.0);
-                let request = request.clone();
-                Box::pin(async move {
-                    let fixture = state.lock().unwrap_or_else(|e| e.into_inner());
-                    if request["action"] == "inventory" {
-                        return Ok(json!({
-                            "version":1,"action":"inventory",
-                            "candidates":[{
-                                "locator":"1".repeat(64),
-                                "selectors":["aac-key:2e034ec2"],
-                                "revision":"2".repeat(64),
-                                "identity":{"kind":"opencode-go-key","key":"a".repeat(64)},
-                                "email":Value::Null,"plan":Value::Null
-                            }]
-                        }));
-                    }
-                    let Some(failure) = fixture.failure.clone() else {
-                        let at = aac_num::ecma::to_iso_string(fixture.now as i64).expect("iso");
-                        return Ok(json!({
-                            "version":1,"action":"collect","candidate":request["candidate"].clone(),
-                            "failureCode":Value::Null,
-                            "sample":{"status":"ok","sampledAt":at,"fetchedAt":at,
-                                "windows":[{"key":"monthly","label":"Monthly","usedPercent":42}]}
-                        }));
-                    };
-                    Ok(json!({
-                        "version":1,"action":"collect","candidate":request["candidate"].clone(),
-                        "sample":Value::Null,"failureCode":failure
-                    }))
-                })
-            }
-            fn hosts<'a>(&'a self) -> Pin<Box<dyn Future<Output = Vec<UsageHost>> + Send + 'a>> {
-                Box::pin(async { Vec::new() })
-            }
-            fn now(&self) -> f64 {
-                self.0.lock().unwrap_or_else(|e| e.into_inner()).now
-            }
-        }
+    struct Refused {
+        now: f64,
+        reply: Option<Value>,
+    }
 
-        for (credential, refused) in [
+    struct Refusing(Arc<Mutex<Refused>>);
+
+    impl FailoverDeps for Refusing {
+        fn transport<'a>(
+            &'a self,
+            _host: &'a UsageHost,
+            request: &'a Value,
+        ) -> Pin<Box<dyn Future<Output = Result<Value, ()>> + Send + 'a>> {
+            let state = Arc::clone(&self.0);
+            let request = request.clone();
+            Box::pin(async move {
+                let fixture = state.lock().unwrap_or_else(|e| e.into_inner());
+                if request["action"] == "inventory" {
+                    return Ok(json!({
+                        "version":1,"action":"inventory",
+                        "candidates":[{
+                            "locator":"1".repeat(64),
+                            "selectors":["aac-key:2e034ec2"],
+                            "revision":"2".repeat(64),
+                            "identity":{"kind":"opencode-go-key","key":"a".repeat(64)},
+                            "email":Value::Null,"plan":Value::Null
+                        }]
+                    }));
+                }
+                let Some(reply) = fixture.reply.clone() else {
+                    let at = aac_num::ecma::to_iso_string(fixture.now as i64).expect("iso");
+                    return Ok(json!({
+                        "version":1,"action":"collect","candidate":request["candidate"].clone(),
+                        "failureCode":Value::Null,
+                        "sample":{"status":"ok","sampledAt":at,"fetchedAt":at,
+                            "windows":[{"key":"monthly","label":"Monthly","usedPercent":42}]}
+                    }));
+                };
+                let mut reply = reply;
+                reply["candidate"] = request["candidate"].clone();
+                Ok(reply)
+            })
+        }
+        fn hosts<'a>(&'a self) -> Pin<Box<dyn Future<Output = Vec<UsageHost>> + Send + 'a>> {
+            Box::pin(async { Vec::new() })
+        }
+        fn now(&self) -> f64 {
+            self.0.lock().unwrap_or_else(|e| e.into_inner()).now
+        }
+    }
+
+    fn refused_row_for(refused: Option<&str>) -> Value {
+        let mut failure = json!({"version":1,"action":"collect","sample":Value::Null,"failureCode":"needs_sign_in"});
+        if let Some(word) = refused {
+            failure["refusedCredential"] = json!(word);
+        }
+        failure
+    }
+
+    #[tokio::test]
+    async fn the_agents_word_for_a_refused_credential_says_what_helps_and_an_old_agent_keeps_yesterdays_sentence()
+     {
+        for (refused, expected) in [
             (
-                CredentialKind::Key,
+                Some("key"),
                 "The provider no longer accepts this key; add a new key in Settings.",
             ),
             (
-                CredentialKind::SignIn,
+                Some("sign_in"),
                 "Sign in again on the configured source to refresh usage.",
             ),
+            (None, "Sign in again on the configured source to refresh usage."),
         ] {
             let dir = tempfile::tempdir().expect("account root");
-            let fixture = Arc::new(Mutex::new(Fixture {
+            let state = Arc::new(Mutex::new(Refused {
                 now: 1_791_979_200_000.0,
-                failure: None,
+                reply: Some(refused_row_for(refused)),
             }));
             let coordinator =
-                FailoverCoordinator::new(Arc::new(Deps(Arc::clone(&fixture))), collection_owners());
-            let mut target = peek_target(dir.path().to_owned());
-            target.credential = credential;
+                FailoverCoordinator::new(Arc::new(Refusing(Arc::clone(&state))), collection_owners());
+            let target = peek_target(dir.path().to_owned());
             let template = json!({
                 "id": "opencode-go:acct:2e034ec2", "provider": "opencode-go",
                 "providerLabel": "OpenCode Go", "label": "Key 2e034ec2",
                 "platform": "ubuntu", "status": "unavailable", "email": Value::Null,
                 "windows": []
             });
-
-            let fresh = coordinator.collect(&target, &template).await;
-            assert_eq!(fresh["status"], "ok", "{fresh}");
-            assert_eq!(fresh["windows"][0]["usedPercent"], 42.0, "{fresh}");
-
-            {
-                let mut fixture = fixture.lock().unwrap_or_else(|e| e.into_inner());
-                fixture.now += 120_000.0;
-                fixture.failure = Some(json!("needs_sign_in"));
-            }
-            let refused_row = coordinator.collect(&target, &template).await;
-            assert_eq!(refused_row["status"], "needs_sign_in", "{refused_row}");
-            assert_eq!(refused_row["message"], refused, "{credential:?}");
+            let row = coordinator.collect(&target, &template).await;
+            assert_eq!(row["status"], "needs_sign_in", "{row}");
+            assert_eq!(row["message"], expected, "{refused:?}");
         }
+    }
+
+    fn write_private_file(home: &Path, relative: &str, bytes: &[u8]) {
+        let path = home.join(relative);
+        let parent = path.parent().expect("a parent folder");
+        std::fs::create_dir_all(parent).expect("a folder");
+        std::fs::write(&path, bytes).expect("a file");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
+                .expect("a private file");
+            let mut folder = Some(parent.to_path_buf());
+            while let Some(current) = folder {
+                if !current.starts_with(home) || current == home {
+                    break;
+                }
+                std::fs::set_permissions(&current, std::fs::Permissions::from_mode(0o700))
+                    .expect("a private folder");
+                folder = current.parent().map(Path::to_path_buf);
+            }
+        }
+    }
+
+    fn stand_in_refusal(body: &'static str) -> String {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let address = listener.local_addr().expect("address");
+        std::thread::spawn(move || {
+            let Ok((mut socket, _)) = listener.accept() else {
+                return;
+            };
+            let mut request = [0u8; 4096];
+            let _ = socket.read(&mut request);
+            let answer = format!(
+                "HTTP/1.1 403 Forbidden\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = socket.write_all(answer.as_bytes());
+            let _ = socket.flush();
+        });
+        format!("http://{address}/usage")
+    }
+
+    fn refused_answer(url: &str) -> (u16, Vec<u8>) {
+        let rest = url.strip_prefix("http://").expect("a stand-in address");
+        let mut socket = std::net::TcpStream::connect(rest).expect("connect");
+        socket
+            .write_all(format!("GET /usage HTTP/1.1\r\nHost: {rest}\r\n\r\n").as_bytes())
+            .expect("request");
+        let mut raw = Vec::new();
+        socket.read_to_end(&mut raw).expect("answer");
+        let split = raw
+            .windows(4)
+            .position(|w| w == b"\r\n\r\n")
+            .expect("headers");
+        let head = String::from_utf8_lossy(&raw[..split]).into_owned();
+        let status = head
+            .split_whitespace()
+            .nth(1)
+            .and_then(|code| code.parse().ok())
+            .expect("a status");
+        (status, raw[split + 4..].to_vec())
+    }
+
+    struct PlanReplay(CollectionError);
+
+    impl PlanTransport for PlanReplay {
+        fn request<'a>(
+            &'a self,
+            _url: &'a str,
+            _headers: &'a [(String, String)],
+            _body: Option<&'a [u8]>,
+            _text: bool,
+        ) -> Pin<Box<dyn Future<Output = Result<PlanHttpBody, CollectionError>> + Send + 'a>> {
+            Box::pin(async move { Err(self.0.clone()) })
+        }
+    }
+
+    struct Agent {
+        inventory: Value,
+        reply: Option<Value>,
+    }
+
+    struct AgentDeps(Arc<Mutex<Agent>>);
+
+    impl FailoverDeps for AgentDeps {
+        fn transport<'a>(
+            &'a self,
+            _host: &'a UsageHost,
+            request: &'a Value,
+        ) -> Pin<Box<dyn Future<Output = Result<Value, ()>> + Send + 'a>> {
+            let state = Arc::clone(&self.0);
+            let request = request.clone();
+            Box::pin(async move {
+                let agent = state.lock().unwrap_or_else(|e| e.into_inner());
+                if request["action"] == "inventory" {
+                    return Ok(agent.inventory.clone());
+                }
+                let Some(reply) = agent.reply.clone() else {
+                    return Ok(json!({"version":1,"action":"collect","sample":Value::Null,"failureCode":"provider_error"}));
+                };
+                let mut reply = reply;
+                reply["candidate"] = request["candidate"].clone();
+                Ok(reply)
+            })
+        }
+        fn hosts<'a>(&'a self) -> Pin<Box<dyn Future<Output = Vec<UsageHost>> + Send + 'a>> {
+            Box::pin(async { Vec::new() })
+        }
+        fn now(&self) -> f64 {
+            1_791_979_200_000.0
+        }
+    }
+
+    #[tokio::test]
+    async fn a_stand_in_403_entitlement_answer_reaches_the_page_sentence_through_the_collector() {
+        let body = r#"{"type":"error","error":{"type":"EntitlementError","message":"OpenCode Go subscription required."}}"#;
+        let url = stand_in_refusal(body);
+        let (status, raw) = refused_answer(&url);
+        assert_eq!(status, 403);
+        let words = aac_agent::refusal("https://opencode.ai/zen/go/v1/usage", status, &raw)
+            .expect("the stand-in's 403 is a refusal");
+        assert_eq!(words.failure_code, Some("inactive_subscription"));
+        assert_eq!(words.status, "error");
+
+        let dir = tempfile::tempdir().expect("home");
+        let home = dir.path().canonicalize().expect("canonical home");
+        write_private_file(
+            &home,
+            ".local/share/opencode/auth.json",
+            json!({"opencode-go": {"type": "api", "key": "sk-opencode-go-fixture-cccccccc"}})
+                .to_string()
+                .as_bytes(),
+        );
+        let mut vars = BTreeMap::new();
+        vars.insert(
+            "XDG_CONFIG_HOME".to_owned(),
+            home.join(".config").to_string_lossy().into_owned(),
+        );
+        let env = AdditionalEnv {
+            env_vars: Some(&vars),
+            ..Default::default()
+        };
+        let inventory = inventory_with("opencode-go", &home, "ubuntu", None, &env);
+        let candidate = inventory.candidates.first().cloned().expect("the key auth.json holds");
+        assert_eq!(candidate["selectors"][0], "discover");
+
+        let replay = PlanReplay(aac_agent::failover_additional::CollectionError {
+            status: words.status,
+            message: words.message,
+            failure_code: words.failure_code,
+            retry_after: words.retry_after.then_some(60.0),
+        });
+        let reply = collect_with(
+            &candidate,
+            &home,
+            "ubuntu",
+            None,
+            &AdditionalEnv {
+                env_vars: Some(&vars),
+                plan_transport: Some(&replay),
+                ..Default::default()
+            },
+        )
+        .await;
+        assert_eq!(reply["failureCode"], "inactive_subscription", "{reply}");
+        assert_eq!(reply["sample"], Value::Null, "{reply}");
+
+        let at = aac_num::ecma::to_iso_string(1_791_979_200_000).expect("iso");
+        let good = json!({
+            "version":1,"action":"collect","failureCode":Value::Null,
+            "sample":{"status":"ok","sampledAt":at,"fetchedAt":at,
+                "windows":[{"key":"monthly","label":"Monthly","usedPercent":42}]}
+        });
+        let agent = Arc::new(Mutex::new(Agent {
+            inventory: json!({"version":1,"action":"inventory","candidates":[candidate]}),
+            reply: Some(good),
+        }));
+        let ccs = tempfile::tempdir().expect("account root");
+        let coordinator =
+            FailoverCoordinator::new(Arc::new(AgentDeps(Arc::clone(&agent))), collection_owners());
+        let mut target = peek_target(ccs.path().to_path_buf());
+        target.primary_sources[0].selector = "discover".to_owned();
+        let template = json!({
+            "id": "opencode-go:acct:2e034ec2", "provider": "opencode-go",
+            "providerLabel": "OpenCode Go", "label": "OpenCode Go key",
+            "platform": "ubuntu", "status": "unavailable", "email": Value::Null,
+            "windows": []
+        });
+        let reading = coordinator.collect(&target, &template).await;
+        assert_eq!(reading["status"], "ok", "{reading}");
+        assert_eq!(reading["windows"][0]["usedPercent"], 42.0, "{reading}");
+
+        {
+            let mut agent = agent.lock().unwrap_or_else(|e| e.into_inner());
+            agent.reply = Some(reply);
+        }
+        let row = coordinator.collect(&target, &template).await;
+        assert_eq!(row["status"], "unavailable", "{row}");
+        assert_eq!(
+            row["message"], "The configured account subscription is inactive.",
+            "{row}"
+        );
+        assert_eq!(
+            row["message"],
+            words.message,
+            "one sentence, wherever it is produced"
+        );
     }
 }

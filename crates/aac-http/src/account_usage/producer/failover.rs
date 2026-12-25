@@ -1,7 +1,7 @@
 use super::claude::manifest_profile;
 use super::{Producer, source_host};
 use crate::account_usage::coordinator::{
-    CredentialKind, FailoverCoordinator, FailoverDeps, PrimarySource, UsageFailoverTarget,
+    FailoverCoordinator, FailoverDeps, PrimarySource, UsageFailoverTarget,
     UsageHost,
 };
 use crate::agent_transport::Agents;
@@ -129,7 +129,6 @@ pub(super) fn claude_target(root: &Path, profile: &Value) -> Option<UsageFailove
         provider: "claude".into(),
         ccs_dir: root.to_path_buf(),
         binding,
-        credential: CredentialKind::SignIn,
         primary_sources,
         claude_desktop_cadence,
         expected_email: Some(email),
@@ -176,14 +175,6 @@ pub(super) fn additional_target(
         provider: source.provider.clone(),
         ccs_dir: root.to_path_buf(),
         binding,
-        credential: if matches!(
-            source.credential,
-            crate::account_usage::sources::Credential::AacKey { .. }
-        ) {
-            CredentialKind::Key
-        } else {
-            CredentialKind::SignIn
-        },
         primary_sources: vec![PrimarySource {
             host: UsageHost {
                 host,

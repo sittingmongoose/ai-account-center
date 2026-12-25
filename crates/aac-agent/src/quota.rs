@@ -760,15 +760,15 @@ fn retry(value: Option<&str>, now: f64) -> f64 {
 /// The OpenCode Go usage address (`console/go.mdx`).
 pub(crate) const OPENCODE_GO_URL: &str = "https://opencode.ai/zen/go/v1/usage";
 /// The words one refused usage request carries.
-pub(crate) struct Refusal {
+pub struct Refusal {
     /// The status a refused reading takes.
-    pub(crate) status: &'static str,
+    pub status: &'static str,
     /// The one sentence the account's row shows.
-    pub(crate) message: &'static str,
+    pub message: &'static str,
     /// The structured failover failure code, where the refusal has one.
-    pub(crate) failure_code: Option<&'static str>,
+    pub failure_code: Option<&'static str>,
     /// Whether the refusal carries Retry-After seconds.
-    pub(crate) retry_after: bool,
+    pub retry_after: bool,
 }
 fn entitlement_error(body: &[u8]) -> bool {
     bounded_json(body, CAP).is_some_and(|value| {
@@ -780,7 +780,7 @@ fn entitlement_error(body: &[u8]) -> bool {
     })
 }
 /// The refusal a usage answer carries, or None when it is a reading.
-pub(crate) fn refusal(url: &str, status: u16, body: &[u8]) -> Option<Refusal> {
+pub fn refusal(url: &str, status: u16, body: &[u8]) -> Option<Refusal> {
     match status {
         401 => Some(Refusal {
             status: "needs_sign_in",
@@ -790,8 +790,8 @@ pub(crate) fn refusal(url: &str, status: u16, body: &[u8]) -> Option<Refusal> {
         }),
         403 if entitlement_error(body) => Some(Refusal {
             status: "error",
-            message: "The account has no active OpenCode Go plan, so its usage limits cannot be read.",
-            failure_code: Some("provider_error"),
+            message: "The configured account subscription is inactive.",
+            failure_code: Some("inactive_subscription"),
             retry_after: false,
         }),
         403 if url == OPENCODE_GO_URL => Some(Refusal {
@@ -1524,7 +1524,7 @@ mod publication_tests {
 
     #[test]
     fn quota_read_uses_pasted_qwen_web_session_without_python_fallback() {
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = aac_test_support::tempfile::tempdir().expect("tempdir");
         let ccs = dir.path().join(".ccs");
         let raw_cookie = "login_aliyunid_ticket=fixture-ticket; login_aliyunid_csrf=tok%2B1%3D%3D";
         let parsed = aac_files::web_session::parse_pasted(
@@ -1594,15 +1594,29 @@ mod refusal_tests {
     const ENTITLEMENT: &str = r#"{"type":"error","error":{"type":"EntitlementError","message":"OpenCode Go subscription required."}}"#;
 
     #[test]
-    fn a_403_whose_error_type_is_entitlement_says_the_plan_is_missing_without_repeating_the_provider()
-     {
+    fn an_entitlement_refusal_reports_an_ended_subscription_without_repeating_the_provider() {
         let refused = read(403, ENTITLEMENT).expect_err("a refused reading");
         assert_eq!(
             refused["message"],
-            "The account has no active OpenCode Go plan, so its usage limits cannot be read."
+            "The configured account subscription is inactive."
         );
         assert_eq!(refused["status"], "error");
         assert!(!refused.to_string().contains("subscription required"));
+        let words = refusal(OPENCODE_GO_URL, 403, ENTITLEMENT.as_bytes()).expect("a refusal");
+        assert_eq!(words.failure_code, Some("inactive_subscription"));
+        assert!(!words.retry_after);
+        let elsewhere = refusal(
+            "https://api.kimi.com/coding/v1/usages",
+            403,
+            ENTITLEMENT.as_bytes(),
+        )
+        .expect("a refusal");
+        assert_eq!(
+            elsewhere.message,
+            "The configured account subscription is inactive.",
+            "the sentence is true for any address, not only OpenCode Go"
+        );
+        assert_eq!(elsewhere.failure_code, Some("inactive_subscription"));
     }
 
     #[test]
@@ -1728,7 +1742,7 @@ mod stand_in_tests {
         assert_eq!(row["status"], "error", "{row}");
         assert_eq!(
             row["message"],
-            "The account has no active OpenCode Go plan, so its usage limits cannot be read."
+            "The configured account subscription is inactive."
         );
     }
 

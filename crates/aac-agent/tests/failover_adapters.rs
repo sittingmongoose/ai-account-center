@@ -3023,3 +3023,148 @@ async fn status_reads_an_omp_only_cursor_account_through_a_matching_grok_build_s
         assert_eq!(candidate["_credential"]["source"], "OMP", "{name}");
     }
 }
+
+#[tokio::test]
+async fn a_refused_key_says_it_is_a_key_from_every_store_and_a_refused_login_says_it_is_a_login() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().canonicalize().unwrap();
+    let ccs = home.join(".ccs");
+    let vars = test_env(&home);
+    write_private(
+        &home,
+        ".local/share/opencode/auth.json",
+        json!({"opencode-go": {"type": "api", "key": "sk-opencode-go-fixture-dddddddd"}})
+            .to_string()
+            .as_bytes(),
+    );
+    write_omp_db(
+        &home,
+        &[
+            (
+                1,
+                "opencode-go",
+                "api_key",
+                Some(r#"{"key":"sk-opencode-go-fixture-eeeeeeee"}"#),
+                None,
+            ),
+            (
+                2,
+                "opencode-go",
+                "oauth",
+                Some(r#"{"access":"fixture-oauth-access"}"#),
+                None,
+            ),
+        ],
+    );
+    write_private(
+        &ccs,
+        "account-usage/keys/opencode-go-bbbbbbbb.json",
+        json!({
+            "version": 1, "provider": "opencode-go", "keyId": "bbbbbbbb",
+            "secret": "sk-opencode-go-fixture-ffffffff"
+        })
+        .to_string()
+        .as_bytes(),
+    );
+
+    let inv = additional::inventory_with(
+        "opencode-go",
+        &home,
+        "ubuntu",
+        Some(&ccs),
+        &AdditionalEnv {
+            env_vars: Some(&vars),
+            ..Default::default()
+        },
+    );
+    let words = |credential: &str| CollectionError {
+        status: "needs_sign_in",
+        message: "The saved credential was rejected by the usage service.",
+        failure_code: Some(credential),
+        retry_after: None,
+    };
+    let refused = MockPlanTransport::json_replies(vec![
+        Err(words("needs_sign_in")),
+        Err(words("needs_sign_in")),
+        Err(words("needs_sign_in")),
+        Err(words("needs_sign_in")),
+    ]);
+    let mut seen = Vec::new();
+    for candidate in &inv.candidates {
+        let reply = additional::collect_with(
+            candidate,
+            &home,
+            "ubuntu",
+            Some(&ccs),
+            &AdditionalEnv {
+                env_vars: Some(&vars),
+                plan_transport: Some(&refused),
+                ..Default::default()
+            },
+        )
+        .await;
+        let source = candidate["_credential"]["source"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned();
+        assert_eq!(reply["failureCode"], "needs_sign_in", "{source}: {reply}");
+        seen.push((
+            source,
+            reply["refusedCredential"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned(),
+        ));
+    }
+    seen.sort();
+    assert_eq!(
+        seen,
+        vec![
+            ("Dashboard key".to_owned(), "key".to_owned()),
+            ("OMP".to_owned(), "key".to_owned()),
+            ("OMP".to_owned(), "sign_in".to_owned()),
+            ("OpenCode".to_owned(), "key".to_owned()),
+        ],
+        "a key from auth.json, OMP, the environment or Settings is a key; a login is a login"
+    );
+}
+
+#[tokio::test]
+async fn a_candidate_that_does_not_say_which_credential_it_holds_leaves_the_words_to_the_dashboard() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().canonicalize().unwrap();
+    let vars = test_env(&home);
+    let candidate = json!({
+        "locator": "0".repeat(64),
+        "selectors": ["discover"],
+        "identity": {"kind": "opencode-go-credential", "key": "a".repeat(64)},
+        "revision": "b".repeat(64),
+        "email": Value::Null,
+        "plan": Value::Null,
+        "_provider": "opencode-go",
+        "_credential": {"secret": "sk-opencode-go-fixture-gggggggg", "source": "Older agent"}
+    });
+    let refused = MockPlanTransport::json_replies(vec![Err(CollectionError {
+        status: "needs_sign_in",
+        message: "The saved credential was rejected by the usage service.",
+        failure_code: Some("needs_sign_in"),
+        retry_after: None,
+    })]);
+    let reply = additional::collect_with(
+        &candidate,
+        &home,
+        "ubuntu",
+        None,
+        &AdditionalEnv {
+            env_vars: Some(&vars),
+            plan_transport: Some(&refused),
+            ..Default::default()
+        },
+    )
+    .await;
+    assert_eq!(reply["failureCode"], "needs_sign_in", "{reply}");
+    assert!(
+        reply.get("refusedCredential").is_none(),
+        "an agent that does not know stays silent: {reply}"
+    );
+}

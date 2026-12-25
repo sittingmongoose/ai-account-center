@@ -595,6 +595,7 @@ fn plan_candidates(
                 StoredCredential::Plan(json!({
                     "secret": key,
                     "source": "OpenCode",
+                    "credential": "key",
                     "email": null,
                     "expires": null
                 })),
@@ -637,6 +638,7 @@ fn plan_candidates(
             StoredCredential::Plan(json!({
                 "secret": secret,
                 "source": "OMP",
+                "credential": if kind == "api_key" { "key" } else { "sign_in" },
                 "email": row.data.get("email").and_then(email_address),
                 "expires": expires
             })),
@@ -653,6 +655,7 @@ fn plan_candidates(
                 StoredCredential::Plan(json!({
                     "secret": secret,
                     "source": "User environment",
+                    "credential": "key",
                     "email": null,
                     "expires": null
                 })),
@@ -697,6 +700,8 @@ fn plan_candidates(
             if let Some(s) = item.get("secret").and_then(Value::as_str)
                 && let Ok((_, region)) = qwen_credential(s)
             {
+                let mut item = item;
+                item["credential"] = json!("sign_in");
                 browser.push((
                     format!("safari:{region}"),
                     discover.clone(),
@@ -800,6 +805,14 @@ pub fn inventory_with(
         candidates,
         incomplete_selectors: tracker.incomplete_selectors(),
         read_failures: tracker.total_failures(),
+    }
+}
+
+fn credential_word(credential: &Value) -> Option<&'static str> {
+    match credential.get("credential").and_then(Value::as_str) {
+        Some("key") => Some("key"),
+        Some("sign_in") => Some("sign_in"),
+        _ => None,
     }
 }
 
@@ -1188,6 +1201,22 @@ pub async fn collect(
 
 /// Collect usage for one private candidate with explicit test/transport overrides.
 pub async fn collect_with(
+    candidate: &Value,
+    home: &Path,
+    platform: &str,
+    ccs_dir: Option<&Path>,
+    env: &AdditionalEnv<'_>,
+) -> Value {
+    let mut reply = collect_inner(candidate, home, platform, ccs_dir, env).await;
+    if reply.get("failureCode").and_then(Value::as_str) == Some("needs_sign_in")
+        && let Some(refused) = credential_word(candidate.get("_credential").unwrap_or(&Value::Null))
+    {
+        reply["refusedCredential"] = json!(refused);
+    }
+    reply
+}
+
+async fn collect_inner(
     candidate: &Value,
     home: &Path,
     platform: &str,
