@@ -289,3 +289,69 @@ async fn antigravity_add_saves_a_new_profile_and_leaves_the_logins_there_alone()
     assert!(added[0].contains("refresh-second"));
     assert_eq!(world.staged_antigravity_homes(), 0);
 }
+
+async fn install_held_open(cancel: bool) -> (String, Value, i64, bool) {
+    let mut world = World::open(LoginOn::AnotherComputer).await;
+    world.google_answers_for(AGY_EMAIL, "new");
+    let lock = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(
+            world
+                .login_home
+                .join(".cache/ai-account-center/antigravity-t3-identities.lock"),
+        )
+        .unwrap();
+    std::os::unix::fs::PermissionsExt::set_mode(
+        &mut lock.metadata().unwrap().permissions(),
+        0o600,
+    );
+    fs::set_permissions(
+        world
+            .login_home
+            .join(".cache/ai-account-center/antigravity-t3-identities.lock"),
+        std::os::unix::fs::PermissionsExt::from_mode(0o600),
+    )
+    .unwrap();
+    lock.lock().unwrap();
+    let id = world.antigravity_waiting_for_the_code().await;
+    world.paste(&id, "good-code").await;
+    within("the login's replacement", async {
+        while world.held_login() != antigravity_login(AGY_EMAIL, "new") {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+    if cancel {
+        let (status, body) = world
+            .post(&format!("/api/accounts/signin-jobs/{id}/cancel"))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
+    lock.unlock().unwrap();
+    let job = world.job(&id, &["cancelled", "succeeded", "failed"]).await;
+    let replaced = world.held_login() == antigravity_login(AGY_EMAIL, "new");
+    let (revision, _) = world.saved_copy();
+    (
+        job["state"].as_str().unwrap().to_owned(),
+        job["error"].clone(),
+        revision,
+        replaced,
+    )
+}
+
+#[tokio::test]
+async fn rev_cancel_fault_after_the_login_is_replaced_the_job_does_not_say_cancelled() {
+    let (state, error, revision, replaced) = install_held_open(true).await;
+    assert!(
+        !(state == "cancelled" && replaced),
+        "state={state} error={error} computer_login_replaced={replaced} saved_copy_revision={revision}"
+    );
+}
+
+#[tokio::test]
+async fn rev_cancel_neighbour_the_same_held_install_without_cancel_succeeds() {
+    let (state, error, revision, replaced) = install_held_open(false).await;
+    assert_eq!((state.as_str(), revision, replaced), ("succeeded", 2, true), "{error}");
+}

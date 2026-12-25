@@ -704,4 +704,183 @@ mod tests {
         assert_eq!(answer, json!({"status": "refused", "code": "agy_missing"}));
         assert_eq!(world.staged_homes(), 0);
     }
+
+    fn locator(name: &str) -> String {
+        sha256_hex(format!("antigravity:t3:{}", sha256_hex(name)))
+    }
+
+    fn two_folders() -> (&'static str, &'static str) {
+        let mut names = ["alpha", "bravo", "charlie", "delta"];
+        names.sort_by_key(|name| locator(name));
+        (names[0], names[1])
+    }
+
+    fn with_refresh(email: &str, access: &str, refresh: &str, method: &str) -> String {
+        json!({"auth_method": method, "id_token_email": email, "token": {
+            "access_token": access, "refresh_token": refresh,
+            "token_type": "Bearer", "expiry": "2026-12-30T00:00:00Z", "expires_in": 3599}})
+        .to_string()
+    }
+
+    async fn shown_by_the_reading(world: &World) -> Vec<String> {
+        let env = SpecialEnv {
+            identity: Some(&Google),
+            ..SpecialEnv::default()
+        };
+        crate::failover_special::prepare("antigravity", &world.home, &env).await;
+        crate::failover_special::inventory_with(
+            "antigravity",
+            &world.home,
+            "ubuntu",
+            Some(&world.ccs),
+            &env,
+        )
+        .candidates
+        .iter()
+        .filter(|row| row["selectors"][0] == "t3")
+        .map(|row| row["locator"].as_str().unwrap().to_owned())
+        .collect()
+    }
+
+    async fn replaced_of_two(proven_sorts_first: bool) -> (bool, bool) {
+        let world = World::new();
+        let (first, second) = two_folders();
+        let (proven, unproven) = if proven_sorts_first {
+            (first, second)
+        } else {
+            (second, first)
+        };
+        let shown = world.t3_login(proven, "Person@Example.com", "new-access");
+        private(
+            &shown,
+            with_refresh("Person@Example.com", "new-access", "held-by-the-row", "consumer")
+                .as_bytes(),
+        );
+        let other = world.t3_login(unproven, "Person@Example.com", "unknown-to-google");
+        let before = (text(&shown), text(&other));
+        assert_eq!(shown_by_the_reading(&world).await, vec![locator(proven)]);
+
+        let answer = world.signed_in("new-access", Some(&identity())).await;
+        assert_eq!(answer["status"], "ok", "{answer}");
+        (text(&shown) != before.0, text(&other) != before.1)
+    }
+
+    #[tokio::test]
+    async fn rev_order_fault_the_login_the_row_reads_is_the_one_replaced() {
+        let (row_login_replaced, other_replaced) = replaced_of_two(false).await;
+        assert!(
+            row_login_replaced && !other_replaced,
+            "row_login_replaced={row_login_replaced} unread_folder_replaced={other_replaced}"
+        );
+    }
+
+    #[tokio::test]
+    async fn rev_order_neighbour_a_proven_login_sorting_first_is_replaced() {
+        assert_eq!(replaced_of_two(true).await, (true, false));
+    }
+
+    async fn prepare_beside(token: Option<&[u8]>) -> Value {
+        let world = World::new();
+        world.t3_login("one", "Person@Example.com", "old-access");
+        let beside = world
+            .home
+            .join(HOMES)
+            .join(sha256_hex("elsewhere"))
+            .join("antigravity-acp");
+        folder(&beside, 0o700);
+        if let Some(bytes) = token {
+            private(&beside.join(TOKEN_NAME), bytes);
+        }
+        world.install_agy("new-access");
+        world.ask("prepare", Some(&identity())).await
+    }
+
+    #[tokio::test]
+    async fn rev_broken_fault_an_empty_token_in_another_folder_does_not_block() {
+        let answer = prepare_beside(Some(b"")).await;
+        assert_eq!(answer["status"], "ok", "{answer}");
+    }
+
+    #[tokio::test]
+    async fn rev_broken_neighbour_a_folder_without_a_token_does_not_block() {
+        let answer = prepare_beside(None).await;
+        assert_eq!(answer["status"], "ok", "{}", answer["status"]);
+    }
+
+    async fn native_after_sign_in(method: &str) -> bool {
+        let world = World::new();
+        world.t3_login("one", "Person@Example.com", "old-access");
+        let native = world.native_login("Person@Example.com", "old-native");
+        private(
+            &native,
+            with_refresh("Person@Example.com", "old-native", "kept", method).as_bytes(),
+        );
+        let before = text(&native);
+        let answer = world.signed_in("new-access", Some(&identity())).await;
+        assert_eq!(answer["status"], "ok", "{answer}");
+        text(&native) == before
+    }
+
+    #[tokio::test]
+    async fn rev_kind_fault_a_login_of_another_kind_is_left_alone() {
+        assert!(native_after_sign_in("gcp").await, "the other kind of login was overwritten");
+    }
+
+    #[tokio::test]
+    async fn rev_kind_neighbour_a_consumer_login_is_renewed() {
+        assert!(!native_after_sign_in("consumer").await);
+    }
+
+    async fn homes_after_a_reading(minutes_old: u64) -> usize {
+        let world = World::new();
+        world.install_agy("new-access");
+        let prepared = world.ask("prepare", None).await;
+        let staging = prepared["argv"][4].as_str().unwrap().to_owned();
+        let then = std::time::SystemTime::now() - std::time::Duration::from_secs(minutes_old * 60);
+        fs::File::open(&staging).unwrap().set_modified(then).unwrap();
+        crate::failover_special::SpecialAdapter::new()
+            .inventory_for("antigravity", "ubuntu", &world.home, &world.ccs)
+            .unwrap();
+        world.staged_homes()
+    }
+
+    #[tokio::test]
+    async fn rev_sweep_neighbour_a_running_sign_in_home_survives_a_reading() {
+        assert_eq!(homes_after_a_reading(16).await, 1);
+    }
+
+    #[tokio::test]
+    async fn rev_sweep_fault_an_abandoned_home_goes_with_a_reading() {
+        assert_eq!(homes_after_a_reading(31).await, 0);
+    }
+
+    fn page_of(printed: &str) -> Option<String> {
+        let mut parser = crate::signin_session::parser::Parser::new(
+            crate::signin_session::parser::Options {
+                allowed_origins: vec!["https://accounts.google.com".into()],
+                expects_user_code: false,
+                keep_query: true,
+            },
+        );
+        for chunk in printed.as_bytes().chunks(97) {
+            parser.push(std::str::from_utf8(chunk).unwrap());
+        }
+        parser.verification().map(|found| found.url)
+    }
+
+    const REAL_PAGE: &str = "https://accounts.google.com/o/oauth2/auth?access_type=offline&client_id=1071006060591-tmhssin2h21lcre235vtolojh4g403ep.apps.googleusercontent.com&code_challenge=X&code_challenge_method=S256&prompt=consent&redirect_uri=https%3A%2F%2Fantigravity.google%2Foauth-callback&response_type=code&scope=https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fcloud-platform+https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fuserinfo.email+openid&state=X";
+
+    #[test]
+    fn rev_output_neighbour_the_words_real_agy_prints_give_the_page() {
+        let printed = format!(
+            "Open this URL in a browser to sign in with Google:\n\n  {REAL_PAGE}\n\nPaste the authorization code (or full callback URL) and press Enter:\n"
+        );
+        assert_eq!(page_of(&printed).as_deref(), Some(REAL_PAGE));
+    }
+
+    #[test]
+    fn rev_output_fault_another_origin_is_never_shown() {
+        let printed = "Open:\n\n  https://accounts.google.com.example.test/o?x=1\n\n";
+        assert_eq!(page_of(printed), None);
+    }
 }
