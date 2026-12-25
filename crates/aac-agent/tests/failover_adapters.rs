@@ -3074,6 +3074,7 @@ async fn a_refused_key_says_it_is_a_key_from_every_store_and_a_refused_login_say
         Some(&ccs),
         &AdditionalEnv {
             env_vars: Some(&vars),
+            force_plaintext_keys: Some(true),
             ..Default::default()
         },
     );
@@ -3098,6 +3099,7 @@ async fn a_refused_key_says_it_is_a_key_from_every_store_and_a_refused_login_say
             Some(&ccs),
             &AdditionalEnv {
                 env_vars: Some(&vars),
+                force_plaintext_keys: Some(true),
                 plan_transport: Some(&refused),
                 ..Default::default()
             },
