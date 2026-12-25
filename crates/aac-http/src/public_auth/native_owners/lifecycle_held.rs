@@ -42,7 +42,6 @@ impl Step {
     }
 }
 
-/// One tool's sign-in on the computer that holds, or will hold, the login.
 #[derive(Clone)]
 pub(super) struct Held {
     verb: &'static str,
@@ -140,7 +139,6 @@ impl Held {
     }
 }
 
-/// The computer a row's reading came from, as the dashboard last published it.
 pub(super) fn row_host(cache: &AccountUsageCache, account: &str) -> Option<String> {
     let at = now();
     storage::iso(at)

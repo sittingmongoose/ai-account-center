@@ -1,5 +1,3 @@
-//! The records of the saved Antigravity profiles, written the same way by the dashboard for its
-//! own copy and by the agent for the copy a computer keeps.
 use aac_core::sha256_hex;
 use aac_files::{
     antigravity_store::CREDENTIAL_FORMAT, profile_writes::AntigravityMaintenanceLease,

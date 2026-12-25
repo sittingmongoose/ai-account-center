@@ -29,7 +29,6 @@ pub(crate) const CREDENTIAL: &str = ".gemini/antigravity-cli/antigravity-oauth-t
 pub(crate) const ORIGIN: &str = "https://accounts.google.com";
 const VERB: &str = "antigravity-signin";
 
-/// The claim that tells the terminal sign-in and Remove that this profile is being signed in.
 struct Marker {
     root: PathBuf,
     name: String,
@@ -79,7 +78,6 @@ impl Marker {
     }
 }
 
-/// Whether a Linux computer is there to run an Antigravity sign-in of a saved profile.
 pub(super) fn computer_configured(here: Option<&str>, root: &Path) -> bool {
     if crate::dashboard_host::names(here, OWNER_HOST_ID) {
         return crate::dashboard_host::this_os() == "linux";
@@ -113,8 +111,6 @@ impl SignIn {
         }
     }
 
-    /// A sign-in of the profile `name` on the computer whose login its row shows, or, for a new
-    /// profile, on the computer that reads saved profiles. `Err` when no Linux computer can run it.
     pub(super) async fn locate(
         native: &NativeOwners,
         name: &str,
@@ -243,7 +239,6 @@ pub(super) fn current(root: &Path) -> Result<(Value, Option<RegistryState>), Err
     }
 }
 
-/// Saves a proven sign-in as the profile's saved copy, or as a new profile.
 fn save(
     root: &Path,
     profile: &str,

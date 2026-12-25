@@ -167,7 +167,6 @@ pub struct Command {
 }
 
 impl Command {
-    /// Whether the process this command starts here is the relay, which alone may end its CLI.
     pub(crate) fn starts_a_relay(&self) -> bool {
         self.pty
             || (self.file == PTY_PYTHON

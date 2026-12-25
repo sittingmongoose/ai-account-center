@@ -382,8 +382,6 @@ async fn prove_within(home: &Path, env: &SpecialEnv<'_>, budget: Duration) {
     }
 }
 
-/// The account a sign-in's token file belongs to, by the same check the reading makes: what
-/// Google already answered for this token, else what Google answers now.
 pub(crate) struct Account {
     pub(crate) email: String,
     pub(crate) subject: String,
@@ -393,7 +391,6 @@ pub(crate) struct Account {
 }
 
 impl Account {
-    /// Keeps the answer for the login now in a T3 folder, so its reading needs no second check.
     pub(crate) fn remember(&self, home: &Path) {
         merge_proofs(home, vec![self.proof.clone()]);
     }
@@ -431,9 +428,6 @@ pub(crate) async fn account_of(home: &Path, env: &SpecialEnv<'_>, raw: &[u8]) ->
     })
 }
 
-/// The `antigravity-acp` folders whose login belongs to this account, in the order the reading
-/// prefers them. A login Google was never asked about counts when its file names the account.
-/// `None` when the logins could not all be read.
 pub(crate) fn folders_of(home: &Path, email: &str, identity: &str) -> Option<Vec<PathBuf>> {
     let mut tracker = ReadTracker::default();
     let found = logins(home, &mut tracker);

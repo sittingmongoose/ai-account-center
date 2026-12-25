@@ -689,7 +689,6 @@ fn discover_wallet(
     }
 }
 
-/// Whether the live `agy` login of this home belongs to the account.
 pub(crate) fn antigravity_native_is_of(
     home: &Path,
     email: &str,

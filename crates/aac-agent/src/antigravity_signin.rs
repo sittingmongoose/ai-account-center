@@ -226,9 +226,6 @@ impl SignIn {
         }))
     }
 
-    /// Puts the new sign-in in place of the login this computer's reading shows for the account,
-    /// and of the live login of the same account. Everything is looked up before anything is
-    /// written. `Ok(false)`: the first was replaced and the live login could not be.
     fn replace(
         &self,
         account: &Account,
