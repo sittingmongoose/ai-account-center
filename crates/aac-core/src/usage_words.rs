@@ -90,7 +90,7 @@ pub fn answer_sentence(code: &str) -> Option<&'static str> {
 
 /// Everything a refused credential's row says: the sentence and the badge together, or nothing
 /// when the answer names a cause of its own and the row shows that instead.
-pub fn refusal_row(
+fn refusal_row(
     answer: Option<&str>,
     credential: Option<&str>,
     expired: bool,
@@ -106,17 +106,40 @@ pub fn refusal_row(
     Some((sentence, refusal_badge(credential)))
 }
 
+/// One answer's words for an account's row: what it says, the badge a refused credential carries,
+/// and whether the row asks the person to sign in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RowWords {
+    /// The sentence the row says.
+    pub sentence: &'static str,
+    /// The badge, only for a refused credential.
+    pub badge: Option<&'static str>,
+    /// Whether the row asks for a sign-in.
+    pub needs_sign_in: bool,
+}
+
+/// The answers that ask for a sign-in, whether or not they name a credential.
+const SIGN_IN_ANSWERS: [&str; 3] = ["needs_sign_in", "no_browser_cookie", "choose_team"];
+
 /// The words a row shows for an answer: the sentence of a cause it names itself, else the refusal
-/// it names, with the badge a refused credential carries.
+/// it names. One value, so no caller decides the sentence, the badge or the sign-in apart.
 pub fn row_words(
     answer: Option<&str>,
     credential: Option<&str>,
     expired: bool,
-) -> Option<(&'static str, Option<&'static str>)> {
-    refusal_row(answer, credential, expired).or_else(|| {
-        answer
-            .and_then(answer_sentence)
-            .map(|sentence| (sentence, None))
+) -> Option<RowWords> {
+    if let Some(sentence) = answer.and_then(answer_sentence) {
+        return Some(RowWords {
+            sentence,
+            badge: None,
+            needs_sign_in: answer.is_some_and(|answer| SIGN_IN_ANSWERS.contains(&answer)),
+        });
+    }
+    let (sentence, badge) = refusal_row(answer, credential, expired)?;
+    Some(RowWords {
+        sentence,
+        badge,
+        needs_sign_in: true,
     })
 }
 

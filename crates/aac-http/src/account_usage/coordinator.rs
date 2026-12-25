@@ -2240,12 +2240,10 @@ impl FailoverCoordinator {
             refused.map(|refused| refused.word.as_str()),
             refused.is_some_and(|refused| refused.expired),
         );
-        let requires_sign_in = refused.is_some()
-            || code.as_deref().is_some_and(|c| {
-                ["needs_sign_in", "no_browser_cookie", "choose_team"].contains(&c)
-            });
+        let requires_sign_in = words.is_some_and(|words| words.needs_sign_in);
         let subscription_ended = code.as_deref() == Some("inactive_subscription");
-        if let Some((message, badge)) = words {
+        if let Some(words) = words {
+            let (message, badge) = (words.sentence, words.badge);
             let status = account
                 .get("status")
                 .and_then(Value::as_str)
@@ -5436,7 +5434,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn r2_a_badge_comes_from_a_refusal_and_the_next_answer_that_names_its_own_cause_takes_it_away()
+    async fn a_badge_comes_from_a_refusal_and_the_next_answer_that_names_its_own_cause_takes_it_away()
      {
         const KEY: &str = "The provider no longer accepts this key; replace it on this account.";
         const SESSION: &str = "Connect a browser quota session for the configured account.";
@@ -5485,15 +5483,15 @@ mod tests {
         assert_eq!(badge(&row), json!(BADGE), "{row}");
     }
 
-    struct R2kb {
+    struct Answers {
         now: f64,
         candidates: Vec<Value>,
         replies: HashMap<String, Value>,
     }
 
-    struct R2kbDeps(Arc<Mutex<R2kb>>);
+    struct AnswerDeps(Arc<Mutex<Answers>>);
 
-    impl FailoverDeps for R2kbDeps {
+    impl FailoverDeps for AnswerDeps {
         fn transport<'a>(
             &'a self,
             _host: &'a UsageHost,
@@ -5527,21 +5525,21 @@ mod tests {
         }
     }
 
-    struct R2kbRig {
+    struct RefusalRig {
         dir: tempfile::TempDir,
-        state: Arc<Mutex<R2kb>>,
+        state: Arc<Mutex<Answers>>,
         coordinator: FailoverCoordinator,
     }
 
-    impl R2kbRig {
+    impl RefusalRig {
         fn new() -> Self {
-            let state = Arc::new(Mutex::new(R2kb {
+            let state = Arc::new(Mutex::new(Answers {
                 now: 1_795_280_400_000.0,
                 candidates: vec![a_candidate("1", "aac-key:2e034ec2", "2")],
                 replies: HashMap::new(),
             }));
             let coordinator = FailoverCoordinator::new(
-                Arc::new(R2kbDeps(Arc::clone(&state))),
+                Arc::new(AnswerDeps(Arc::clone(&state))),
                 collection_owners(),
             );
             Self {
@@ -5550,14 +5548,14 @@ mod tests {
                 coordinator,
             }
         }
-        fn set(&self, change: impl FnOnce(&mut R2kb)) {
+        fn set(&self, change: impl FnOnce(&mut Answers)) {
             let mut held = self.state.lock().unwrap_or_else(|e| e.into_inner());
             held.now += 3_600_000.0;
             change(&mut held);
         }
         fn restart(&mut self) {
             self.coordinator = FailoverCoordinator::new(
-                Arc::new(R2kbDeps(Arc::clone(&self.state))),
+                Arc::new(AnswerDeps(Arc::clone(&self.state))),
                 collection_owners(),
             );
         }
@@ -5602,7 +5600,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_refusal_goes_with_the_key_that_left_the_store() {
-        let mut rig = R2kbRig::new();
+        let mut rig = RefusalRig::new();
         let refused = rig.refused().await;
         assert_eq!(badge_of(&refused), json!("New key needed"), "{refused}");
         rig.set(|held| held.candidates = Vec::new());
@@ -5614,7 +5612,7 @@ mod tests {
         let restarted = rig.collect().await;
         assert_eq!(badge_of(&restarted), Value::Null, "{restarted}");
 
-        let neighbour = R2kbRig::new();
+        let neighbour = RefusalRig::new();
         neighbour.set(|held| held.candidates = Vec::new());
         let never = neighbour.collect().await;
         assert_eq!(badge_of(&never), Value::Null, "{never}");
@@ -5622,7 +5620,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_refusal_goes_with_the_identity_it_belongs_to() {
-        let rig = R2kbRig::new();
+        let rig = RefusalRig::new();
         let refused = rig.refused().await;
         assert_eq!(badge_of(&refused), json!("New key needed"), "{refused}");
         rig.set(|held| {
@@ -5634,7 +5632,7 @@ mod tests {
         assert_eq!(badge_of(&other), Value::Null, "{other}");
         assert_ne!(other["message"], json!(REFUSED_KEY_WORDS), "{other}");
 
-        let neighbour = R2kbRig::new();
+        let neighbour = RefusalRig::new();
         neighbour.set(|held| {
             held.candidates = vec![a_candidate("3", "discover", "7")];
             let now = held.now;
@@ -5646,7 +5644,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_new_revision_with_no_answer_drops_the_refusal() {
-        let rig = R2kbRig::new();
+        let rig = RefusalRig::new();
         let refused = rig.refused().await;
         assert_eq!(badge_of(&refused), json!("New key needed"), "{refused}");
         rig.set(|held| {
@@ -5657,7 +5655,7 @@ mod tests {
         assert_eq!(badge_of(&silent), Value::Null, "{silent}");
         assert_ne!(silent["message"], json!(REFUSED_KEY_WORDS), "{silent}");
 
-        let neighbour = R2kbRig::new();
+        let neighbour = RefusalRig::new();
         let refused = neighbour.refused().await;
         assert_eq!(badge_of(&refused), json!("New key needed"), "{refused}");
         neighbour.set(|held| {
@@ -5671,7 +5669,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_same_key_keeps_the_refusal_until_it_is_answered_or_named() {
-        let rig = R2kbRig::new();
+        let rig = RefusalRig::new();
         let refused = rig.refused().await;
         assert_eq!(badge_of(&refused), json!("New key needed"), "{refused}");
         rig.set(|held| {
@@ -5703,7 +5701,7 @@ mod tests {
         assert_eq!(badge_of(&back), json!("New key needed"), "{back}");
         assert_eq!(back["message"], json!(REFUSED_KEY_WORDS), "{back}");
 
-        let sign_in = R2kbRig::new();
+        let sign_in = RefusalRig::new();
         sign_in.set(|held| {
             held.replies
                 .insert("1".repeat(64), answer_with_code("needs_sign_in"));
@@ -5714,8 +5712,56 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_refused_key_then_a_limit_says_the_limit_and_asks_for_no_sign_in() {
+        for code in ["rate_limited", "inactive_subscription"] {
+            let rig = RefusalRig::new();
+            let refused = rig.refused().await;
+            assert_eq!(badge_of(&refused), json!("New key needed"), "{refused}");
+            rig.set(|held| {
+                held.replies.insert("1".repeat(64), answer_with_code(code));
+            });
+            let answered = rig.collect().await;
+            assert_eq!(
+                answered["status"],
+                json!("unavailable"),
+                "{code} names its own cause: {answered}"
+            );
+            assert_eq!(badge_of(&answered), Value::Null, "{code}: {answered}");
+            assert_eq!(
+                answered["message"],
+                json!(aac_core::usage_words::answer_sentence(code).expect("a sentence")),
+                "{code}: {answered}"
+            );
+        }
+
+        let rig = RefusalRig::new();
+        let refused = rig.refused().await;
+        assert_eq!(badge_of(&refused), json!("New key needed"), "{refused}");
+        rig.set(|held| {
+            held.replies
+                .insert("1".repeat(64), answer_with_code("provider_error"));
+        });
+        let timed_out = rig.collect().await;
+        assert_eq!(
+            timed_out["status"],
+            json!("needs_sign_in"),
+            "the key is still refused: {timed_out}"
+        );
+        assert_eq!(badge_of(&timed_out), json!("New key needed"), "{timed_out}");
+
+        let sign_in = RefusalRig::new();
+        sign_in.set(|held| {
+            held.replies
+                .insert("1".repeat(64), answer_with_code("no_browser_cookie"));
+        });
+        let cookie = sign_in.collect().await;
+        assert_eq!(cookie["status"], json!("needs_sign_in"), "{cookie}");
+        assert_eq!(badge_of(&cookie), Value::Null, "{cookie}");
+    }
+
+    #[tokio::test]
     async fn an_older_saved_state_without_a_revision_loses_the_word_once() {
-        let mut rig = R2kbRig::new();
+        let mut rig = RefusalRig::new();
         let refused = rig.refused().await;
         assert_eq!(badge_of(&refused), json!("New key needed"), "{refused}");
         let (path, mut value) = rig.saved();
@@ -5736,7 +5782,7 @@ mod tests {
         let again = rig.refused().await;
         assert_eq!(badge_of(&again), json!("New key needed"), "{again}");
 
-        let mut kept = R2kbRig::new();
+        let mut kept = RefusalRig::new();
         let refused = kept.refused().await;
         assert_eq!(badge_of(&refused), json!("New key needed"), "{refused}");
         kept.restart();

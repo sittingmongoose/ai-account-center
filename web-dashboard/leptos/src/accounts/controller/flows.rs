@@ -20,7 +20,9 @@ fn recheck_words(account: &Value, there: &str) -> String {
             format!("{word}. {sentence}")
         }
         aac_api::words::NextStep::ReplaceKey => word.to_string(),
-        _ => format!("{word}. Sign in{there}, then re-check."),
+        aac_api::words::NextStep::Nothing | aac_api::words::NextStep::SignIn => {
+            format!("{word}. Sign in{there}, then re-check.")
+        }
     }
 }
 

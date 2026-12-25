@@ -2444,14 +2444,12 @@ mod rev1_plan_body {
         limited(Body::Whole);
     }
     #[test]
-    fn r1b_a_403_keeps_the_wait_it_had_for_a_body_after_a_second_and_a_half() {
+    fn a_403_keeps_the_wait_it_had_for_a_body_after_a_second_and_a_half() {
         let url = serve("403 Forbidden", "", Body::Late);
         let transport = ReqwestPlanTransport::new(7, None).unwrap();
-        let started = Instant::now();
         let error = run(transport.request(&url, &[], None, false))
             .err()
             .unwrap();
-        println!("held {:?}", started.elapsed());
         assert_eq!(
             error.failure_code,
             Some("inactive_subscription"),
@@ -2466,7 +2464,7 @@ mod rev1_plan_body {
         assert!(!error.credential_rejected, "{}", error.message);
     }
     #[test]
-    fn r2_a_401_that_stalls_holds_the_reading_a_second_and_is_still_the_refusal() {
+    fn a_401_that_stalls_holds_the_reading_a_second_and_is_still_the_refusal() {
         let url = serve("401 Unauthorized", "", Body::Stalled);
         let transport = ReqwestPlanTransport::new(7, None).unwrap();
         let started = Instant::now();
@@ -2474,7 +2472,6 @@ mod rev1_plan_body {
             .err()
             .unwrap();
         let held = started.elapsed();
-        println!("held {held:?}");
         assert_eq!(error.status, "needs_sign_in", "{}", error.message);
         assert!(error.credential_rejected, "{}", error.message);
         assert!(!error.credential_expired, "{}", error.message);

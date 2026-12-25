@@ -59,7 +59,6 @@ async function recheck(t, kase, width, height, mobile) {
 	const toast = await t.page.evaluate(() => [...document.querySelectorAll('[class*="toast"]')]
 		.map((element) => element.innerText.replace(/\s+/g, ' ').trim()).filter(Boolean)[0] ?? '(no toast)');
 	const said = `${row_word} | logins=${login_word} | ${clicked} asked=${asked} | toast=${toast}`;
-	console.log(`R2KB page | ${kase.name} at ${width} | ${said}`);
 	const wanted = ROWS.logins[kase.login].row.healthText;
 	if (kase.refused) {
 		await t.check(`a refused key's Re-check asks for the key at ${width}px`,

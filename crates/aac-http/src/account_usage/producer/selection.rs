@@ -601,17 +601,14 @@ impl Producer {
                 measure("plan-reported", "Included usage", total),
                 measure("autoPercentUsed", "Cursor models", auto)
             ]);
-        } else if let Some((sentence, badge)) =
-            aac_core::usage_words::row_words(answer_code, refused, false)
-        {
-            let needs_sign_in = badge.is_some() || answer_code == Some("needs_sign_in");
-            row["status"] = json!(if needs_sign_in {
+        } else if let Some(words) = aac_core::usage_words::row_words(answer_code, refused, false) {
+            row["status"] = json!(if words.needs_sign_in {
                 "needs_sign_in"
             } else {
                 "unavailable"
             });
-            row["message"] = json!(sentence);
-            if let Some(badge) = badge {
+            row["message"] = json!(words.sentence);
+            if let Some(badge) = words.badge {
                 row["badge"] = json!(badge);
             }
         } else if let Some(old) = previous.as_ref().map(|old| &old["account"]).filter(|old| {
