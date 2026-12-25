@@ -2191,6 +2191,12 @@
       "behaviourTest": "uncovered"
     },
     {
+      "file": "crates/aac-num/tests/compact_list.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
       "file": "crates/aac-num/tests/corpus.rs",
       "kind": "internal",
       "evidence": [],
@@ -3289,6 +3295,12 @@
       "behaviourTest": "uncovered"
     },
     {
+      "file": "crates/aac-views/src/home/number_words.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
       "file": "crates/aac-views/src/home/windows.rs",
       "kind": "internal",
       "evidence": [],
@@ -3387,6 +3399,13 @@
     },
     {
       "file": "crates/aac-views/tests/home_missing_by_read.rs",
+      "kind": "table",
+      "evidence": [
+        "table"
+      ]
+    },
+    {
+      "file": "crates/aac-views/tests/home_money.rs",
       "kind": "table",
       "evidence": [
         "table"
@@ -4034,6 +4053,13 @@
       "kind": "table",
       "evidence": [
         "table"
+      ]
+    },
+    {
+      "file": "tests/unit/scripts/github/release-programs.test.ts",
+      "kind": "helper",
+      "evidence": [
+        "helper"
       ]
     },
     {
@@ -4718,6 +4744,13 @@
     },
     {
       "file": "web-dashboard/tests/browser/checks/home-server-view.check.mjs",
+      "kind": "HTTP",
+      "evidence": [
+        "HTTP"
+      ]
+    },
+    {
+      "file": "web-dashboard/tests/browser/checks/home-status-line.check.mjs",
       "kind": "HTTP",
       "evidence": [
         "HTTP"

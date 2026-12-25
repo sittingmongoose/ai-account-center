@@ -115,6 +115,8 @@ describe('workflow execution safety', () => {
           'windows-agent-tests': 'windows-latest',
           'windows-native-tests': 'windows-latest',
           'mac-tests': 'macos-latest',
+          'mac-tray-checks': 'macos-latest',
+          'windows-tray-checks': 'windows-latest',
         };
         const runner = file === 'push-ci.yml' && pushCiOtherRunners[name]
           ? pushCiOtherRunners[name]
