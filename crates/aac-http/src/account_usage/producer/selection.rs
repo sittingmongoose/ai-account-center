@@ -535,8 +535,10 @@ impl Producer {
         let at = aac_num::ecma::to_iso_string(now)?;
         let refused = previous
             .as_ref()
-            .and_then(|old| old["refusedWord"].as_str())
-            .map(str::to_owned);
+            .is_some_and(|old| {
+                old["account"]["badge"].as_str() == Some(aac_core::usage_words::NEW_KEY_BADGE)
+            })
+            .then_some("cursor_key");
         let answer = if fingerprint.is_some() {
             self.cursor
                 .command(Command::Quota, self.root.clone())
@@ -618,10 +620,9 @@ impl Producer {
         } else {
             row["message"] = json!("Cursor quota could not be read.");
         }
-        let refused_word = row["badge"].is_string().then_some("cursor_key");
         if let Some(fingerprint) = fingerprint {
-            let record = json!({"version":1,"fingerprint":fingerprint,"checkedAt":at,
-                "refusedWord":refused_word,"account":row});
+            let record =
+                json!({"version":1,"fingerprint":fingerprint,"checkedAt":at,"account":row});
             let _ = crate::collection_cache::write(
                 &self.owners,
                 &self.root,
@@ -1303,7 +1304,16 @@ mod tests {
         use std::os::unix::fs::PermissionsExt as _;
 
         fn owners() -> Owners {
-            Owners::defaults(aac_files::registry::rows().expect("bundled private files"))
+            let rows = aac_files::registry::rows().expect("bundled private files");
+            let mut files: std::collections::BTreeMap<String, String> = rows
+                .iter()
+                .map(|row| (row.id.clone(), row.owner.word().to_owned()))
+                .collect();
+            files.insert(
+                crate::account_usage::provider_caches::CURSOR_QUOTA.to_owned(),
+                aac_files::registry::Role::RustService.word().to_owned(),
+            );
+            Owners::from_boot(rows, &files).expect("the boot answers every row")
         }
 
         fn badge(row: &Option<Value>) -> Value {
@@ -1395,8 +1405,9 @@ mod tests {
             );
             answer(
                 "quota.json",
-                json!({"state":"read","planUsage":{"totalPercentUsed":12,"autoPercentUsed":3},
-            "billingCycleEndMs":null,"readAt":now + 2_100_000}),
+                json!({"state":"read","readAt":now + 2_100_000,
+            "quota":{"planUsage":{"totalPercentUsed":12,"autoPercentUsed":3},
+            "billingCycleEndMs":null}}),
             );
             let read = restarted
                 .cursor_quota(now + 2_100_000, template(), true)
