@@ -106,14 +106,7 @@ impl Producer {
                 renewal: None,
             };
         }
-        let Some(answer) = self.codex_renewed(scope, pin, true).await else {
-            return Renewed {
-                reply,
-                inventory: None,
-                login: login.clone(),
-                renewal: None,
-            };
-        };
+        let answer = self.codex_renewed(scope, pin, true).await;
         if answer["outcome"] != "renewed" {
             return Renewed {
                 reply,
@@ -180,13 +173,15 @@ impl Producer {
         }
     }
 
-    async fn codex_renewed(&self, scope: &Scope, pin: &CodexPin, refused: bool) -> Option<Value> {
+    async fn codex_renewed(&self, scope: &Scope, pin: &CodexPin, refused: bool) -> Value {
         let mut request = json!({"pinIdentity": pin.identity, "pinEmail": pin.email});
         if refused {
             request["refused"] = json!(true);
         }
         let (platform, alias) = scope.target();
-        self.ask(platform, alias, RENEW_VERB, &request).await.ok()
+        self.ask(platform, alias, RENEW_VERB, &request)
+            .await
+            .unwrap_or_else(|_| json!({"outcome": "failed", "reason": "no-answer"}))
     }
 }
 
@@ -844,5 +839,54 @@ for line in sys.stdin:
             "the second computer is renewed too"
         );
         assert_eq!(half.launched(), 2, "{:?}", half.launched());
+    }
+
+    #[cfg(target_os = "linux")]
+    async fn row_when_the_renewal_call(answer: Result<Value, &'static str>) -> Value {
+        use crate::account_usage::producer::SavedCodex;
+        let half = Half::new(now() + 5 * DAY_MS, true);
+        let mut producer = half.producer();
+        let real = half.answers(true, &[]);
+        producer.ask_fixture = Some(Arc::new(move |platform, alias, verb, args| {
+            if verb == "codex-renew" {
+                answer.clone()
+            } else {
+                real(platform, alias, verb, args)
+            }
+        }));
+        let pins = std::collections::BTreeMap::from([("work".to_owned(), pin(&half.identity))]);
+        producer
+            .instance_codex_rows(
+                vec![SavedCodex {
+                    name: "work".into(),
+                    last_used: String::new(),
+                    label: None,
+                }],
+                codex_instances::Mode::Instance(pins),
+                now(),
+            )
+            .await
+            .remove(0)
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_renewal_call_lost_on_the_way_is_not_a_sign_out() {
+        for lost in ["transport", "busy", "reply", "unavailable"] {
+            let row = row_when_the_renewal_call(Err(lost)).await;
+            assert_ne!(row["status"], "needs_sign_in", "{lost}: {row}");
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn only_a_renewal_answered_signed_out_asks_for_a_sign_in() {
+        for (answer, asks) in [
+            (json!({"outcome": "failed", "reason": "busy"}), false),
+            (json!({"outcome": "signed-out"}), true),
+        ] {
+            let row = row_when_the_renewal_call(Ok(answer.clone())).await;
+            assert_eq!(row["status"] == "needs_sign_in", asks, "{answer}: {row}");
+        }
     }
 }
