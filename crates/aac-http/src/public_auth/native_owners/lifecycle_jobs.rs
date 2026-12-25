@@ -866,8 +866,21 @@ exit 1
                 std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).unwrap();
                 let package = tempfile::tempdir().unwrap();
                 let computers = json!({"ubuntu":{"label":"Ubuntu","os":"linux"},
-                    "mac":{"label":"Mac","os":"mac","sshAlias":"fixture-mac"}})
+                    "mac":{"label":"Mac","os":"mac","sshAlias":"fixture-mac.invalid"}})
                 .to_string();
+                let ssh = json!({"agentTransportSsh":{
+                    "identityFile":root.join("fixture-key"),
+                    "knownHostsFile":root.join("fixture-known-hosts")}});
+                for (name, text) in [
+                    ("fixture-key", "fixture identity".to_owned()),
+                    ("fixture-known-hosts", "fixture host pin".to_owned()),
+                    ("config.yaml", ssh.to_string()),
+                ] {
+                    let file = root.join(name);
+                    std::fs::write(&file, text).unwrap();
+                    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600))
+                        .unwrap();
+                }
                 let agent = package.path().join("fake-agent");
                 aac_test_support::write_executable(&agent, FAKE_AGENT, 0o755).unwrap();
                 let catalog = json!({"artifacts":[{
@@ -938,7 +951,7 @@ exit 1
                 let root = self.native.agents.root().to_owned();
                 let file = root.join("account-usage-sources.json");
                 let sources = json!({"version":1,"sources":[
-                    {"provider":"muse","platform":"mac","sshHost":"fixture-mac"}]});
+                    {"provider":"muse","platform":"mac","sshHost":"fixture-mac.invalid"}]});
                 std::fs::write(&file, sources.to_string()).unwrap();
                 std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
                 let found = crate::account_usage::producer::recheck::lookup(root, "muse:usage")
@@ -947,7 +960,7 @@ exit 1
                     .unwrap();
                 Flow::Muse {
                     source: Box::new(found.source),
-                    alias: "fixture-mac".into(),
+                    alias: "fixture-mac.invalid".into(),
                     home_id: None,
                 }
             }
