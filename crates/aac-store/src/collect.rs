@@ -1001,7 +1001,7 @@ mod tests {
         let unknown = row("unknown", "unknown", 5.0);
         let non_finite = row("non-finite", "stamped", f64::INFINITY);
         let zero = row("stamped-zero", "stamped", 0.0);
-        let sessions = sessions_from_rows(&[&unknown, &non_finite, &zero], &FixedPricing);
+        let sessions = sessions_from_rows(&[&unknown, &non_finite, &zero], &[], &FixedPricing);
         let costs: Vec<_> = sessions
             .iter()
             .map(|session| session["modelBreakdowns"][0]["cost"].clone())

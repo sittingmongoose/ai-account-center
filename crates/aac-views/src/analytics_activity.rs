@@ -587,7 +587,7 @@ fn holds_from(row: &Object) -> R<Vec<(Option<i64>, crate::pricing::resolver::Rat
     };
     let mut segments = Vec::with_capacity(entries.len());
     for entry in entries {
-        let entry = obj(Some(entry))?;
+        let entry = obj(entry)?;
         let rate = |field: &str| -> R<f64> {
             let n = num(entry.get(field))?;
             if n >= 0.0 {
