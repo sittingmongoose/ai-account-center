@@ -1585,6 +1585,7 @@ mod refusal_tests {
             body: body.as_bytes().to_vec(),
         };
         tokio::runtime::Builder::new_current_thread()
+            .enable_all()
             .build()
             .expect("runtime")
             .block_on(fetch_body(&answer, OPENCODE_GO_URL, &[], 0, None))
@@ -1617,6 +1618,7 @@ mod refusal_tests {
             body: other.as_bytes().to_vec(),
         };
         let elsewhere = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
             .build()
             .expect("runtime")
             .block_on(fetch_body(
@@ -1707,6 +1709,7 @@ mod stand_in_tests {
         .expect("key file");
         std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600)).expect("key mode");
         tokio::runtime::Builder::new_current_thread()
+            .enable_all()
             .build()
             .expect("runtime")
             .block_on(run_inner(&json!({
