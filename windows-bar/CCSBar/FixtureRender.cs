@@ -270,8 +270,7 @@ public static class FixtureRender
             report.Checks[$"{name}_refused_key_details_do_not_say_a_sign_in"] =
                 report.Notes[$"{name}_refused_key_details"].Split(" | ").Contains("New key needed")
                 && !report.Notes[$"{name}_refused_key_details"].Split(" | ").Contains("Sign-in required");
-            window.ApplyDashboardSample(Clone(fixture));
-            await Settle(window);
+            window.ToggleDetailsForCheck("opencode-go:acct:2e034ec2");
             var signedOutOnly = Clone(three);
             var noBadge = signedOutOnly.Accounts.First(account => account.Id == "opencode-go:acct:2e034ec2");
             noBadge.Status = "needs_sign_in";
@@ -285,8 +284,7 @@ public static class FixtureRender
             report.Checks[$"{name}_signed_out_details_still_say_sign_in_required"] =
                 report.Notes[$"{name}_signed_out_details"].Split(" | ").Contains("Sign-in required")
                 && !report.Notes[$"{name}_signed_out_details"].Split(" | ").Contains("New key needed");
-            window.ApplyDashboardSample(Clone(three));
-            await Settle(window);
+            window.ToggleDetailsForCheck("opencode-go:acct:2e034ec2");
 
             var keyOnly = Clone(three);
             foreach (var account in keyOnly.Accounts.Where(account => account.Id != "opencode-go:usage:beadcafe")) account.TrayHidden = true;

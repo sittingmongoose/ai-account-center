@@ -901,6 +901,7 @@ pub fn foot_actions(
                 Some(_) => gates::gate(entry, GateKind::SignInAgain, provider),
                 None => add.clone(),
             };
+            let refused_key = first.is_some_and(|account| !text(account, "badge").is_empty());
             let signin = match ws {
                 Some(ws) => {
                     let needs = first
@@ -929,6 +930,16 @@ pub fn foot_actions(
                         },
                     )
                 }
+                None if provider == "cursor" && refused_key => Action {
+                    act: "cursor-key".into(),
+                    value: provider.into(),
+                    label: "Replace key".into(),
+                    icon: "key".into(),
+                    probe: format!("session-signin:{provider}"),
+                    enabled: false,
+                    tip: "The Cursor key is kept by the dashboard, not by Cursor: run ai-account-center dashboard cursor-key set on the dashboard's computer, then re-check.".into(),
+                    ..gates::action()
+                },
                 None => {
                     let tip = if provider == "muse" {
                         "Start a device-code sign-in on the Mac; approve a code in any browser, then Sync in the Brave extension.".to_string()
