@@ -382,3 +382,28 @@ mod tests {
         assert!(rows[0].changed_at.is_none());
     }
 }
+
+#[cfg(test)]
+mod review_r1 {
+    use super::*;
+
+    #[test]
+    fn data_what_the_sign_ins_page_keeps_of_the_agents_answer() {
+        let Some(out) = std::env::var_os("R1_OUT") else {
+            return;
+        };
+        for name in ["no-agy-file", "agy-signed-out", "agy-of-another-kind"] {
+            let text = std::fs::read(std::path::Path::new(&out).join(format!("{name}.json")))
+                .expect("the agent's answer");
+            let answer: Value = serde_json::from_slice(&text).expect("json");
+            let kept = project(&answer, ToolProvider::Antigravity, 1_796_236_800_000);
+            println!(
+                "R1 page [{name}]: {}",
+                kept.map_or_else(
+                    || "WHOLE LISTING WITHHELD".to_owned(),
+                    |rows| format!("{} login(s) listed", rows.len())
+                )
+            );
+        }
+    }
+}

@@ -1126,4 +1126,92 @@ mod tests {
         assert!(ended_by_a_signal(relay), "the relay");
         assert!(ended_by_a_signal(tool), "the tool");
     }
+
+    #[cfg(target_os = "linux")]
+    fn r1_group_of_a_crashed_leader(script: &str, name: &str) {
+        use std::os::unix::process::CommandExt;
+        let dir = private_dir();
+        let job = "job_0123456789abcdef";
+        let home = aac_files::profile_staging::staging_folder(
+            dir.path(),
+            aac_files::profile_staging::SignInTool::Antigravity,
+        )
+        .join(format!("alpha-{job}"));
+        std::fs::create_dir_all(&home).expect("home");
+        let pid_file = dir.path().join("member");
+        let mut leader = std::process::Command::new("/bin/sh")
+            .env("HOME", &home)
+            .arg("-c")
+            .arg(script)
+            .arg("sh")
+            .arg(&pid_file)
+            .process_group(0)
+            .spawn()
+            .expect("leader");
+        let group = leader.id();
+        let mark = ProcessMark::of(group);
+        leader.wait().expect("leader ends");
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        let pid: u32 = std::fs::read_to_string(&pid_file)
+            .expect("pid file")
+            .trim()
+            .parse()
+            .expect("pid");
+        let states: Vec<String> = aac_files::process::group_members(group)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|member| {
+                let stat =
+                    std::fs::read_to_string(format!("/proc/{member}/stat")).unwrap_or_default();
+                let state = stat
+                    .rsplit_once(") ")
+                    .map_or("?", |(_, rest)| &rest[..1])
+                    .to_owned();
+                format!(
+                    "{state}:{}",
+                    aac_files::process::names_home_of(member, dir.path(), job)
+                )
+            })
+            .collect();
+        let mut stray = entry(job, "waiting", std::process::id(), None);
+        stray.job["provider"] = json!("antigravity");
+        stray.relay = Some(mark);
+        kill_stray(dir.path(), &stray);
+        let left = still_runs_after(pid, std::time::Duration::from_secs(3));
+        if left {
+            crate::signin_session::process::signal_group(group, nix::sys::signal::Signal::SIGKILL);
+        }
+        println!(
+            "R1 group [{name}]: members(state:names_job)={states:?} program_left_running={left}"
+        );
+        assert!(!left, "the job's own program is left running");
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn r1_fault_a_dead_unreaped_child_does_not_protect_the_jobs_program() {
+        isolated(
+            "signin_session::journal::tests::r1_fault_a_dead_unreaped_child_does_not_protect_the_jobs_program",
+            || {
+                r1_group_of_a_crashed_leader(
+                    "sh -c 'true & exec sleep 60' & echo $! > \"$1\"; exit 0",
+                    "with a dead unreaped child",
+                )
+            },
+        );
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn r1_neighbour_the_jobs_program_alone_is_ended() {
+        isolated(
+            "signin_session::journal::tests::r1_neighbour_the_jobs_program_alone_is_ended",
+            || {
+                r1_group_of_a_crashed_leader(
+                    "sh -c 'exec sleep 60' & echo $! > \"$1\"; exit 0",
+                    "alone",
+                )
+            },
+        );
+    }
 }

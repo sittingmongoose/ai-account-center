@@ -1063,4 +1063,31 @@ mod tests {
         assert_eq!(answer["status"], "ok", "{answer}");
         assert_eq!(text(&mine), login("Person@Example.com", "new-access"));
     }
+
+    async fn r1_signed_in_beside_an_own_login(method: &str) -> Value {
+        let world = World::new();
+        let native = world.native_login("Other@example.com", "old-native");
+        private(
+            &native,
+            of_kind("Other@example.com", "unknown-to-google", "kept", method).as_bytes(),
+        );
+        let answer = world.signed_in("new-access", Some(&identity())).await;
+        println!(
+            "R1 sign-in of an account beside agy's own {method} login of another: status={} code={}",
+            answer["status"], answer["code"]
+        );
+        answer
+    }
+
+    #[tokio::test]
+    async fn r1_fault_an_own_login_of_another_kind_does_not_refuse_the_sign_in() {
+        let answer = r1_signed_in_beside_an_own_login("gcp").await;
+        assert_eq!(answer["status"], "ok");
+    }
+
+    #[tokio::test]
+    async fn r1_neighbour_an_unconfirmed_own_login_does_not_refuse_the_sign_in() {
+        let answer = r1_signed_in_beside_an_own_login("consumer").await;
+        assert_eq!(answer["status"], "ok");
+    }
 }
