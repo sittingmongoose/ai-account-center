@@ -667,28 +667,7 @@ fn on_t3s_settings_a_refused_renewal_is_the_shadow_home_in_both_hash_orders() {
 }
 
 #[test]
-fn a_claude_instance_that_keeps_its_login_in_the_shared_folder_comes_before_a_leftover() {
-    let fixture = Fixture::new();
-    write_claude(&fixture.home);
-    write_claude_login(
-        &fixture.home,
-        &fixture.home.join(".claude-t3/party"),
-        "33333333-3333-3333-3333-333333333333",
-        "party@example.test",
-    );
-    write_instances(&fixture.home, "claudeAgent", &["~/.claude"]);
-
-    let answer = inventory(&fixture.home, &fixture.home.join(".ccs"), "claude");
-
-    assert_eq!(
-        order_of(&answer),
-        ["claude@example.test", "party@example.test"],
-        "{answer}"
-    );
-}
-
-#[test]
-fn a_claude_shared_folder_no_instance_writes_stays_after_a_leftover() {
+fn the_claude_reading_lists_the_shared_folder_first_whether_or_not_an_instance_writes_it() {
     let fixture = Fixture::new();
     write_claude(&fixture.home);
     write_claude_login(
@@ -703,16 +682,20 @@ fn a_claude_shared_folder_no_instance_writes_stays_after_a_leftover() {
         "33333333-3333-3333-3333-333333333333",
         "party@example.test",
     );
-    write_instances(&fixture.home, "claudeAgent", &["~/.claude-t3/own"]);
+    write_instances(
+        &fixture.home,
+        "claudeAgent",
+        &["~/.claude", "~/.claude-t3/own"],
+    );
 
     let answer = inventory(&fixture.home, &fixture.home.join(".ccs"), "claude");
 
     assert_eq!(
         order_of(&answer),
         [
+            "claude@example.test",
             "own@example.test",
-            "party@example.test",
-            "claude@example.test"
+            "party@example.test"
         ],
         "{answer}"
     );

@@ -7,7 +7,7 @@ use reqwest::{Client, StatusCode, header};
 use serde_json::{Value, json};
 use std::{
     fs,
-    io::Read,
+    io::{Read, Write},
     net::{Ipv4Addr, TcpListener},
     os::unix::fs::{DirBuilderExt, PermissionsExt},
     path::{Path, PathBuf},
@@ -637,6 +637,33 @@ impl World {
             .await;
         assert_eq!(status, StatusCode::OK, "{body}");
         assert_eq!(body["state"], "verifying", "{body}");
+    }
+
+    pub(crate) fn set_the_shared_login(&self, text: &str) {
+        private(&self.login_home.join(".codex/auth.json"), text);
+    }
+
+    pub(crate) fn agent_value(&self, verb: &str, args: Value) -> Value {
+        let request = json!({"protocol":1,"verb":verb,"id":"test","deadlineMs":30000,"args":args});
+        let mut child = std::process::Command::new(
+            self.login_home
+                .join(".cache/ai-account-center/bin/aac-agent"),
+        )
+        .env_clear()
+        .env("HOME", &self.login_home)
+        .env("PATH", "/usr/bin:/bin")
+        .env("CODEX_HOME", self.login_home.join(".codex"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+        writeln!(child.stdin.take().unwrap(), "{request}").unwrap();
+        let output = child.wait_with_output().unwrap();
+        let text = String::from_utf8(output.stdout).unwrap();
+        let event: Value = serde_json::from_str(text.lines().last().unwrap()).unwrap();
+        assert_eq!(event["type"], "result", "{event}");
+        event["value"].clone()
     }
 
     pub(crate) async fn post(&self, path: &str) -> (StatusCode, Value) {

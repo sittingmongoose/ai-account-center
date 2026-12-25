@@ -210,6 +210,62 @@ async fn renewed_after(login_on: LoginOn, ends_in: i64, waited: u64) -> Option<u
     None
 }
 
+fn shared_login_ended_for_good() -> String {
+    let mut value: Value = serde_json::from_str(&login("")).unwrap();
+    let claims = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(
+        json!({"exp": 1_600_000_000, "email": "work@example.test",
+            "https://api.openai.com/auth": {"chatgpt_account_id": "account-work"}})
+        .to_string(),
+    );
+    value["tokens"]["access_token"] = json!(format!("e30.{claims}.c2ln"));
+    value.to_string()
+}
+
+#[tokio::test]
+async fn codex_signin_at_the_home_the_agent_offers_writes_there_and_nowhere_else() {
+    let mut world = World::open(LoginOn::AnotherComputer).await;
+    world.set_the_shared_login(&shared_login_ended_for_good());
+    let answered = world.agent_value(
+        "failover-inventory",
+        json!({"version":1,"action":"inventory","provider":"codex",
+            "homeDir":world.login_home,"ccsDir":world.login_home.join(".ccs")}),
+    );
+    let terminal = answered["homes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|home| home["kind"] == "terminal")
+        .unwrap_or_else(|| panic!("the terminal home is offered: {answered}"))
+        .clone();
+    assert!(
+        terminal["offers"]
+            .as_array()
+            .is_some_and(|offers| offers.iter().any(|offer| offer["needsSignIn"] == true)),
+        "{terminal}"
+    );
+    let key = terminal["key"].as_str().unwrap().to_owned();
+    let ended = end_of_the_program_holding(&world.login_home.join("alive"));
+
+    let (status, body) = world
+        .send(
+            "/api/accounts/codex:work/signin-again",
+            json!({"homeKey": key}),
+        )
+        .await;
+
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    let id = body["job"]["id"].as_str().unwrap().to_owned();
+    let job = world.job(&id, &["waiting", "awaiting_code"]).await;
+    assert_eq!(job["verification"]["userCode"], "ABCD-12345", "{job}");
+    world.approve().await;
+    let job = world.job(&id, &["succeeded"]).await;
+    assert_eq!(job["result"]["email"], EMAIL, "{job}");
+    assert_eq!(world.shared_home_login(), Some(login("new")));
+    assert_eq!(world.instance_login(), login("old"));
+    assert_eq!(world.staged_homes(), 0);
+    within("the program's end", ended).await.unwrap();
+}
+
 #[tokio::test]
 async fn codex_reading_pass_renews_an_ended_login_on_another_computer() {
     assert!(
