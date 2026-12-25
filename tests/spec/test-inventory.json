@@ -4843,6 +4843,12 @@
       ]
     },
     {
+      "file": "web-dashboard/tests/browser/checks/recheck-key-badge.check.mjs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
       "file": "web-dashboard/tests/browser/checks/refresh-button.check.mjs",
       "kind": "HTTP",
       "evidence": [
