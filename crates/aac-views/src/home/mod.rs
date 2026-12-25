@@ -1118,7 +1118,7 @@ fn provider_cards(cx: &Ctx, accounts: &[Acc], hidden: &[&str]) -> R<Vec<CardView
             if is_str(account.get("status"), "cached") {
                 format!("Cached · sampled {}", cx.relative(sampled)?)
             } else {
-                status.into()
+                status.clone()
             },
             text(account.get("source")).into(),
         ]);
@@ -1159,10 +1159,10 @@ fn provider_cards(cx: &Ctx, accounts: &[Acc], hidden: &[&str]) -> R<Vec<CardView
             identity: account_name(account, "Identity unavailable").0,
             identity_sub: account_name(account, "").1,
             plan,
-            status: status.into(),
+            status: status.clone(),
             source,
             flag: if !normal(account) {
-                status.into()
+                status.clone()
             } else if stale {
                 "Stale".into()
             } else {
