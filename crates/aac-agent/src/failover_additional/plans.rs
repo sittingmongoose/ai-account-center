@@ -2139,35 +2139,36 @@ impl PlanTransport for ReqwestPlanTransport {
                 .and_then(|h| h.to_str().ok())
                 .map(str::to_owned);
             let mut raw = Vec::new();
-            let wanted = status == 403 || (200..=299).contains(&status);
-            while wanted {
-                match resp.chunk().await {
-                    Ok(Some(chunk)) => {
-                        if Instant::now() >= self.deadline {
+            if status == 403 || (200..=299).contains(&status) {
+                loop {
+                    match resp.chunk().await {
+                        Ok(Some(chunk)) => {
+                            if Instant::now() >= self.deadline {
+                                return Err(CollectionError {
+                                    credential_rejected: false,
+                                    status: "error",
+                                    message: "The usage service timed out.",
+                                    failure_code: None,
+                                    retry_after: None,
+                                });
+                            }
+                            let take = chunk.len().min(MAX_BYTES + 1 - raw.len());
+                            raw.extend_from_slice(&chunk[..take]);
+                            if raw.len() > MAX_BYTES {
+                                break;
+                            }
+                        }
+                        Ok(None) => break,
+                        Err(_) if status == 403 => break,
+                        Err(_) => {
                             return Err(CollectionError {
                                 credential_rejected: false,
                                 status: "error",
-                                message: "The usage service timed out.",
+                                message: "The usage service is unavailable or returned an invalid response.",
                                 failure_code: None,
                                 retry_after: None,
                             });
                         }
-                        let take = chunk.len().min(MAX_BYTES + 1 - raw.len());
-                        raw.extend_from_slice(&chunk[..take]);
-                        if raw.len() > MAX_BYTES {
-                            break;
-                        }
-                    }
-                    Ok(None) => break,
-                    Err(_) if status == 403 => break,
-                    Err(_) => {
-                        return Err(CollectionError {
-                            credential_rejected: false,
-                            status: "error",
-                            message: "The usage service is unavailable or returned an invalid response.",
-                            failure_code: None,
-                            retry_after: None,
-                        });
                     }
                 }
             }

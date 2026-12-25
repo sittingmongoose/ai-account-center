@@ -228,6 +228,12 @@
       "behaviourTest": "uncovered"
     },
     {
+      "file": "crates/aac-agent/src/failover_additional/plans.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
       "file": "crates/aac-agent/src/failover_special/t3.rs",
       "kind": "internal",
       "evidence": [],
@@ -614,6 +620,12 @@
     },
     {
       "file": "crates/aac-core/src/claude_purge.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
+      "file": "crates/aac-core/src/usage_words.rs",
       "kind": "internal",
       "evidence": [],
       "behaviourTest": "uncovered"
