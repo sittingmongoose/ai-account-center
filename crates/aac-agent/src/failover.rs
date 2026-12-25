@@ -1368,7 +1368,7 @@ pub(crate) fn codex_login_facts(home: &Path, ccs: &Path) -> Option<Vec<Value>> {
     {
         return None;
     }
-    let listed = captured_codex(home, ccs, Damaged::Refuses)?;
+    let listed = captured_codex(home, ccs, Damaged::Skipped)?;
     Some(
         folded(
             listed

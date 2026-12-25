@@ -186,9 +186,10 @@ impl<'a> CodexFound<'a> {
             }),
             (Ok(primary), _) => Ok(primary),
             (Err(Unavailable::NoLogin), searched) => searched,
-            (Err(Unavailable::LoginUnreadable), Ok(_)) => Err(Unavailable::LoginUnreadable),
-            (Err(Unavailable::LoginUnreadable), Err(_)) => Err(Unavailable::LoginUnreadable),
             (Err(why), Ok(_)) => Err(why),
+            (Err(Unavailable::LoginUnreadable), Err(Unavailable::NoLogin)) => {
+                Err(Unavailable::LoginUnreadable)
+            }
             (Err(Unavailable::NotListed), Err(why)) => Err(why.after_unlisted_primary()),
             (Err(_), Err(why)) => Err(why),
         }
