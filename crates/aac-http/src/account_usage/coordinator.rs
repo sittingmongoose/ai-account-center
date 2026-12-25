@@ -2997,7 +2997,8 @@ mod tests {
             collects: HashMap::from([(
                 "antigravity".to_owned(),
                 json!({"version":1,"action":"collect","sample":{
-                    "status": "ok", "sampledAt": at, "fetchedAt": at,
+                    "status": "ok", "email": "person@example.test",
+                    "sampledAt": at, "fetchedAt": at,
                     "windows": [{
                         "key": "gemini-5h", "label": "5-Hour Limit Remaining",
                         "usedPercent": 25.0, "remainingPercent": 75.0,
