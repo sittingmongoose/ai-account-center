@@ -248,7 +248,7 @@ impl Launch {
             }
             let mut said = String::new();
             if let Some(pipe) = &mut errors {
-                let _ = std::io::Read::read_to_string(pipe, &mut said);
+                let _ = tokio::io::AsyncReadExt::read_to_string(pipe, &mut said).await;
             }
             let namespaces = spoken.iter().any(|line| line.contains("user namespaces"))
                 || (numbering && spoken.is_empty() && said.is_empty());
