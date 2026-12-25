@@ -4708,6 +4708,12 @@
       "behaviourTest": "uncovered"
     },
     {
+      "file": "web-dashboard/tests/browser/checks/codex-other-home.check.mjs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
       "file": "web-dashboard/tests/browser/checks/frame-commands.check.mjs",
       "kind": "HTTP",
       "evidence": [
