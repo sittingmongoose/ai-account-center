@@ -5120,8 +5120,19 @@ mod tests {
         assert_eq!(reply["failureCode"], "inactive_subscription", "{reply}");
         assert_eq!(reply["sample"], Value::Null, "{reply}");
 
+        let mut public = serde_json::Map::new();
+        for field in [
+            "locator",
+            "selectors",
+            "identity",
+            "revision",
+            "email",
+            "plan",
+        ] {
+            public.insert(field.to_owned(), candidate[field].clone());
+        }
         let agent = Arc::new(Mutex::new(Agent {
-            inventory: json!({"version":1,"action":"inventory","candidates":[candidate]}),
+            inventory: json!({"version":1,"action":"inventory","candidates":[Value::Object(public)]}),
             reply: Some(reply),
         }));
         let ccs = tempfile::tempdir().expect("account root");
