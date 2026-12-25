@@ -51,6 +51,27 @@ fn agy_native_json(access: &str, expiry: &str, id_token: &str) -> Value {
     })
 }
 
+fn confirm_agy_own_login(root: &Path, access: &str, refresh: &str, email: &str, subject: &str) {
+    let key = sha256_hex(format!("antigravity-t3:{refresh}").as_bytes());
+    let access_digest = sha256_hex(format!("antigravity-t3-access:{access}").as_bytes());
+    let proofs = json!({
+        "version": 2,
+        "proofs": {
+            key: {
+                "email": email,
+                "subject": subject,
+                "access": access_digest,
+                "verifiedAt": "2026-01-01T00:00:00Z"
+            }
+        }
+    });
+    write_private(
+        root,
+        ".cache/ai-account-center/antigravity-t3-identities.json",
+        proofs.to_string().as_bytes(),
+    );
+}
+
 fn write_private(root: &Path, relative: &str, bytes: &[u8]) -> PathBuf {
     let file = root.join(relative);
     if let Some(parent) = file.parent() {
@@ -392,6 +413,13 @@ fn special_native_locator_revision_explicit_scope_and_omp_rows() {
         .to_string()
         .as_bytes(),
     );
+    confirm_agy_own_login(
+        &home,
+        "fixture-private-access",
+        "fixture-private-refresh",
+        EMAIL,
+        SUBJECT,
+    );
     let first =
         special::inventory("antigravity", &home, "windows", Some(&ccs)).candidates[0].clone();
     write_private(
@@ -404,6 +432,13 @@ fn special_native_locator_revision_explicit_scope_and_omp_rows() {
         )
         .to_string()
         .as_bytes(),
+    );
+    confirm_agy_own_login(
+        &home,
+        "replacement-private-access",
+        "fixture-private-refresh",
+        EMAIL,
+        SUBJECT,
     );
     let second =
         special::inventory("antigravity", &home, "windows", Some(&ccs)).candidates[0].clone();
@@ -502,6 +537,7 @@ fn special_private_storage_permissions_and_symlinks_are_refused() {
         .to_string()
         .as_bytes(),
     );
+    confirm_agy_own_login(&home, "access", "fixture-private-refresh", EMAIL, SUBJECT);
     assert_eq!(
         special::inventory("antigravity", &home, "ubuntu", None)
             .candidates
@@ -512,7 +548,7 @@ fn special_private_storage_permissions_and_symlinks_are_refused() {
     fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
     let loose = special::inventory("antigravity", &home, "ubuntu", None);
     assert!(loose.candidates.is_empty());
-    assert_eq!(loose.incomplete_selectors, vec!["discover"]);
+    assert_eq!(loose.incomplete_selectors, vec!["discover", "t3"]);
 
     fs::remove_file(&file).unwrap();
     let elsewhere = write_private(
@@ -529,7 +565,7 @@ fn special_private_storage_permissions_and_symlinks_are_refused() {
     symlink(&elsewhere, &file).unwrap();
     let linked = special::inventory("antigravity", &home, "ubuntu", None);
     assert!(linked.candidates.is_empty());
-    assert_eq!(linked.incomplete_selectors, vec!["discover"]);
+    assert_eq!(linked.incomplete_selectors, vec!["discover", "t3"]);
 }
 
 #[tokio::test]
@@ -1423,6 +1459,14 @@ fn provider_golden_digests_all_eight_providers() {
         })
         .to_string()
         .as_bytes(),
+    );
+
+    confirm_agy_own_login(
+        &home,
+        "tok-native",
+        "ref-native",
+        "bob@example.test",
+        "987654321",
     );
 
     let row_agy = json!({

@@ -3,8 +3,8 @@ use super::{
     agy_native, strict_path, strict_read,
 };
 use crate::failover_additional::desktop::{
-    Credential, ReadTracker, decode_strict_json_object, email as desktop_email, now_unix_secs,
-    utc_now_iso_secs,
+    Credential, ReadTracker, decode_strict_json_object, email as desktop_email, jwt_claims,
+    now_unix_secs, utc_now_iso_secs,
 };
 use aac_core::sha256_hex;
 use serde_json::{Map, Value, json};
@@ -90,10 +90,15 @@ impl Login {
     }
 
     fn email(&self) -> Option<String> {
-        self.value
-            .get("id_token_email")
-            .and_then(desktop_email)
-            .map(|email| email.to_lowercase())
+        let named = self.value.get("id_token_email").and_then(desktop_email);
+        let claims = self
+            .value
+            .get("id_token")
+            .or_else(|| self.value.get("idToken"))
+            .and_then(Value::as_str)
+            .map(jwt_claims)
+            .and_then(|claims| claims.get("email").and_then(desktop_email));
+        named.or(claims).map(|email| email.to_lowercase())
     }
 
     fn live_access(&self, now_ms: f64) -> Option<String> {
