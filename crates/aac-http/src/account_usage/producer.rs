@@ -3,6 +3,7 @@ mod antigravity;
 mod claude;
 mod codex_instances;
 mod codex_local;
+pub(crate) mod codex_renewal;
 mod failover;
 mod history;
 mod holds;
@@ -18,7 +19,10 @@ mod web_sessions;
 use super::coordinator::FailoverCoordinator;
 use super::{AccountUsageCache, Desktop, dashboard, rows, sampler, sources};
 use crate::last_readable::{LastReadable, Listed};
-use crate::{agent_transport::Agents, collection::Collection};
+use crate::{
+    agent_transport::{Agents, Selector},
+    collection::Collection,
+};
 use aac_core::UtcMs;
 use aac_files::{
     login_rollback::CodexPin,
@@ -91,12 +95,12 @@ type RenewalSnapshot = (
 struct FallbackComputer {
     id: String,
     label: String,
-    inventory: OnceCell<Option<Value>>,
+    inventory: Mutex<Option<Option<Value>>>,
 }
 
 struct CodexFound<'a> {
     computer: Option<&'a FallbackComputer>,
-    login: &'a Value,
+    login: Value,
     sample: Option<Value>,
     failure: Option<String>,
     grade: reading::Grade,
@@ -105,7 +109,7 @@ struct CodexFound<'a> {
 impl<'a> CodexFound<'a> {
     fn new(
         computer: Option<&'a FallbackComputer>,
-        login: &'a Value,
+        login: &Value,
         (mut sample, failure): (Option<Value>, Option<String>),
     ) -> Self {
         use reading::Grade;
@@ -125,7 +129,7 @@ impl<'a> CodexFound<'a> {
         }
         Self {
             computer,
-            login,
+            login: login.clone(),
             sample,
             failure,
             grade,
@@ -142,6 +146,26 @@ impl<'a> CodexFound<'a> {
 
     fn limited(&self) -> bool {
         self.failure.as_deref() == Some("rate_limited")
+    }
+
+    fn after_renewal(mut self, renewal: Option<&Value>) -> Self {
+        use reading::Grade;
+        let outcome = renewal.and_then(|answer| answer["outcome"].as_str());
+        if self.grade == Grade::Refused && renewal.is_some() && outcome != Some("signed-out") {
+            let renewed = matches!(outcome, Some("renewed"))
+                || renewal.is_some_and(|answer| answer["reason"] == "renewed-before");
+            self.grade = Grade::Failed;
+            self.sample = None;
+            self.failure = Some(
+                if renewed {
+                    "renewed-refused"
+                } else {
+                    "renewal-failed"
+                }
+                .to_owned(),
+            );
+        }
+        self
     }
 
     fn merged(
@@ -227,6 +251,19 @@ impl Producer {
     pub(crate) fn with_home(mut self, home: Option<PathBuf>) -> Self {
         self.home = home;
         self
+    }
+
+    pub(crate) fn codex_home_computer(&self) -> &'static str {
+        self.dashboard_computer()
+            .unwrap_or_else(aac_status::computers::t3_codex_computer_id)
+    }
+
+    pub(crate) fn is_this_computer(&self, computer: &Selector) -> bool {
+        let here = self.dashboard_computer();
+        computer
+            .ssh_host
+            .as_deref()
+            .is_none_or(|alias| crate::dashboard_host::names(here, alias))
     }
 
     fn dashboard_computer(&self) -> Option<&'static str> {
@@ -435,9 +472,18 @@ impl Producer {
             },
             published,
         );
+        let renewals = async {
+            tokio::time::sleep(Duration::from_secs(120)).await;
+            loop {
+                let now = UtcMs::now().map_or(0, |now| now.get() as i64);
+                self.codex_renewal_round(now).await;
+                tokio::time::sleep(Duration::from_secs(6 * 60 * 60)).await;
+            }
+        };
         tokio::select! {
             () = sampling => {},
             () = monitor => {},
+            () = renewals => {},
         }
     }
 
@@ -626,12 +672,22 @@ impl Producer {
         let mut best: Option<CodexFound<'a>> = None;
         for computer in computers {
             let inventory = self.fallback_inventory(computer, "codex").await;
-            match codex_instances::own_login(inventory, pin) {
+            match login_of(inventory.as_ref(), pin) {
                 Ok(login) => {
-                    let reply = self
-                        .read_primary_reply("ubuntu", Some(&computer.id), "codex", login, now)
+                    let renewed = self
+                        .codex_login_reply(
+                            &codex_renewal::Scope::Computer(computer.id.clone()),
+                            inventory.as_ref(),
+                            &login,
+                            pin,
+                            now,
+                        )
                         .await;
-                    let found = CodexFound::new(Some(computer), login, reply);
+                    if let Some(fresh) = renewed.inventory {
+                        *computer.inventory.lock().await = Some(Some(fresh));
+                    }
+                    let found = CodexFound::new(Some(computer), &renewed.login, renewed.reply)
+                        .after_renewal(renewed.renewal.as_ref());
                     if found.grade == Grade::Refused {
                         self.forget_codex_last_good(pin, &computer.id, None, now)
                             .await;
@@ -662,6 +718,50 @@ impl Producer {
         }
     }
 
+    async fn codex_pins(&self) -> Option<std::collections::BTreeMap<String, CodexPin>> {
+        let root = self.root.clone();
+        tokio::task::spawn_blocking(move || {
+            aac_files::login_rollback::read_switch(&root)
+                .ok()
+                .flatten()?
+                .codex
+        })
+        .await
+        .ok()
+        .flatten()
+    }
+
+    async fn codex_renewal_scopes(&self) -> Vec<codex_renewal::Scope> {
+        let here = self.dashboard_computer();
+        let (platform, alias): (&'static str, Option<String>) = if here.is_some() {
+            let (platform, alias) =
+                crate::dashboard_host::codex_t3_target(here, crate::dashboard_host::this_os());
+            (platform, alias.map(str::to_owned))
+        } else {
+            let id = aac_status::computers::t3_codex_computer_id();
+            match aac_status::computers::resolve_ssh_route(&self.root, id) {
+                Ok(route) => (route_platform(&route.os), Some(route.id)),
+                Err(_) => return Vec::new(),
+            }
+        };
+        let mut scopes = vec![codex_renewal::Scope::Primary {
+            platform,
+            alias: alias.clone(),
+        }];
+        for (id, _) in self
+            .agents
+            .linux_usage_computers()
+            .await
+            .unwrap_or_default()
+        {
+            if alias.as_deref() == Some(id.as_str()) || here == Some(id.as_str()) {
+                continue;
+            }
+            scopes.push(codex_renewal::Scope::Computer(id));
+        }
+        scopes
+    }
+
     fn codex_identity_key(&self, pin: &CodexPin) -> String {
         identity_key(
             &self.root,
@@ -670,29 +770,33 @@ impl Producer {
         )
     }
 
-    async fn fallback_inventory<'a>(
+    async fn fallback_inventory(
         &self,
-        computer: &'a FallbackComputer,
+        computer: &FallbackComputer,
         provider: &str,
-    ) -> &'a Option<Value> {
-        computer
-            .inventory
-            .get_or_init(|| async {
-                let root = self.root.clone();
-                let id = computer.id.clone();
-                let route = tokio::task::spawn_blocking(move || {
-                    aac_status::computers::resolve_ssh_route(&root, &id)
-                })
-                .await
-                .ok()?
-                .ok()?;
-                if route.os != "linux" {
-                    return None;
-                }
-                self.instance_inventory(provider, "ubuntu", Some(&computer.id))
-                    .await
-            })
-            .await
+    ) -> Option<Value> {
+        let mut held = computer.inventory.lock().await;
+        if let Some(cached) = held.as_ref() {
+            return cached.clone();
+        }
+        let value = self.computer_inventory(&computer.id, provider).await;
+        *held = Some(value.clone());
+        value
+    }
+
+    async fn computer_inventory(&self, id: &str, provider: &str) -> Option<Value> {
+        let root = self.root.clone();
+        let scope = id.to_owned();
+        let route = tokio::task::spawn_blocking(move || {
+            aac_status::computers::resolve_ssh_route(&root, &scope)
+        })
+        .await
+        .ok()?
+        .ok()?;
+        if route.os != "linux" {
+            return None;
+        }
+        self.instance_inventory(provider, "ubuntu", Some(id)).await
     }
 
     async fn held(&self, key: &str, now: i64) -> bool {
@@ -722,7 +826,7 @@ impl Producer {
         let record = codex_instances::last_good_record(
             &key,
             pin,
-            found.login,
+            &found.login,
             reading,
             found.computer.map_or(primary, |computer| {
                 (computer.id.as_str(), computer.label.as_str())
@@ -782,7 +886,7 @@ impl Producer {
                 .map(|(id, label)| FallbackComputer {
                     id: id.clone(),
                     label: label.clone(),
-                    inventory: OnceCell::new(),
+                    inventory: Mutex::new(None),
                 })
                 .collect(),
         )
@@ -830,14 +934,7 @@ impl Producer {
         } else {
             let id = aac_status::computers::t3_codex_computer_id();
             match aac_status::computers::resolve_ssh_route(&self.root, id) {
-                Ok(route) => {
-                    let platform = match route.os.as_str() {
-                        "mac" => "mac",
-                        "windows" => "windows",
-                        _ => "ubuntu",
-                    };
-                    (platform, Some(route.id))
-                }
+                Ok(route) => (route_platform(&route.os), Some(route.id)),
                 Err(why) => {
                     let mut rows: Vec<Value> = profiles
                         .iter()
@@ -856,7 +953,9 @@ impl Producer {
             }
         };
         let alias_ref = alias.as_deref();
-        let inventory = self.instance_inventory("codex", platform, alias_ref).await;
+        let inventory = Arc::new(Mutex::new(
+            self.instance_inventory("codex", platform, alias_ref).await,
+        ));
         let computers = &codex_instances::Computers::new(self.agents.linux_usage_computers().await);
         let primary = computers.named(
             alias_ref
@@ -865,14 +964,20 @@ impl Producer {
         );
         let primary_host = (primary.0.as_str(), primary.1.as_str());
         let fallback = &OnceCell::new();
+        let snapshot = inventory.lock().await.clone();
         let active = codex_instances::active(
-            &inventory,
+            &snapshot,
             &pins,
             profiles
                 .iter()
                 .map(|p| (p.name.as_str(), p.last_used.as_str())),
         );
+        let scope = codex_renewal::Scope::Primary {
+            platform,
+            alias: alias.clone(),
+        };
         let inventory = &inventory;
+        let scope = &scope;
         let pins = &pins;
         let active = active.as_deref();
         let mut rows: Vec<Value> = stream::iter(profiles)
@@ -887,14 +992,17 @@ impl Producer {
                         label.as_deref(),
                     );
                 };
-                let primary = match codex_instances::own_login(inventory, pin) {
+                let current = inventory.lock().await.clone();
+                let primary = match login_of(current.as_ref(), pin) {
                     Ok(login) => {
-                        let found = CodexFound::new(
-                            None,
-                            login,
-                            self.read_primary_reply(platform, alias_ref, "codex", login, now)
-                                .await,
-                        );
+                        let renewed = self
+                            .codex_login_reply(scope, current.as_ref(), &login, pin, now)
+                            .await;
+                        if let Some(fresh) = renewed.inventory {
+                            *inventory.lock().await = Some(fresh);
+                        }
+                        let found = CodexFound::new(None, &renewed.login, renewed.reply)
+                            .after_renewal(renewed.renewal.as_ref());
                         if found.grade == Grade::Refused {
                             self.forget_codex_last_good(
                                 pin,
@@ -981,7 +1089,7 @@ impl Producer {
                 let mut row = codex_instances::read_row(
                     &name,
                     is_active,
-                    found.login,
+                    &found.login,
                     found.sample.as_ref(),
                     found.failure.as_deref(),
                     label.as_deref(),
@@ -1319,6 +1427,22 @@ fn renewal_row_note(
         .filter(|_| !active)
         .filter(|entry| entry.reason != aac_renewal::CodexRenewalReason::Live)
         .and_then(|entry| aac_renewal::notes::codex_renewal_note(needs_reauth, entry, now))
+}
+
+fn route_platform(os: &str) -> &'static str {
+    match os {
+        "mac" => "mac",
+        "windows" => "windows",
+        _ => "ubuntu",
+    }
+}
+
+fn login_of(
+    inventory: Option<&Value>,
+    pin: &CodexPin,
+) -> Result<Value, codex_instances::Unavailable> {
+    let owned = inventory.cloned();
+    codex_instances::own_login(&owned, pin).cloned()
 }
 
 fn identity_key(root: &Path, provider: &str, identity: &Value) -> String {
@@ -2318,6 +2442,224 @@ mod tests {
                 .filter(|(_, verb)| verb == "failover-collect")
                 .count(),
             2
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn step3_codex_signs_in_again_then_reads_and_renews_the_new_login() {
+        use base64::Engine;
+        const ACCOUNT: &str = "acct-work-1";
+        const EMAIL: &str = "work@example.test";
+        const DAY_MS: i64 = 86_400_000;
+        const JOB: &str = "job_00000000000000aa";
+        let dir = tempfile::tempdir().expect("fixture root");
+        let top = dir.path().canonicalize().expect("canonical root");
+        let [root, home, xdg] = ["ccs", "home", "xdg"].map(|name| top.join(name));
+        let shadow =
+            aac_test_support::t3_shadow_name(&home, false, |bytes| aac_core::sha256_hex(bytes));
+        let instance = home.join(".codex-t3").join(&shadow);
+        let shared = home.join(".codex");
+        let bin = home.join(".local/bin");
+        for folder in [&root, &home, &xdg, &instance, &shared, &bin] {
+            fs::create_dir_all(folder).expect("fixture folder");
+            set_mode(folder, 0o700);
+        }
+        let identity = aac_core::sha256_hex(
+            serde_json::to_vec(&json!(["codex", [ACCOUNT, null, null, null, EMAIL]]))
+                .expect("identity"),
+        );
+        let token = |claims: Value| {
+            format!(
+                "e30.{}.c2ln",
+                base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(claims.to_string())
+            )
+        };
+        let now = UtcMs::now().expect("clock").get() as i64;
+        let stamp = |at: i64| aac_num::ecma::to_iso_string(at).expect("fixture time");
+        let access = |ends_at: i64| token(json!({"exp": ends_at / 1000}));
+        let login = |ends_at: i64, refreshed: i64| {
+            let claims = json!({"email": EMAIL,
+                "https://api.openai.com/auth": {"chatgpt_account_id": ACCOUNT}});
+            json!({"auth_mode": "chatgpt", "last_refresh": stamp(refreshed), "tokens": {
+                "id_token": token(claims), "access_token": access(ends_at),
+                "refresh_token": "invented", "account_id": ACCOUNT}})
+            .to_string()
+        };
+        let new_access = access(now + DAY_MS);
+        let issued = top.join("issued.json");
+        let mode = top.join("mode");
+        let launches = top.join("launches");
+        private_bytes(
+            &instance.join("auth.json"),
+            login(now + 5 * DAY_MS, now - DAY_MS).as_bytes(),
+        );
+        private_bytes(&issued, login(now + DAY_MS, now).as_bytes());
+        let shared_login =
+            login(now + 30 * DAY_MS, now - DAY_MS).replace("invented", "invented-shared");
+        private_bytes(&shared.join("auth.json"), shared_login.as_bytes());
+        private_bytes(
+            &home.join(".t3/userdata/settings.json"),
+            aac_test_support::t3_codex_settings(&[(&shadow, EMAIL)]).as_bytes(),
+        );
+        private_bytes(
+            &root.join("logins-step3.json"),
+            json!({"version": 1, "since": "2026-11-29T22:41:20Z",
+                "codex": {"work": {"identity": identity, "email": EMAIL}}})
+            .to_string()
+            .as_bytes(),
+        );
+        let stand_in = format!(
+            r#"#!/usr/bin/python3
+import base64, json, os, shutil, sys
+auth = os.path.join(os.environ['CODEX_HOME'], 'auth.json')
+if 'login' in sys.argv:
+    shutil.copyfile({issued:?}, auth)
+    sys.exit(0)
+mode = open({mode:?}).read()
+with open({launches:?}, 'a') as log:
+    log.write(mode + '\n')
+if mode == 'renew':
+    with open(auth) as handle:
+        current = json.load(handle)
+    claims = base64.urlsafe_b64encode(json.dumps({{'exp': {later}}}).encode()).decode().rstrip('=')
+    current['tokens']['access_token'] = 'e30.' + claims + '.c2ln'
+    current['last_refresh'] = {refreshed:?}
+    with open(auth, 'w') as handle:
+        json.dump(current, handle)
+for line in sys.stdin:
+    request = json.loads(line)
+    if 'id' not in request:
+        continue
+    answer = {{}}
+    if request['method'] == 'getAuthStatus':
+        answer = {{'authMethod': 'chatgpt', 'authToken': None if mode == 'refuse' else 'x'}}
+    print(json.dumps({{'id': request['id'], 'result': answer}}), flush=True)
+"#,
+            later = (now + 10 * DAY_MS) / 1000,
+            refreshed = stamp(now + 1000),
+        );
+        aac_test_support::write_executable(bin.join("codex"), stand_in, 0o755)
+            .expect("stand-in codex");
+        fs::write(&mode, "refuse").expect("mode");
+
+        let program = aac_test_support::built_program("aac-agent", "aac-agent");
+        let (agent_home, agent_runtime) = (home.clone(), xdg.clone());
+        let agent = Arc::new(move |verb: &str, args: &Value| -> Value {
+            use std::io::Write;
+            let request = json!({"protocol": 1, "verb": verb, "id": "test",
+                "deadlineMs": 30_000, "args": args});
+            let mut child = std::process::Command::new(&program)
+                .env_clear()
+                .env("HOME", &agent_home)
+                .env("XDG_RUNTIME_DIR", &agent_runtime)
+                .env("PATH", "/usr/bin:/bin")
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .spawn()
+                .expect("agent");
+            writeln!(child.stdin.take().expect("stdin"), "{request}").expect("request");
+            let output = child.wait_with_output().expect("agent ends");
+            let text = String::from_utf8(output.stdout).expect("text");
+            let last: Value =
+                serde_json::from_str(text.lines().last().expect("an event")).expect("event");
+            assert_eq!(last["type"], "result", "{last}");
+            last["value"].clone()
+        });
+
+        let mut producer = codex_fallback_producer(&root);
+        producer.dashboard_computer_fixture = Some(None);
+        let asked = agent.clone();
+        let (readable, saved) = (new_access.clone(), instance.join("auth.json"));
+        let instance_row = aac_core::sha256_hex(
+            serde_json::to_vec(&json!(["codex", saved.to_string_lossy()])).expect("locator"),
+        );
+        let renewals = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let heard = renewals.clone();
+        producer.ask_fixture = Some(Arc::new(move |_, host, verb, args| {
+            match (host.expect("off-host computer"), verb) {
+                ("ubuntu", "failover-inventory") => Ok(asked(verb, args)),
+                ("ubuntu", "codex-renew") => {
+                    let answer = asked(verb, args);
+                    heard.lock().expect("renewals").push(answer.clone());
+                    Ok(answer)
+                }
+                ("ubuntu", "failover-collect")
+                    if args["candidate"]["locator"] == *instance_row
+                        && fs::read_to_string(&saved)
+                            .is_ok_and(|text| text.contains(&readable)) =>
+                {
+                    outage_collect(args, None, 30.0, &stamp(now))
+                }
+                ("ubuntu", "failover-collect") => {
+                    outage_collect(args, Some("needs_sign_in"), 0.0, "")
+                }
+                (_, "failover-inventory") => outage_inventory(vec![]),
+                _ => Err("transport fixture unavailable"),
+            }
+        }));
+        let pins = std::collections::BTreeMap::from([(
+            "work".to_owned(),
+            aac_files::login_rollback::CodexPin {
+                identity: identity.clone(),
+                email: EMAIL.into(),
+            },
+        )]);
+        let read_row = async || {
+            producer
+                .instance_codex_rows(
+                    vec![SavedCodex {
+                        name: "work".into(),
+                        last_used: String::new(),
+                        label: None,
+                    }],
+                    codex_instances::Mode::Instance(pins.clone()),
+                    now,
+                )
+                .await
+                .remove(0)
+        };
+        let started = || fs::read_to_string(&launches).unwrap_or_default();
+
+        for pass in ["refused", "remembered"] {
+            let row = read_row().await;
+            assert_eq!(row["status"], "needs_sign_in", "{pass}: {row}");
+            assert_eq!(started(), "refuse\n", "{pass}: {:?}", renewals.lock());
+        }
+
+        let sign_in = |action: &str| {
+            agent(
+                "codex-signin",
+                &json!({"action": action, "jobId": JOB, "identity": identity, "email": EMAIL}),
+            )
+        };
+        let prepared = sign_in("prepare");
+        let argv: Vec<String> =
+            serde_json::from_value(prepared["argv"].clone()).expect("a command");
+        let signed_in = std::process::Command::new(&argv[0])
+            .args(&argv[1..])
+            .env_clear()
+            .env("HOME", &home)
+            .env("PATH", "/usr/bin:/bin")
+            .status()
+            .expect("sign-in command");
+        assert!(signed_in.success());
+        let installed = sign_in("install");
+        assert_eq!(installed["status"], "ok", "{installed}");
+
+        let row = read_row().await;
+        assert_eq!(row["status"], "ok", "{row}");
+        assert_eq!(row["windows"][0]["usedPercent"], 30.0, "{row}");
+        assert_eq!(started(), "refuse\n", "a good reading asks for no renewal");
+
+        fs::write(&mode, "renew").expect("mode");
+        producer.codex_renewal_round(now).await;
+        assert_eq!(started(), "refuse\nrenew\n", "{}", started());
+        let kept = fs::read_to_string(instance.join("auth.json")).expect("login");
+        assert!(!kept.contains(&new_access), "the new login was renewed");
+        assert_eq!(
+            fs::read_to_string(shared.join("auth.json")).expect("shared login"),
+            shared_login
         );
     }
 

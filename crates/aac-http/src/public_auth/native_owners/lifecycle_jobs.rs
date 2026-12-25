@@ -507,7 +507,6 @@ impl Jobs {
     ) {
         let id = initial.id.clone();
         let _turn = self.turn(&initial.provider).await;
-        let root = native.agents.root().to_owned();
         let command = flow.prepare(&native.agents, &id).await;
         let (mut job, install) = match command {
             Ok(command) if !self.stopped(&id) => {
@@ -556,12 +555,12 @@ impl Jobs {
             )
             .await;
         }
-        flow.cleanup(root, id).await;
         let succeeded = job.state == "succeeded";
         self.publish(native, job);
         if succeeded {
             native.changed();
         }
+        flow.cleanup(&native.agents, id).await;
     }
 
     async fn dispatch(
@@ -742,17 +741,46 @@ if [ "$1" = --version ]; then
   exit
 fi
 IFS= read -r request
-case $request in *'"action":"start"'*) ;; *) exit 1 ;; esac
+case $request in
+*'"verb":"codex-signin"'*)
+  call=$(printf '%s' "$request" | sed -n 's/.*"id":"\([^"]*\)","deadlineMs".*/\1/p')
+  action=$(printf '%s' "$request" | sed -n 's/.*"action":"\([a-z]*\)".*/\1/p')
+  echo "$action" >> "$here/codex-calls"
+  answer="$here/codex-$action"
+  [ -f "$answer" ] || exit 1
+  if [ "$action" = discard ] && [ -p "$here/hold-discard" ]; then
+    read -r released < "$here/hold-discard"
+    echo released >> "$here/codex-calls"
+  fi
+  if grep -q '^unsupported' "$answer"; then
+    printf '{"type":"failure","protocol":1,"id":"%s","failure":{"cause":"refused","reason":null,"detail":"unsupported agent verb","retry":{"kind":"never"},"at":null}}\n' "$call"
+    exit 1
+  fi
+  printf '{"type":"result","protocol":1,"id":"%s","value":%s}\n' "$call" "$(cat "$answer")"
+  exit
+  ;;
+*'"action":"start"'*) ;;
+*) exit 1 ;;
+esac
 id=$(printf '%s' "$request" | sed -n 's/.*"jobId":"\(job_[0-9a-f]*\)".*/\1/p')
 result() { printf '{"type":"result","protocol":1,"id":"%s","value":%s}\n' "$id" "$1"; }
+mode=add
+account=null
+case $request in
+*'"mode":"signin-again"'*) mode=signin-again; account='"codex:fixture"' ;;
+esac
 job() {
-  printf '{"job":{"id":"%s","provider":"codex","kind":"device-code","mode":"add","accountId":null,"profileName":"fixture","platform":"ubuntu","state":"%s","verification":null,"result":null,"error":%s,"startedAt":"2026-12-23T00:00:00.000Z","updatedAt":"2026-12-23T00:00:00.000Z","expiresAt":"2026-12-23T00:15:00.000Z"},"installPending":false}' "$id" "$1" "$2"
+  printf '{"job":{"id":"%s","provider":"codex","kind":"device-code","mode":"%s","accountId":%s,"profileName":"fixture","platform":"ubuntu","state":"%s","verification":null,"result":null,"error":%s,"startedAt":"2026-12-23T00:00:00.000Z","updatedAt":"2026-12-23T00:00:00.000Z","expiresAt":"2026-12-23T00:15:00.000Z"},"installPending":false}' "$id" "$mode" "$account" "$1" "$2"
 }
 if [ -f "$here/running" ] && kill -0 "$(cat "$here/running")" 2>/dev/null; then
   result '{"conflict":{"code":"job_running","jobId":null}}'
   exit
 fi
 echo $$ > "$here/running"
+if [ -f "$here/approved" ]; then
+  printf '{"type":"result","protocol":1,"id":"%s","value":{"job":{"id":"%s","provider":"codex","kind":"device-code","mode":"signin-again","accountId":"codex:fixture","profileName":"fixture","platform":"ubuntu","state":"verifying","verification":null,"result":null,"error":null,"startedAt":"2026-12-23T00:00:00.000Z","updatedAt":"2026-12-23T00:00:00.000Z","expiresAt":"2026-12-23T00:15:00.000Z"},"installPending":true}}\n' "$id" "$id"
+  exit
+fi
 printf '{"type":"progress","protocol":1,"id":"%s","data":%s}\n' "$id" "$(job waiting null)"
 IFS= read -r control
 if [ -f "$here/silent" ]; then
@@ -831,11 +859,24 @@ exit 1
             }
 
             async fn start(&self) -> String {
-                let flow = Flow::Codex {
+                self.start_flow(Flow::Codex {
                     name: "fixture".into(),
                     add: true,
                     cli: "/fixture/codex".into(),
-                };
+                })
+                .await
+            }
+
+            fn codex_instance_flow(&self) -> Flow {
+                Flow::CodexInstance(Box::new(
+                    super::super::super::lifecycle_codex_instance::Instance::on_this_computer(
+                        "fixture",
+                        self.native.agents.root().to_owned(),
+                    ),
+                ))
+            }
+
+            async fn start_flow(&self, flow: Flow) -> String {
                 let reply = self.jobs.clone().start(self.native.clone(), flow);
                 assert_eq!(reply.status(), 202);
                 let bytes = axum::body::to_bytes(reply.into_body(), 65_536)
@@ -868,6 +909,17 @@ exit 1
                         && job.state != "starting"
                     {
                         return (job.state, job.error.map(|error| error.code));
+                    }
+                }
+            }
+        }
+
+        impl FrontDoor {
+            async fn ended(&mut self, id: &str) -> (String, Option<String>) {
+                loop {
+                    let job = self.next(id).await;
+                    if job.0 != "verifying" {
+                        return job;
                     }
                 }
             }
@@ -909,6 +961,130 @@ exit 1
                 assert_eq!(state(&two), expected, "{tool}, a second cancel");
                 assert_eq!(state(&door.next(&id).await), expected, "{tool}, the event");
             }
+        }
+
+        const PREPARED: &str = r#"{"status":"ok","argv":["/bin/sh","-c","true"]}"#;
+
+        #[tokio::test(flavor = "multi_thread")]
+        async fn a_login_on_its_own_computer_is_installed_and_then_read_again() {
+            let mut door = FrontDoor::open();
+            let package = door.package.path().to_owned();
+            std::fs::write(package.join("approved"), "").unwrap();
+            std::fs::write(package.join("codex-prepare"), PREPARED).unwrap();
+            std::fs::write(
+                package.join("codex-install"),
+                r#"{"status":"ok","email":"fixture@example.test","plan":"pro"}"#,
+            )
+            .unwrap();
+            std::fs::write(package.join("codex-discard"), r#"{"status":"ok"}"#).unwrap();
+
+            let id = door.start_flow(door.codex_instance_flow()).await;
+
+            assert_eq!(door.next(&id).await, ("verifying".into(), None));
+            assert_eq!(door.ended(&id).await, ("succeeded".into(), None));
+            assert!(matches!(
+                door.events.recv().await.unwrap(),
+                DashboardEvent::AccountsChanged {}
+            ));
+            drop(door.jobs.turn("codex").await);
+            assert_eq!(
+                std::fs::read_to_string(package.join("codex-calls")).unwrap(),
+                "prepare\ninstall\ndiscard\n"
+            );
+        }
+
+        #[tokio::test(flavor = "multi_thread")]
+        async fn a_cancel_is_answered_while_the_staged_login_is_still_being_discarded() {
+            for (held, expected_calls) in [
+                (true, "prepare\ndiscard\nreleased\n"),
+                (false, "prepare\ndiscard\n"),
+            ] {
+                let mut door = FrontDoor::open();
+                let package = door.package.path().to_owned();
+                std::fs::write(package.join("confirmed"), "").unwrap();
+                std::fs::write(package.join("codex-prepare"), PREPARED).unwrap();
+                std::fs::write(package.join("codex-discard"), r#"{"status":"ok"}"#).unwrap();
+                let hold = package.join("hold-discard");
+                if held {
+                    let made = std::process::Command::new("/usr/bin/mkfifo")
+                        .arg(&hold)
+                        .status()
+                        .unwrap();
+                    assert!(made.success());
+                }
+                let id = door.start_flow(door.codex_instance_flow()).await;
+                assert_eq!(door.next(&id).await, ("waiting".into(), None));
+
+                let answer = door.cancel(&id).await;
+
+                assert_eq!(state(&answer), CANCELLED, "held {held}");
+                if held {
+                    tokio::task::spawn_blocking(move || std::fs::write(hold, "go\n"))
+                        .await
+                        .unwrap()
+                        .unwrap();
+                }
+                drop(door.jobs.turn("codex").await);
+                assert_eq!(
+                    std::fs::read_to_string(package.join("codex-calls")).unwrap(),
+                    expected_calls
+                );
+            }
+        }
+
+        #[tokio::test(flavor = "multi_thread")]
+        async fn a_login_computer_that_cannot_take_the_sign_in_is_named() {
+            for (step, answer, expected) in [
+                ("prepare", None, "computer_unreachable"),
+                ("prepare", Some("unsupported"), "agent_outdated"),
+                (
+                    "prepare",
+                    Some(r#"{"status":"refused","code":"codex_missing"}"#),
+                    "codex_missing",
+                ),
+                (
+                    "install",
+                    Some(r#"{"status":"refused","code":"identity_mismatch"}"#),
+                    "identity_mismatch",
+                ),
+                ("install", None, "install_unconfirmed"),
+            ] {
+                let mut door = FrontDoor::open();
+                let package = door.package.path().to_owned();
+                std::fs::write(package.join("approved"), "").unwrap();
+                std::fs::write(package.join("codex-prepare"), PREPARED).unwrap();
+                let file = package.join(format!("codex-{step}"));
+                match answer {
+                    Some(answer) => std::fs::write(file, answer).unwrap(),
+                    None => {
+                        let _ = std::fs::remove_file(file);
+                    }
+                }
+
+                let id = door.start_flow(door.codex_instance_flow()).await;
+
+                assert_eq!(
+                    door.ended(&id).await,
+                    ("failed".into(), Some(expected.into())),
+                    "{step} {answer:?}"
+                );
+            }
+        }
+
+        #[tokio::test(flavor = "multi_thread")]
+        async fn a_second_codex_sign_in_is_refused_while_one_waits() {
+            let mut door = FrontDoor::open();
+            std::fs::write(door.package.path().join("codex-prepare"), PREPARED).unwrap();
+            let first = door.start_flow(door.codex_instance_flow()).await;
+            assert_eq!(door.next(&first).await, ("waiting".into(), None));
+
+            let second = door
+                .jobs
+                .clone()
+                .start(door.native.clone(), door.codex_instance_flow());
+
+            assert_eq!(second.status(), 409);
+            door.cancel(&first).await;
         }
 
         #[tokio::test(flavor = "multi_thread")]

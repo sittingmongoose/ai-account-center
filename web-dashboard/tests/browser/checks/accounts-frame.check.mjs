@@ -19,6 +19,22 @@ async function open(t, server, { width = 1440, height = 900, phone = false, duo 
 
 const row = (id) => `.acc-item[data-row="${id}"]`;
 
+async function step3SignInAgain(t, size) {
+	const server = fakeServer({ loginsStep3: true });
+	await open(t, server, size);
+	for (const id of ['codex:one', 'codex:two']) {
+		const again = `${row(id)} [data-probe="signin-again:${id}"]`;
+		await t.until(`${id} offers Sign in again`, (selector) => Boolean(document.querySelector(selector)), again, { timeout: 15000, hard: true });
+		await t.equal(`${id} can be clicked`, await t.page.$eval(again, (el) => !el.disabled && el.getAttribute('aria-disabled') !== 'true'), true);
+		await t.equal(`${id} offers it first`, await t.page.$eval(`${row(id)} .acc-acts [data-probe]`, (el) => el.dataset.probe), `signin-again:${id}`);
+		await t.equal(`${id} keeps Remove`, await t.page.$$eval(`${row(id)} [data-probe="remove:${id}"]`, (els) => els.length), 1);
+	}
+	await t.page.click(`${row('codex:two')} [data-probe="signin-again:codex:two"]`);
+	await t.until('the device code shows', () => document.querySelector('.prov[data-provider="codex"] .cb-text')?.textContent === 'WXYZ-67890', null, { timeout: 15000 });
+	await t.equal('one sign-in request for that row', JSON.stringify(changes(server).map((r) => r.path)), JSON.stringify(['/api/accounts/codex%3Atwo/signin-again']));
+	await t.check('no sideways scroll', await t.page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
+}
+
 const sortedBody = (body) => (body && typeof body === 'object' && !Array.isArray(body))
 	? Object.fromEntries(Object.keys(body).sort().map((key) => [key, sortedBody(body[key])]))
 	: Array.isArray(body) ? body.map(sortedBody) : body;
@@ -385,16 +401,8 @@ export const tests = {
 		await t.equal('no refusal line', await t.page.$$eval(`${row('codex:one')} .row-line.refuse`, (els) => els.length), 0);
 	},
 
-	async 'accounts: Logins step 3 hides AAC Codex sign-in behind the T3 note'(t) {
-		const server = fakeServer({ loginsStep3: true });
-		await open(t, server);
-		for (const id of ['codex:one', 'codex:two']) {
-			await t.until(`${id} names T3`, (rowId) => document.querySelector(`.acc-item[data-row="${rowId}"] .acc-acts .quiet`)?.textContent === 'Signs in through T3 on this computer', id, { timeout: 15000, hard: true });
-			await t.equal(`${id} has no AAC sign-in control`, await t.page.$$eval(`${row(id)} [data-probe^="signin-again:"]`, (els) => els.length), 0);
-			await t.equal(`${id} keeps Remove`, await t.page.$$eval(`${row(id)} [data-probe="remove:${id}"]`, (els) => els.length), 1);
-		}
-		await t.check('no Codex sign-in request was made', !changes(server).some((r) => r.path.includes('signin-again')));
-	},
+	'accounts: a Codex login read from T3 signs in again at 1600': (t) => step3SignInAgain(t, { width: 1600, height: 900 }),
+	'accounts: a Codex login read from T3 signs in again on a phone at 393': (t) => step3SignInAgain(t, { width: 393, height: 852, phone: true }),
 
 	async 'accounts: the live Antigravity login signs in again in place'(t) {
 		const server = fakeServer({ rich: true });

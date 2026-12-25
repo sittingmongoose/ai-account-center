@@ -457,7 +457,6 @@ pub fn view(data: &Value, ctx: &Ctx, clock: &Clock) -> AccountsView {
     let access_open = text(&ctx.check, "accessMode") == "open";
     AccountsView {
         version: super::model::ACCOUNTS_VIEW_VERSION,
-        logins_step3: boolean(data, "loginsStep3"),
         access_message: if access_open {
             "Accounts & Settings needs dashboard sign-in: run `ai-account-center dashboard auth setup` on the dashboard computer.".into()
         } else {

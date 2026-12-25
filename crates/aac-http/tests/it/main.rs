@@ -3,6 +3,7 @@
 mod account_reads;
 mod app_updates;
 mod boot_files;
+mod codex_signin;
 mod config_settings_routes;
 mod contract_edge_and_hub;
 mod dashboard_log;

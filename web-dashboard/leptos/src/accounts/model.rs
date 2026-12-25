@@ -8,7 +8,6 @@ pub const ACCOUNTS_VIEW_VERSION: u64 = 4;
 #[serde(default, rename_all = "camelCase")]
 pub struct AccountsView {
     pub version: u64,
-    pub logins_step3: bool,
     #[serde(deserialize_with = "nullable")]
     pub access_message: String,
     #[serde(deserialize_with = "nullable")]

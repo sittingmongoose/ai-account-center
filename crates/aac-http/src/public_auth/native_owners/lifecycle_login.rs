@@ -1,5 +1,6 @@
 use super::{
     NativeOwners, lifecycle_antigravity as antigravity, lifecycle_codex as codex,
+    lifecycle_codex_instance as codex_instance,
     lifecycle_jobs::Jobs,
     lifecycle_maintenance,
     lifecycle_registry::{antigravity_preflight, codex_cli},
@@ -29,6 +30,7 @@ pub(super) enum Flow {
         add: bool,
         cli: PathBuf,
     },
+    CodexInstance(Box<codex_instance::Instance>),
     Muse {
         source: Box<Source>,
         alias: String,
@@ -50,6 +52,13 @@ impl Flow {
                 (!*add).then(|| format!("codex:{name}")),
                 name.clone(),
                 "ubuntu",
+            ),
+            Self::CodexInstance(instance) => (
+                "codex",
+                "signin-again",
+                Some(format!("codex:{}", instance.name)),
+                instance.name.clone(),
+                instance.platform,
             ),
             Self::Muse { source, .. } => (
                 "muse",
@@ -105,31 +114,17 @@ impl Flow {
                     .await
                     .map_err(|_| ErrorCode::WriteFailed)?
             }
+            Self::CodexInstance(instance) => instance.command(agents, id).await,
             Self::Muse { alias, home_id, .. } => {
                 let relayed = signin_callbacks::muse_login_on_the_mac(home_id.as_deref())
                     .ok_or(ErrorCode::WriteFailed)?;
-                let command = agents
-                    .interactive_command(&Selector::usage("mac", Some(alias)), &relayed)
-                    .await
-                    .ok_or(ErrorCode::ToolMissing)?;
-                let file = command.file.to_str().ok_or(ErrorCode::ToolMissing)?;
-                let argv = command
-                    .args
-                    .iter()
-                    .map(|arg| arg.to_str())
-                    .collect::<Option<Vec<_>>>()
-                    .ok_or(ErrorCode::WriteFailed)?;
-                let env: Map<_, _> = command
-                    .env
-                    .into_iter()
-                    .filter_map(|(key, value)| {
-                        Some((
-                            key.into_string().ok()?,
-                            Value::String(value.into_string().ok()?),
-                        ))
-                    })
-                    .collect();
-                Ok(json!({"file":file,"args":argv,"env":env,"pty":false}))
+                relayed_command(
+                    agents,
+                    &Selector::usage("mac", Some(alias)),
+                    &relayed,
+                    ErrorCode::ToolMissing,
+                )
+                .await
             }
             Self::Antigravity { name, stage, .. } => {
                 let root = agents.root().to_owned();
@@ -148,7 +143,7 @@ impl Flow {
 
     pub(super) fn origins(&self) -> &'static [&'static str] {
         match self {
-            Self::Codex { .. } => &["https://auth.openai.com"],
+            Self::Codex { .. } | Self::CodexInstance(_) => &["https://auth.openai.com"],
             Self::Muse { .. } => &[
                 "https://dev.meta.ai",
                 "https://auth.meta.com",
@@ -180,6 +175,7 @@ impl Flow {
                     Ok(json!({"accountId":format!("codex:{name}"),"email":identity.email,"plan":identity.plan}))
                 }).await.map_err(|_|ErrorCode::WriteFailed)?
             }
+            Self::CodexInstance(instance) => instance.install(agents, id).await,
             Self::Muse {
                 source,
                 alias,
@@ -232,17 +228,49 @@ impl Flow {
         }
     }
 
-    pub(super) async fn cleanup(self, root: PathBuf, id: String) {
+    pub(super) async fn cleanup(self, agents: &Arc<Agents>, id: String) {
         match self {
             Self::Codex { .. } => {
+                let root = agents.root().to_owned();
                 let _ = tokio::task::spawn_blocking(move || codex::cleanup(&root, &id)).await;
             }
+            Self::CodexInstance(instance) => instance.discard(agents, &id).await,
             Self::Antigravity { stage, .. } => {
                 let _ = tokio::task::spawn_blocking(move || drop(stage)).await;
             }
             Self::Muse { .. } => {}
         }
     }
+}
+
+pub(super) async fn relayed_command(
+    agents: &Arc<Agents>,
+    computer: &Selector,
+    relayed: &[std::ffi::OsString],
+    unreachable: ErrorCode,
+) -> Result<Value, ErrorCode> {
+    let command = agents
+        .interactive_command(computer, relayed)
+        .await
+        .ok_or(unreachable)?;
+    let file = command.file.to_str().ok_or(unreachable)?;
+    let argv = command
+        .args
+        .iter()
+        .map(|arg| arg.to_str())
+        .collect::<Option<Vec<_>>>()
+        .ok_or(ErrorCode::WriteFailed)?;
+    let env: Map<_, _> = command
+        .env
+        .into_iter()
+        .filter_map(|(key, value)| {
+            Some((
+                key.into_string().ok()?,
+                Value::String(value.into_string().ok()?),
+            ))
+        })
+        .collect();
+    Ok(json!({"file":file,"args":argv,"env":env,"pty":false}))
 }
 
 pub(super) fn route<'a>(method: &Method, path: &'a str) -> Option<&'a str> {
@@ -299,11 +327,17 @@ pub(super) async fn handle(native: &NativeOwners, raw_id: &str, request: Request
                 .unwrap_or(codex::Step3State::Damaged);
             match step3 {
                 codex::Step3State::Active => {
-                    return error(
-                        409,
-                        "step3_t3_signin",
-                        "Codex accounts sign in through T3 on your computer while Central Logins step 3 is active.",
-                    );
+                    if !secure {
+                        return error(
+                            403,
+                            "secure_transport_required",
+                            "Use the secure dashboard address (HTTPS or a tunnel) for keys and sign-in codes.",
+                        );
+                    }
+                    return match codex_instance::locate(native, name).await {
+                        Ok(instance) => start(native, Flow::CodexInstance(Box::new(instance))),
+                        Err(reply) => reply,
+                    };
                 }
                 codex::Step3State::Damaged => {
                     return error(
@@ -1168,27 +1202,83 @@ mod step3_http_tests {
         jobs.stop().await;
     }
 
+    async fn step3_sign_in_again(
+        native: &NativeOwners,
+        name: &str,
+        access: DashboardAccess,
+    ) -> (u16, Value) {
+        let mut request = post_req(
+            &format!("/api/accounts/codex:{name}/signin-again"),
+            json!({}),
+        );
+        request.extensions_mut().insert(access);
+        let (status, _, body) =
+            read_reply(handle(native, &format!("codex:{name}"), request).await).await;
+        (status, body)
+    }
+
     #[tokio::test]
-    async fn step3_codex_signin_again_returns_409_step3_t3_signin() {
+    async fn step3_codex_signin_again_starts_a_job_on_a_secure_connection_only() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap().join("ccs");
         fs::create_dir_all(&root).unwrap();
         set_private(&root, 0o700);
-        let existing_id = "a".repeat(64);
-        write_step3(&root, &[("work", &existing_id, "work@example.test")]);
-        let (native, jobs) = start_native(&root).await;
-
-        let (status, _, body) = read_reply(
-            handle(
-                &native,
-                "codex:work",
-                post_req("/api/accounts/codex:work/signin-again", json!({})),
-            )
-            .await,
+        write_step3(&root, &[("work", &"a".repeat(64), "work@example.test")]);
+        let computers = root.join("computers.json");
+        fs::write(
+            &computers,
+            json!({"ubuntu":{"label":"Ubuntu","os":"linux","sshAlias":"login.invalid"}})
+                .to_string(),
         )
-        .await;
-        assert_eq!(status, 409);
-        assert_eq!(body["code"], "step3_t3_signin");
+        .unwrap();
+        set_private(&computers, 0o600);
+        let (mut native, jobs) = start_native(&root).await;
+        native.attach_test_codex_inventory(None, Arc::new(|_, _, _, _| Err("unused")));
+
+        let plain = DashboardAccess {
+            secure_transport: false,
+            plain_transport: true,
+            direct_loopback: false,
+            ..browser_access()
+        };
+        let (status, body) = step3_sign_in_again(&native, "work", plain).await;
+        assert_eq!(status, 403, "{body}");
+        assert_eq!(body["code"], "secure_transport_required");
+        assert!(body.get("fallback").is_none(), "{body}");
+
+        let trusted_network = DashboardAccess {
+            plain_transport: true,
+            trusted_peer: true,
+            direct_loopback: false,
+            ..browser_access()
+        };
+        let (status, body) = step3_sign_in_again(&native, "work", trusted_network).await;
+        assert_eq!(status, 202, "{body}");
+        assert_eq!(body["job"]["provider"], "codex");
+        assert_eq!(body["job"]["mode"], "signin-again");
+        assert_eq!(body["job"]["accountId"], "codex:work");
+        assert_eq!(body["job"]["platform"], "ubuntu");
+
+        jobs.stop().await;
+    }
+
+    #[tokio::test]
+    async fn step3_codex_signin_again_names_a_profile_without_a_pin() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap().join("ccs");
+        fs::create_dir_all(&root).unwrap();
+        set_private(&root, 0o700);
+        write_step3(&root, &[("loose", &"a".repeat(64), "loose@example.test")]);
+        let switch = root.join("logins-step3.json");
+        let mut unpinned: Value = serde_json::from_slice(&fs::read(&switch).unwrap()).unwrap();
+        unpinned["codex"] = json!({});
+        fs::write(&switch, unpinned.to_string()).unwrap();
+        let (mut native, jobs) = start_native(&root).await;
+        native.attach_test_codex_inventory(Some("ubuntu"), Arc::new(|_, _, _, _| Err("unused")));
+
+        let (status, body) = step3_sign_in_again(&native, "loose", browser_access()).await;
+        assert_eq!(status, 409, "{body}");
+        assert_eq!(body["code"], "codex_not_pinned");
 
         jobs.stop().await;
     }

@@ -68,7 +68,10 @@ impl Command {
             && Path::new(&self.file).is_absolute()
             && ascii(&self.file, 1024)
             && self.args.len() <= 64
-            && self.args.iter().all(|arg| ascii(arg, 4096))
+            && self
+                .args
+                .iter()
+                .all(|arg| aac_core::signin::command_argument(arg))
             && self.env.len() <= 64
             && self
                 .env
@@ -90,14 +93,17 @@ pub fn agent_start(ccs: &Path, input: &str) -> Option<(u64, Value)> {
             start.platform.as_str(),
             start.mode.as_str()
         ),
-        ("codex", "device-code", "ubuntu", "add" | "signin-again")
-            | (
-                "antigravity",
-                "supervised-cli",
-                "ubuntu",
-                "add" | "signin-again"
-            )
-            | ("muse", "device-code", "mac", "signin-again")
+        (
+            "codex",
+            "device-code",
+            "ubuntu" | "mac",
+            "add" | "signin-again"
+        ) | (
+            "antigravity",
+            "supervised-cli",
+            "ubuntu",
+            "add" | "signin-again"
+        ) | ("muse", "device-code", "mac", "signin-again")
     );
     let account_matches = match (start.mode.as_str(), &start.account_id) {
         ("add", None) => true,
@@ -188,6 +194,76 @@ mod tests {
         assert_eq!(wire["platform"], "mac");
         request["ccs"] = json!("/another/journal");
         assert!(agent_start(Path::new(root), &request.to_string()).is_none());
+    }
+
+    fn codex_start(platform: &str, command: Value) -> Option<(u64, Value)> {
+        let root = if cfg!(windows) {
+            r"C:\fixture\ccs"
+        } else {
+            "/fixture/ccs"
+        };
+        let request = json!({
+            "jobId":"job_0123456789abcdef","frontDoorPid":42,"provider":"codex",
+            "kind":"device-code","mode":"signin-again","accountId":"codex:work",
+            "profileName":"work","platform":platform,
+            "allowedOrigins":["https://auth.openai.com"],"timeoutMs":300000,
+            "command":command
+        });
+        agent_start(Path::new(root), &request.to_string())
+    }
+
+    fn fixture_program() -> &'static str {
+        if cfg!(windows) {
+            r"C:\fixture\ssh.exe"
+        } else {
+            "/fixture/ssh"
+        }
+    }
+
+    #[test]
+    fn a_command_argument_may_hold_line_breaks_and_nothing_else_new() {
+        let file = fixture_program();
+        let with_argument = |argument: &str| {
+            codex_start(
+                "ubuntu",
+                json!({"file":file,"args":[argument],"env":{},"pty":false}),
+            )
+            .is_some()
+        };
+        let longest = "a".repeat(aac_core::signin::MAX_COMMAND_ARGUMENT_BYTES);
+        assert!(with_argument("first line\nsecond line"));
+        assert!(with_argument(&longest));
+        for refused in [
+            "",
+            "tab\there",
+            "return\r",
+            "nul\0",
+            "\u{7f}",
+            "caf\u{e9}",
+            &format!("{longest}a"),
+        ] {
+            assert!(!with_argument(refused), "{} bytes", refused.len());
+        }
+        for command in [
+            json!({"file":format!("{file}\nx"),"args":[],"env":{},"pty":false}),
+            json!({"file":file,"args":[],"env":{"HOME":"a\nb"},"pty":false}),
+            json!({"file":file,"args":[],"env":{"HO\nME":"a"},"pty":false}),
+        ] {
+            assert!(
+                codex_start("ubuntu", command.clone()).is_none(),
+                "{command}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_codex_sign_in_starts_for_a_login_on_linux_or_a_mac() {
+        let command = json!({"file":fixture_program(),"args":[],"env":{},"pty":false});
+        for platform in ["ubuntu", "mac"] {
+            let (_, wire) = codex_start(platform, command.clone()).expect(platform);
+            assert_eq!(wire["platform"], platform);
+        }
+        assert!(codex_start("windows", command).is_none());
     }
 
     #[cfg(unix)]

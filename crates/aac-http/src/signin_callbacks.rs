@@ -241,6 +241,25 @@ fn evaluate(request: Request) -> Option<Value> {
     }
 }
 
+fn passed_env<'a>(value: impl Fn(&str) -> Option<&'a str>) -> serde_json::Map<String, Value> {
+    CODEX_PASSED_ENV
+        .into_iter()
+        .filter_map(|key| Some((key.to_owned(), json!(value(key)?))))
+        .collect()
+}
+
+pub(crate) fn codex_passed_env(
+    env: impl Iterator<Item = (std::ffi::OsString, std::ffi::OsString)>,
+) -> serde_json::Map<String, Value> {
+    let env: std::collections::BTreeMap<String, String> = env
+        .filter_map(|(key, value)| Some((key.into_string().ok()?, value.into_string().ok()?)))
+        .filter(|(_, value)| {
+            !value.is_empty() && value.bytes().all(|b| b == b' ' || b.is_ascii_graphic())
+        })
+        .collect();
+    passed_env(|key| env.get(key).map(String::as_str))
+}
+
 pub(crate) fn codex_prepare(
     root: &Path,
     staging: &str,
@@ -255,12 +274,7 @@ pub(crate) fn codex_prepare(
         return decline();
     }
     let codex_home = root.join("codex-instances").join(staging);
-    let mut command_env = serde_json::Map::new();
-    for key in CODEX_PASSED_ENV {
-        if let Some(value) = env.get(key).and_then(|value| value.as_str()) {
-            command_env.insert(key.to_owned(), json!(value));
-        }
-    }
+    let mut command_env = passed_env(|key| env.get(key).and_then(|value| value.as_str()));
     command_env.insert("TERM".to_owned(), json!("dumb"));
     command_env.insert("NO_COLOR".to_owned(), json!("1"));
     command_env.insert("CODEX_HOME".to_owned(), json!(codex_home.to_str()?));
