@@ -22,6 +22,15 @@ use std::sync::{Arc, Mutex};
 const DAY_MS: f64 = 86_400_000.0;
 const MAX_CLAUDE_429_STREAK: u8 = 5;
 
+/// What an account's saved credential is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CredentialKind {
+    /// A key saved in Settings; a provider that refuses it wants a new one.
+    Key,
+    /// A sign-in the provider's own tool keeps and refreshes.
+    SignIn,
+}
+
 /// A computer the coordinator may read.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UsageHost {
@@ -76,6 +85,8 @@ pub struct UsageFailoverTarget {
     pub ccs_dir: PathBuf,
     /// The full source/credential binding.
     pub binding: String,
+    /// What the account's saved credential is.
+    pub credential: CredentialKind,
     /// The configured primary sources.
     pub primary_sources: Vec<PrimarySource>,
     /// Windows Desktop quota uses the slower staggered cadence.
@@ -2146,6 +2157,9 @@ impl FailoverCoordinator {
         let mut account = account;
         let message_for = |code: &str| -> Option<&'static str> {
             match code {
+                "needs_sign_in" if target.credential == CredentialKind::Key => {
+                    Some("The provider no longer accepts this key; add a new key in Settings.")
+                }
                 "needs_sign_in" => Some("Sign in again on the configured source to refresh usage."),
                 "no_browser_cookie" => {
                     Some("Connect a browser quota session for the configured account.")
@@ -2400,6 +2414,7 @@ mod tests {
             provider: "opencode-go".to_owned(),
             ccs_dir,
             binding: "fixture".to_owned(),
+            credential: CredentialKind::Key,
             primary_sources: vec![PrimarySource {
                 host: UsageHost {
                     host: "ubuntu".to_owned(),
@@ -2486,6 +2501,7 @@ mod tests {
         let mut target = peek_target(dir.path().to_owned());
         target.account_id = "cursor:fixture".into();
         target.provider = "cursor".into();
+        target.credential = CredentialKind::SignIn;
         target.primary_sources[0].selector = "discover".into();
         let owners = collection_owners();
         let writer = FailoverCoordinator::new(Arc::new(NoReads), owners.clone());
@@ -2631,6 +2647,7 @@ mod tests {
             provider: "zai".into(),
             ccs_dir: dir.path().to_owned(),
             binding: r#"["zai:usage","zai","ubuntu",null,{"kind":"discover"}]"#.into(),
+            credential: CredentialKind::SignIn,
             primary_sources: vec![PrimarySource {
                 host: UsageHost {
                     host: "ubuntu".into(),
@@ -2804,6 +2821,7 @@ mod tests {
             binding:
                 r#"["zai:acct:0123abcd","zai","ubuntu",null,{"kind":"aac-key","keyId":"0123abcd"}]"#
                     .into(),
+            credential: CredentialKind::Key,
             primary_sources: vec![PrimarySource {
                 host: UsageHost {
                     host: "ubuntu".into(),
@@ -2861,6 +2879,7 @@ mod tests {
             ccs_dir: dir.path().to_owned(),
             binding: r#"["kimi-code:usage","kimi-code","mac","fixture-mac",{"kind":"discover"}]"#
                 .into(),
+            credential: CredentialKind::SignIn,
             primary_sources: vec![PrimarySource {
                 host: UsageHost {
                     host: "mac".into(),
@@ -3047,6 +3066,7 @@ mod tests {
                 provider: "claude".into(),
                 ccs_dir: dir.path().to_owned(),
                 binding: format!(r#"{{"id":"{id}","email":"{email}"}}"#),
+                credential: CredentialKind::SignIn,
                 primary_sources: vec![PrimarySource {
                     host: UsageHost {
                         host: "windows".into(),
@@ -3237,6 +3257,7 @@ mod tests {
             provider: "claude".into(),
             ccs_dir: dir.path().to_owned(),
             binding: format!(r#"{{"id":"{id}","selector":"{selector}"}}"#),
+            credential: CredentialKind::SignIn,
             primary_sources: vec![PrimarySource {
                 host: UsageHost {
                     host: "windows".into(),
@@ -3517,6 +3538,7 @@ mod tests {
             provider: "claude".into(),
             ccs_dir: dir.path().to_owned(),
             binding: r#"{"id":"default","email":"owner@example.test"}"#.into(),
+            credential: CredentialKind::SignIn,
             primary_sources: vec![PrimarySource {
                 host: UsageHost {
                     host: "windows".into(),
@@ -3537,6 +3559,7 @@ mod tests {
             provider: "claude".into(),
             ccs_dir: dir.path().to_owned(),
             binding: r#"{"id":"work","email":"work@example.test"}"#.into(),
+            credential: CredentialKind::SignIn,
             primary_sources: vec![PrimarySource {
                 host: UsageHost {
                     host: "windows".into(),
@@ -3557,6 +3580,7 @@ mod tests {
             provider: "claude".into(),
             ccs_dir: dir.path().to_owned(),
             binding: r#"{"id":"code-default","email":"code@example.test"}"#.into(),
+            credential: CredentialKind::SignIn,
             primary_sources: vec![PrimarySource {
                 host: UsageHost {
                     host: "windows".into(),
@@ -3829,6 +3853,7 @@ mod tests {
             provider: "claude".into(),
             ccs_dir: ccs.to_owned(),
             binding: "fixture".into(),
+            credential: CredentialKind::SignIn,
             primary_sources: vec![PrimarySource {
                 host: host("alexis-windows"),
                 selector: "claude-desktop-profile:default".into(),
@@ -4137,6 +4162,7 @@ mod tests {
             provider: "claude".into(),
             ccs_dir: root,
             binding: "fixture".into(),
+            credential: CredentialKind::SignIn,
             primary_sources: vec![PrimarySource {
                 host: primary,
                 selector: CONFIGURED.into(),
@@ -4812,6 +4838,99 @@ mod tests {
             );
             let stripped = contract::strip_claude_extras(&reading).value();
             assert!(stripped.get("resetIneligibleReason").is_none());
+        }
+    }
+
+    #[tokio::test]
+    async fn a_refused_key_says_to_add_a_new_key_and_a_signed_in_account_keeps_its_sentence() {
+        struct Fixture {
+            now: f64,
+            failure: Option<Value>,
+        }
+        struct Deps(Arc<Mutex<Fixture>>);
+        impl FailoverDeps for Deps {
+            fn transport<'a>(
+                &'a self,
+                _host: &'a UsageHost,
+                request: &'a Value,
+            ) -> Pin<Box<dyn Future<Output = Result<Value, ()>> + Send + 'a>> {
+                let state = Arc::clone(&self.0);
+                let request = request.clone();
+                Box::pin(async move {
+                    let fixture = state.lock().unwrap_or_else(|e| e.into_inner());
+                    if request["action"] == "inventory" {
+                        return Ok(json!({
+                            "version":1,"action":"inventory",
+                            "candidates":[{
+                                "locator":"1".repeat(64),
+                                "selectors":["aac-key:2e034ec2"],
+                                "revision":"2".repeat(64),
+                                "identity":{"kind":"opencode-go-key","key":"a".repeat(64)},
+                                "email":Value::Null,"plan":Value::Null
+                            }]
+                        }));
+                    }
+                    let Some(failure) = fixture.failure.clone() else {
+                        let at = aac_num::ecma::to_iso_string(fixture.now as i64).expect("iso");
+                        return Ok(json!({
+                            "version":1,"action":"collect","candidate":request["candidate"].clone(),
+                            "failureCode":Value::Null,
+                            "sample":{"status":"ok","sampledAt":at,"fetchedAt":at,
+                                "windows":[{"key":"monthly","label":"Monthly","usedPercent":42}]}
+                        }));
+                    };
+                    Ok(json!({
+                        "version":1,"action":"collect","candidate":request["candidate"].clone(),
+                        "sample":Value::Null,"failureCode":failure
+                    }))
+                })
+            }
+            fn hosts<'a>(&'a self) -> Pin<Box<dyn Future<Output = Vec<UsageHost>> + Send + 'a>> {
+                Box::pin(async { Vec::new() })
+            }
+            fn now(&self) -> f64 {
+                self.0.lock().unwrap_or_else(|e| e.into_inner()).now
+            }
+        }
+
+        for (credential, refused) in [
+            (
+                CredentialKind::Key,
+                "The provider no longer accepts this key; add a new key in Settings.",
+            ),
+            (
+                CredentialKind::SignIn,
+                "Sign in again on the configured source to refresh usage.",
+            ),
+        ] {
+            let dir = tempfile::tempdir().expect("account root");
+            let fixture = Arc::new(Mutex::new(Fixture {
+                now: 1_791_979_200_000.0,
+                failure: None,
+            }));
+            let coordinator =
+                FailoverCoordinator::new(Arc::new(Deps(Arc::clone(&fixture))), collection_owners());
+            let mut target = peek_target(dir.path().to_owned());
+            target.credential = credential;
+            let template = json!({
+                "id": "opencode-go:acct:2e034ec2", "provider": "opencode-go",
+                "providerLabel": "OpenCode Go", "label": "Key 2e034ec2",
+                "platform": "ubuntu", "status": "unavailable", "email": Value::Null,
+                "windows": []
+            });
+
+            let fresh = coordinator.collect(&target, &template).await;
+            assert_eq!(fresh["status"], "ok", "{fresh}");
+            assert_eq!(fresh["windows"][0]["usedPercent"], 42.0, "{fresh}");
+
+            {
+                let mut fixture = fixture.lock().unwrap_or_else(|e| e.into_inner());
+                fixture.now += 120_000.0;
+                fixture.failure = Some(json!("needs_sign_in"));
+            }
+            let refused_row = coordinator.collect(&target, &template).await;
+            assert_eq!(refused_row["status"], "needs_sign_in", "{refused_row}");
+            assert_eq!(refused_row["message"], refused, "{credential:?}");
         }
     }
 }

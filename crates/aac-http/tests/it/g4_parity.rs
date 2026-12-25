@@ -5,8 +5,8 @@
 use aac_files::registry::{self, Owners};
 use aac_http::account_usage::coordinator::UsageIdentity;
 use aac_http::account_usage::coordinator::{
-    FailoverCoordinator, FailoverDeps, PrimarySource, UsageFailoverTarget, UsageHost,
-    identity_cooldown_key,
+    CredentialKind, FailoverCoordinator, FailoverDeps, PrimarySource, UsageFailoverTarget,
+    UsageHost, identity_cooldown_key,
 };
 use aac_test_support::tempfile;
 #[cfg(unix)]
@@ -141,6 +141,7 @@ fn target(value: &Value, ccs_dir: PathBuf) -> UsageFailoverTarget {
         provider: value["provider"].as_str().unwrap_or("").to_owned(),
         ccs_dir,
         binding: value["binding"].as_str().unwrap_or("").to_owned(),
+        credential: CredentialKind::SignIn,
         primary_sources,
         claude_desktop_cadence: value["claudeDesktopCadence"] == json!(true),
         expected_email: value

@@ -23,7 +23,6 @@ use std::{
 pub(crate) const MAX_BYTES: usize = 1024 * 1024;
 const MAX_KEY_FILE_BYTES: usize = 4096;
 const KEY_ENTROPY: &[u8] = b"AAC/account-key/v1";
-const OPENCODE_GO_URL: &str = "https://opencode.ai/zen/go/v1/usage";
 
 static KEY_ID_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"\A[a-f0-9]{8}\z").unwrap_or_else(|_| unreachable!("constant regex"))
@@ -2105,54 +2104,11 @@ impl PlanTransport for ReqwestPlanTransport {
                 retry_after: None,
             })?;
             let status = resp.status().as_u16();
-            match status {
-                401 => {
-                    return Err(CollectionError {
-                        status: "needs_sign_in",
-                        message: "The saved credential was rejected by the usage service.",
-                        failure_code: None,
-                        retry_after: None,
-                    });
-                }
-                403 if url == OPENCODE_GO_URL => {
-                    return Err(CollectionError {
-                        status: "error",
-                        message: "OpenCode Go usage access is unavailable; the saved key's sign-in status could not be verified.",
-                        failure_code: Some("provider_error"),
-                        retry_after: None,
-                    });
-                }
-                403 => {
-                    return Err(CollectionError {
-                        status: "needs_sign_in",
-                        message: "The saved account cannot access this plan's usage.",
-                        failure_code: None,
-                        retry_after: None,
-                    });
-                }
-                429 => {
-                    let retry_hdr = resp
-                        .headers()
-                        .get("retry-after")
-                        .and_then(|h| h.to_str().ok());
-                    let retry = retry_after_seconds(retry_hdr, now_unix_secs(self.now_override));
-                    return Err(CollectionError {
-                        status: "error",
-                        message: "The usage service asked to slow down; try again later.",
-                        failure_code: Some("rate_limited"),
-                        retry_after: Some(retry),
-                    });
-                }
-                300.. => {
-                    return Err(CollectionError {
-                        status: "error",
-                        message: "The usage service could not complete the request.",
-                        failure_code: None,
-                        retry_after: None,
-                    });
-                }
-                _ => {}
-            }
+            let retry_hdr = resp
+                .headers()
+                .get("retry-after")
+                .and_then(|h| h.to_str().ok())
+                .map(str::to_owned);
             let mut raw = Vec::new();
             while let Some(chunk) = resp.chunk().await.map_err(|_| CollectionError {
                 status: "error",
@@ -2171,13 +2127,26 @@ impl PlanTransport for ReqwestPlanTransport {
                 let take = chunk.len().min(MAX_BYTES + 1 - raw.len());
                 raw.extend_from_slice(&chunk[..take]);
                 if raw.len() > MAX_BYTES {
-                    return Err(CollectionError {
-                        status: "error",
-                        message: "The usage service returned an oversized response.",
-                        failure_code: None,
-                        retry_after: None,
-                    });
+                    break;
                 }
+            }
+            if let Some(refusal) = crate::quota::refusal(url, status, &raw) {
+                return Err(CollectionError {
+                    status: refusal.status,
+                    message: refusal.message,
+                    failure_code: refusal.failure_code,
+                    retry_after: refusal.retry_after.then(|| {
+                        retry_after_seconds(retry_hdr.as_deref(), now_unix_secs(self.now_override))
+                    }),
+                });
+            }
+            if raw.len() > MAX_BYTES {
+                return Err(CollectionError {
+                    status: "error",
+                    message: "The usage service returned an oversized response.",
+                    failure_code: None,
+                    retry_after: None,
+                });
             }
             if text {
                 let s = String::from_utf8(raw).map_err(|_| CollectionError {
