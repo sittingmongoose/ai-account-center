@@ -217,13 +217,16 @@ signed out from another browser.
   the browser signed out: the page keeps what the browser saved and shows the
   sign-in form with one line saying the check could not be made, and signing in
   repairs the file. Sign-out, "sign out other browsers" and the page's live
-  connection wait with an "unavailable, try again" answer meanwhile. Loading the
-  page still counts as a use and renews the browser's place. A file that is
-  damaged rather than unread — its contents, version, owner or mode — is
-  repaired at once on the next request, and every browser older than it is signed
-  out in the ordinary way. A sign-in with the right password always repairs what
-  nobody could read; it is a repair, so it signs the other browsers out, and the
-  dashboard starts even when it cannot read that file at start.
+  connection wait with an "unavailable, try again" answer meanwhile; a request
+  writes no record, though loading the page still counts as a use and rewrites
+  this browser's own. A file that is damaged rather than unread — its contents,
+  version, owner or mode — is repaired at once on the next request, and every
+  browser older than it is signed out in the ordinary way; a file the dashboard
+  may not read is not damaged and is only repaired by a sign-in. A sign-in with
+  the right password repairs what nobody could read, and the dashboard starts even
+  when it cannot read that file at start; that is a repair, so it signs the other
+  browsers out. It cannot repair a folder that a sign-in may not read or write, or
+  something that is not a file standing in the place: put that right first.
 - **"Trust this local network"** (Settings > Dashboard sign-in) is off by
   default. When it is on, plain HTTP from a peer in the trusted networks
   counts as secure for password change, LAN first-run setup, device pair and

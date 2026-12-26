@@ -3683,3 +3683,106 @@ async fn a_digest_that_is_a_link_is_ended_and_replaced() {
         (StatusCode::OK, Some(StatusCode::OK))
     );
 }
+
+async fn page_message(srv: &InProcessServer, page: &mut Page) -> String {
+    srv.auth.events().publish(DashboardEvent::StatusChanged {});
+    match tokio::time::timeout(Duration::from_millis(1500), page.next()).await {
+        Err(_) => "silent".into(),
+        Ok(Some(Ok(Message::Text(_)))) => "event".into(),
+        Ok(Some(Ok(Message::Close(Some(frame))))) => format!("close {}", u16::from(frame.code)),
+        Ok(_) => "gone".into(),
+    }
+}
+
+#[tokio::test]
+async fn a_page_of_an_unread_digest_gets_nothing_and_stays() {
+    let srv = InProcessServer::start_with_doc(configured_auth_doc(None)).await;
+    write_state(&srv, 1);
+    let cookie = srv.login(USERNAME, PASSWORD, Some(true)).await;
+    let mut page = open_page(&srv, &cookie).await;
+    let config = fs::read(srv.root.join("config.yaml")).unwrap();
+    let stamp = fs::read(srv.root.join("auth/credential.json")).unwrap();
+    another_password(&srv.root);
+    unreadable(&srv.root.join("auth/credential.json"));
+
+    assert_eq!(
+        page_message(&srv, &mut page).await,
+        "silent",
+        "the page of a digest nobody could read is served nothing"
+    );
+
+    write_private(
+        &srv.root.join("config.yaml"),
+        std::str::from_utf8(&config).unwrap(),
+    );
+    readable_again(&srv.root.join("auth/credential.json"), &stamp);
+    assert_eq!(
+        page_message(&srv, &mut page).await,
+        "event",
+        "the same page is served again once the digest reads"
+    );
+}
+
+#[tokio::test]
+async fn the_page_of_the_old_password_is_closed_by_the_sign_in_that_settles_it() {
+    let srv = InProcessServer::start_with_doc(configured_auth_doc(None)).await;
+    write_state(&srv, 1);
+    let old = srv.login(USERNAME, PASSWORD, Some(true)).await;
+    let mut page = open_page(&srv, &old).await;
+    another_password(&srv.root);
+    unreadable(&srv.root.join("auth/credential.json"));
+
+    assert_eq!(page_message(&srv, &mut page).await, "silent");
+    let (status, fresh) = sign_in(&srv, OTHER_PASSWORD).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        page_message(&srv, &mut page).await,
+        "close 4001",
+        "the page of the old password is closed by the sign-in that settles the digest"
+    );
+    assert_eq!(
+        served_status(&srv, fresh.as_ref()).await,
+        Some(StatusCode::OK)
+    );
+}
+
+#[tokio::test]
+async fn a_deleted_digest_after_a_password_change_ends_the_browser_of_the_old_password() {
+    let srv = InProcessServer::start_with_doc(configured_auth_doc(None)).await;
+    write_state(&srv, 1);
+    let old = srv.login(USERNAME, PASSWORD, Some(true)).await;
+    another_password(&srv.root);
+    let stamp_file = srv.root.join("auth/credential.json");
+    unreadable(&stamp_file);
+    assert_eq!(
+        status_of(&srv, "/api/auth/session", Some(&old)).await,
+        StatusCode::SERVICE_UNAVAILABLE,
+        "the digest could not be read this once"
+    );
+    fs::remove_file(&stamp_file).unwrap();
+    assert_eq!(
+        status_of(&srv, "/api/auth/session", Some(&old)).await,
+        StatusCode::UNAUTHORIZED,
+        "a digest that was not read and is then missing is not a new installation"
+    );
+}
+
+#[tokio::test]
+async fn a_digest_that_is_missing_at_start_ends_nobody() {
+    let srv = InProcessServer::start_with_doc(configured_auth_doc(None)).await;
+    write_state(&srv, 1);
+    let cookie = srv.login(USERNAME, PASSWORD, Some(true)).await;
+    let (_keep, root) = srv.stop_and_keep_root().await;
+    fs::remove_file(root.join("auth/credential.json")).unwrap();
+    let srv = InProcessServer::reopen(root.clone()).await;
+    assert_eq!(
+        status_of(&srv, "/api/auth/session", Some(&cookie)).await,
+        StatusCode::OK,
+        "a first start without a digest signs nobody out"
+    );
+    assert!(
+        serde_json::from_slice::<Value>(&fs::read(root.join("auth/credential.json")).unwrap())
+            .is_ok(),
+        "the start writes the digest"
+    );
+}

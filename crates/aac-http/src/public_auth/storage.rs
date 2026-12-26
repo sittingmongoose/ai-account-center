@@ -351,18 +351,22 @@ impl Files {
         Ok(())
     }
 
-    pub(super) fn sync_credential(&self, config: &Config) -> Result<(), StoreError> {
+    pub(super) fn sync_credential(
+        &self,
+        config: &Config,
+        unsettled: bool,
+    ) -> Result<(), StoreError> {
         if !config.configured() {
             return Ok(());
         }
         let expected = config.stamp();
         match self.present(CREDENTIAL, SMALL, true) {
-            Present::Missing => (),
             Present::Bytes(bytes) if stamp_of(&bytes).is_some_and(|stamp| stamp == *expected) => {
                 return Ok(());
             }
             Present::Unread => return Err(StoreError),
-            Present::Bytes(_) | Present::Damaged => {
+            Present::Missing if !unsettled => (),
+            Present::Missing | Present::Bytes(_) | Present::Damaged => {
                 self.bump_epoch()?;
             }
         }

@@ -244,7 +244,7 @@ impl DashboardAuth {
         let config = Config::new(files.config()?, &env);
         let credential_stamp = config.stamp();
         let credential_stamp = files
-            .sync_credential(&config)
+            .sync_credential(&config, false)
             .ok()
             .map(|()| credential_stamp);
         let secret = files.secret(&env)?;
@@ -1113,7 +1113,11 @@ impl AuthRuntime {
     fn settle_credential(&mut self, config: &Config) -> bool {
         let stamp = config.stamp();
         if self.credential_stamp.as_ref() != Some(&stamp) {
-            if self.files.sync_credential(config).is_err() {
+            if self
+                .files
+                .sync_credential(config, self.credential_stamp.is_none())
+                .is_err()
+            {
                 self.credential_stamp = None;
                 return false;
             }
@@ -4248,6 +4252,39 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
+    fn unread_state(b: &Bench) -> Option<std::fs::File> {
+        use std::os::unix::fs::PermissionsExt;
+        let path = b
+            ._home
+            .path()
+            .canonicalize()
+            .unwrap()
+            .join("auth/state.json");
+        std::fs::write(&path, br#"{"version":1,"sessionEpoch":1}"#).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
+        None
+    }
+
+    #[cfg(windows)]
+    fn unread_state(b: &Bench) -> Option<std::fs::File> {
+        use std::os::windows::fs::OpenOptionsExt;
+        let path = b
+            ._home
+            .path()
+            .canonicalize()
+            .unwrap()
+            .join("auth/state.json");
+        std::fs::write(&path, br#"{"version":1,"sessionEpoch":1}"#).unwrap();
+        Some(
+            std::fs::OpenOptions::new()
+                .read(true)
+                .share_mode(0)
+                .open(&path)
+                .unwrap(),
+        )
+    }
+
     fn full_file_opens_with(readable_epoch: bool) -> (bool, bool, bool) {
         let b = bench();
         let t = now();
@@ -4268,21 +4305,13 @@ mod tests {
         for i in 0..498 {
             entries.push(record(&format!("n{i}"), epoch, false, true, t - 500 + i));
         }
-        if !readable_epoch {
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                let path = b
-                    ._home
-                    .path()
-                    .canonicalize()
-                    .unwrap()
-                    .join("auth/state.json");
-                std::fs::write(&path, br#"{"version":1,"sessionEpoch":1}"#).unwrap();
-                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
-            }
-        }
+        let holding = if readable_epoch {
+            None
+        } else {
+            unread_state(&b)
+        };
         let sessions = open_file(&b, entries);
+        drop(holding);
         (
             sessions
                 .read_record(&sha("ended"), &b.connection, t)
@@ -4296,7 +4325,6 @@ mod tests {
         )
     }
 
-    #[cfg(unix)]
     #[test]
     fn a_full_list_that_cannot_read_the_epoch_ends_nobody() {
         let (ended, remembered, longest_unused) = full_file_opens_with(false);

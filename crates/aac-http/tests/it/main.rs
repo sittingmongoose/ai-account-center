@@ -32,6 +32,8 @@ mod store_host;
 #[path = "../support/private_root.rs"]
 mod support;
 mod usage_cli;
+#[cfg(windows)]
+mod windows_unread_files;
 
 #[cfg(test)]
 mod tree_layout {
