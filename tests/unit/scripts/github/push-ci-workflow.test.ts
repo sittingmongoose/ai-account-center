@@ -1850,7 +1850,7 @@ describe('the commands each job runs', () => {
       'windows-tray-checks': 30,
       'windows-agent-tests': 45,
       'windows-native-tests': 45,
-      'mac-tests': 75,
+      'mac-tests': 45,
       'ci-gate': 5,
     });
   });

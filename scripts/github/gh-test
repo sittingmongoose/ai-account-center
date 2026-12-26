@@ -262,7 +262,6 @@ def limit_every_step(text):
 
 def rehearsal(head, branch):
     text = git("show", f"{head}:.github/workflows/push-ci.yml") + "\n"
-    source = load_workflow(text, "push-ci.yml")
     sections = set(re.findall(r"^([\w-]+):", text, re.M))
     if sections != PUSH_CI_SECTIONS:
         refuse(f"push-ci.yml changed its shape: its sections are {', '.join(sorted(sections))}")
@@ -295,7 +294,8 @@ def rehearsal(head, branch):
                  f"{len(re.findall(r'^      - ', text, re.M))}")
     written = (f"name: {branch}\n\non:\n  push:\n    branches: ['{branch}']\n\n"
                f"permissions:\n  contents: read\n\n{text}")
-    verify_rehearsal(source, written)
+    verify_rehearsal(load_workflow(git("show", f"{head}:.github/workflows/push-ci.yml") + "\n",
+                                   "push-ci.yml"), written)
     return written, computers, limits
 
 
@@ -322,6 +322,8 @@ def refuse_other_runs(head, branch):
     paths = git("ls-tree", "--full-tree", "--name-only", head, folder).splitlines()
     others = []
     for path in paths:
+        if path == f"{folder}push-ci.yml":
+            continue
         text = git("show", f"{head}:{path}")
         try:
             loaded = yaml.load(text, Loader=NoDuplicateKeys)

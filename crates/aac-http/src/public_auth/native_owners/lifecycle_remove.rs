@@ -2,7 +2,7 @@ use super::{
     NativeOwners, lifecycle_antigravity as antigravity,
     lifecycle_codex::{self as codex, RemoveError},
     lifecycle_keys::{KeyStore, key_binding, key_id},
-    lifecycle_label::{claim_registry_async, save_registry},
+    lifecycle_label::{SaveError, claim_registry_async, save_registry},
 };
 use crate::{
     account_reads::public_account_id,
@@ -568,7 +568,7 @@ async fn remove_inner(native: &NativeOwners, source: &Source) -> Result<(), Fail
                                 reason = ?failure,
                                 "a removed account's stored key was left in place"
                             );
-                            Failed::because(failure.cause)
+                            Failed::because(failure)
                         })?;
                     }
                 }

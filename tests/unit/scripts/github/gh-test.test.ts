@@ -573,7 +573,7 @@ describe('a rehearsal refuses a workflow it would then break', () => {
     ],
     [
       'a limit written as an expression',
-      (source) => source.replace('        timeout-minutes: 10\n', '        timeout-minutes: ${{ 5 }}\n'),
+      (source) => source.replace(/^ {8}timeout-minutes: \d+$/m, '        timeout-minutes: ${{ 5 }}'),
     ],
   ];
 

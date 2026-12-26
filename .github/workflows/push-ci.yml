@@ -989,7 +989,7 @@ jobs:
       (github.event_name == 'push' && github.ref != 'refs/heads/main')
     runs-on: macos-latest
     name: mac-tests
-    timeout-minutes: 75
+    timeout-minutes: 45
     env:
       CARGO_INCREMENTAL: '0'
       CARGO_PROFILE_DEV_DEBUG: '0'
@@ -1006,27 +1006,27 @@ jobs:
           toolchain: '1.99.1'
 
       - name: Test the agent's sign-in sessions on the Mac
-        timeout-minutes: 10
+        timeout-minutes: 8
         run: 'cargo test --locked -p aac-agent --lib --no-fail-fast -- signin_session failover::table_tests'
 
       - name: Test cancelling a sign-in and the Antigravity verb on the Mac
         if: ${{ !cancelled() }}
-        timeout-minutes: 10
+        timeout-minutes: 5
         run: 'cargo test --locked -p aac-agent --test signin_cancel --test antigravity_verb --no-fail-fast'
 
       - name: Test the front door's sign-in jobs on the Mac
         if: ${{ !cancelled() }}
-        timeout-minutes: 15
+        timeout-minutes: 8
         run: 'cargo test --locked -p aac-http --lib --no-fail-fast -- lifecycle_jobs signin_callbacks'
 
       - name: Test the agent's app updates on the Mac
         if: ${{ !cancelled() }}
-        timeout-minutes: 10
+        timeout-minutes: 4
         run: 'cargo test --locked -p aac-agent --lib apps:: --no-fail-fast'
 
       - name: Test the whole Update all run on the Mac
         if: ${{ !cancelled() }}
-        timeout-minutes: 15
+        timeout-minutes: 6
         run: 'cargo test --locked -p aac-agent --test apps_update --features parity-fixtures --no-fail-fast'
 
       - name: Test the usage scanners on the Mac
