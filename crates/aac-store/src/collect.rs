@@ -593,12 +593,16 @@ fn each_session(rows: &[&ScanRow], srows: &[&ScanRow], pricing: &dyn Pricing, mu
             let at = hours.map_or(model.last_ms, |hours| hours.last_at);
             let late = resolution.price.at(at);
             let (covered, rest) = covered_by_hours(model.unlogged, hours);
-            let mut listed = listed(rest, resolution.price.at(bucket.first_ms));
+            let mut unlogged_cost = listed(rest, resolution.price.at(bucket.first_ms));
             if let Some(hours) = hours {
-                listed += listed(covered, weighted_rates(hours, late));
+                unlogged_cost += listed(covered, weighted_rates(hours, late));
             }
-            let cost = model.logged + listed;
-            let fallback = if resolution.source == "fallback" { listed } else { 0.0 };
+            let cost = model.logged + unlogged_cost;
+            let fallback = if resolution.source == "fallback" {
+                unlogged_cost
+            } else {
+                0.0
+            };
             let mut breakdown = Map::new();
             breakdown.insert("modelName".into(), json!(&**name));
             if let Some(provider) = provider {
