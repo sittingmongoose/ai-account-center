@@ -108,6 +108,12 @@ impl Producer {
         }
         let mut entries = self.observations.entries.lock().await;
         let current = self.stored(&mut entries, &key).await;
+        if record["saved"].is_object()
+            && record["saved"].get(crate::account_usage::banked::SLOT).is_none()
+            && let Some(slot) = crate::account_usage::banked::carried(current.as_ref())
+        {
+            record["saved"][crate::account_usage::banked::SLOT] = slot;
+        }
         let newer = match (order(&record), current.as_ref().and_then(order)) {
             (Some(new), Some(old)) => new >= old,
             (new, _) => new.is_some(),
