@@ -265,11 +265,14 @@ fn pinned_sources(
     entries: &[Source],
 ) -> Vec<(Source, Option<FoundAccount>)> {
     let tool_listed = listed_only_by_its_tool(kind);
+    if tool_listed && !copies.is_empty() && found.as_ref().is_none_or(|found| found.is_empty()) {
+        return Vec::new();
+    }
     let Some(found) = found else {
         return vec![(source.clone(), None)];
     };
     if found.is_empty() {
-        return if tool_listed && !copies.is_empty() {
+        return if tool_listed {
             Vec::new()
         } else {
             vec![(source.clone(), None)]
