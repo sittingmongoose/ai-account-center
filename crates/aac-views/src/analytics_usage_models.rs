@@ -2253,6 +2253,12 @@ mod card_tests {
         fn a_price_that_changed_between_two_tools_hours_says_the_day() {
             let (card, text) = two_tools("2026-11-28T12:00:00Z", "2026-12-10T12:00:00Z");
             println!("RATE {:?}", card.rate);
+            let facts = facts_of(&[("google", 1.0, "builtin")]);
+            for (key, row) in facts.as_object().expect("table") {
+                if key.starts_with("gemini-4-argon") {
+                    println!("FACT {key} holdsFrom {}", row["holdsFrom"]);
+                }
+            }
             assert!(text.contains(DEC_1), "{text}");
         }
 
