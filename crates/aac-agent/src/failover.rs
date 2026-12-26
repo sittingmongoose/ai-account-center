@@ -1238,7 +1238,7 @@ mod table_tests {
         let fixture = ConfirmedT3::new(&format!("#!/bin/sh\nprintf '%s' '{usage}'\n"));
         let candidate = fixture.candidate();
         let read = fixture.collect(&candidate);
-        if !crate::agy_usage::agy_supported_on_this_os() {
+        if !cfg!(target_os = "linux") {
             assert!(read["sample"].is_null(), "{read}");
             assert_eq!(
                 read["failureCode"], "provider_error",
@@ -1308,7 +1308,7 @@ mod table_tests {
             "#!/bin/sh\necho 'This account has a plan without quota.' >&2\nexit 2\n",
         );
         let read = fixture.collect(&fixture.candidate());
-        let definite = if crate::agy_usage::agy_supported_on_this_os() {
+        let definite = if cfg!(target_os = "linux") {
             "inactive_subscription"
         } else {
             "provider_error"

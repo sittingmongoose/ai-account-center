@@ -1,6 +1,5 @@
-//! The `codex` sign-in run against a stand-in program, on the platforms that can host it.
-#![cfg(target_os = "linux")]
 #![allow(clippy::unwrap_used, clippy::expect_used, missing_docs)]
+#![cfg(target_os = "linux")]
 
 use aac_agent::signin_session::process::relay_argv;
 use base64::Engine;
