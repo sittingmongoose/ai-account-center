@@ -444,7 +444,7 @@ impl Failed {
         }
     }
 
-    fn failed() -> Self {
+    fn unnamed() -> Self {
         Self::of(Refusal::Failed)
     }
 
@@ -461,7 +461,7 @@ impl Failed {
                 refusal: Refusal::Failed,
                 cause: Some("Busy".to_owned()),
             },
-            _ => Self::failed(),
+            _ => Self::unnamed(),
         }
     }
 }
@@ -485,7 +485,7 @@ async fn remove(native: &NativeOwners, source: &Source) -> Result<(), Refusal> {
 async fn remove_inner(native: &NativeOwners, source: &Source) -> Result<(), Failed> {
     let key = key_id(source);
     if key.is_some() && !KeyStore::configured(source) {
-        return Err(Failed::failed());
+        return Err(Failed::unnamed());
     }
     if source.provider == "opencode-go"
         && matches!(source.credential, Credential::Discover)
@@ -523,7 +523,7 @@ async fn remove_inner(native: &NativeOwners, source: &Source) -> Result<(), Fail
                     .count()
                     >= 16
             {
-                return Err(Failed::failed());
+                return Err(Failed::unnamed());
             }
             entries.push(Source {
                 id: slot_id,
@@ -573,7 +573,7 @@ async fn remove_inner(native: &NativeOwners, source: &Source) -> Result<(), Fail
                     }
                 }
                 Effect::Publish => save_registry(writer, entries).map_err(Failed::from_save)?,
-                Effect::Store | Effect::Probe => return Err(Failed::failed()),
+                Effect::Store | Effect::Probe => return Err(Failed::unnamed()),
             }
             Ok(true)
         }

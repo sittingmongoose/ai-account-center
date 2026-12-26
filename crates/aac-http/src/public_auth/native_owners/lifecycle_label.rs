@@ -709,7 +709,7 @@ mod tests {
         let guard = owners.claim(rows, "account-registry", &root, None).unwrap();
         assert_eq!(
             commit(&root, &owners, "zai:usage", &clear),
-            Err(SaveError::Write)
+            Err(SaveError::Busy)
         );
         drop(guard);
         let renamed = commit(&root, &owners, "zai:usage", &clear).unwrap();
