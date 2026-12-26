@@ -24,11 +24,12 @@ fn stated_rates(row: &Value) -> Rates {
 }
 
 pub fn states_a_dated_price(row: &Pricing, dev: Rates) -> bool {
+    let states = |rates: Rates| {
+        rates.input_per_million == dev.input_per_million
+            && rates.output_per_million == dev.output_per_million
+    };
     row.price.changed()
-        && row.price.marks().any(|(_, rates)| {
-            rates.input_per_million == dev.input_per_million
-                && rates.output_per_million == dev.output_per_million
-        })
+        && (states(row.price.first()) || row.price.later().iter().any(|(_, rates)| states(*rates)))
 }
 
 fn dated_rates(row: &Value) -> Vec<(i64, Rates)> {
@@ -53,8 +54,8 @@ fn dated_rates(row: &Value) -> Vec<(i64, Rates)> {
     dated
 }
 
-/// The parsed table. Entry parse failures (impossible for the generated file) are skipped the way
-/// a TS reader would skip a malformed row, and the parity corpus catches any real drift.
+/// The parsed table. A malformed row or entry panics: the file is generated, and the parity corpus
+/// proves every entry reads.
 pub struct Table {
     entries: Vec<(String, Pricing)>,
     normalized: Vec<(String, Pricing)>,
@@ -232,15 +233,15 @@ mod tests {
                 .and_then(Value::as_array)
                 .cloned()
                 .unwrap_or_default();
-            let marks: Vec<(Option<i64>, Rates)> = row.price.marks().collect();
-            assert_eq!(marks.len(), entries.len() + 1, "{key}");
+            let later = row.price.later();
+            assert_eq!(later.len(), entries.len(), "{key}");
             for (index, entry) in entries.iter().enumerate() {
                 let from = entry["from"]
                     .as_str()
                     .and_then(aac_num::ecma::parse_instant)
                     .expect("a stated moment");
-                assert_eq!(marks[index + 1].0, Some(from), "{key}");
-                assert_eq!(marks[index + 1].1, stated_rates(entry), "{key}");
+                assert_eq!(later[index].0, from, "{key}");
+                assert_eq!(later[index].1, stated_rates(entry), "{key}");
                 dated += 1;
             }
         }
@@ -250,13 +251,12 @@ mod tests {
     #[test]
     fn the_dated_rows_carry_their_moments_in_order() {
         let flash = Table::get().direct("gemini-3.8-flash").expect("row");
-        let marks: Vec<(Option<i64>, Rates)> = flash.price.marks().collect();
-        assert_eq!(marks.len(), 2);
-        assert_eq!(marks[0].0, None);
-        assert_eq!(marks[0].1.input_per_million, 0.75);
-        assert_eq!(marks[1].0, Some(FLASH_DAY));
-        assert_eq!(marks[1].1.input_per_million, 1.5);
-        assert_eq!(marks[1].1.cache_read_per_million, 0.15);
+        assert_eq!(flash.price.first().input_per_million, 0.75);
+        let later = flash.price.later();
+        assert_eq!(later.len(), 1);
+        assert_eq!(later[0].0, FLASH_DAY);
+        assert_eq!(later[0].1.input_per_million, 1.5);
+        assert_eq!(later[0].1.cache_read_per_million, 0.15);
         let plain = Table::get().direct("claude-sonnet-4-6").expect("row");
         assert!(!plain.price.changed());
     }

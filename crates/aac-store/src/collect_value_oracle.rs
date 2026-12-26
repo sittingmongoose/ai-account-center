@@ -534,14 +534,14 @@ mod parity {
 
     struct Fixture;
     impl Pricing for Fixture {
-        fn resolve(&self, model: &str, _provider: Option<&str>) -> PricingResolution {
-            let known = model.starts_with("gpt") || _provider == Some("anthropic");
+        fn resolve(&self, model: &str, provider: Option<&str>) -> PricingResolution {
+            let known = model.starts_with("gpt") || provider == Some("anthropic");
             PricingResolution {
                 price: super::super::Price::one(Rates {
                     input: 3.0 + model.len() as f64,
                     output: 15.0,
                     cache_creation: 3.75,
-                    cache_read: if _provider.is_some() { 0.3 } else { 0.1 },
+                    cache_read: if provider.is_some() { 0.3 } else { 0.1 },
                 }),
                 source: if known { "models.dev" } else { "fallback" }.into(),
             }

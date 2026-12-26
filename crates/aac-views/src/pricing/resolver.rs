@@ -79,9 +79,8 @@ impl Price {
             .any(|(from, _)| *from > first_ms && *from <= last_ms)
     }
 
-    pub(crate) fn marks(&self) -> impl Iterator<Item = (Option<i64>, Rates)> + '_ {
-        std::iter::once((None, self.first))
-            .chain(self.later.iter().map(|(from, rates)| (Some(*from), *rates)))
+    pub(crate) fn later(&self) -> &[(i64, Rates)] {
+        &self.later
     }
 }
 
@@ -94,24 +93,20 @@ pub struct Pricing {
 }
 
 impl Pricing {
-    /// Every rate the row holds: the endless one first, then each later one with its moment.
-    pub fn holdings(&self) -> Vec<(Option<i64>, Rates)> {
-        self.price.marks().collect()
+    /// The endless rate, then each later one with the moment it holds from.
+    pub fn holdings(&self) -> (Rates, Vec<(i64, Rates)>) {
+        (self.price.first(), self.price.later().to_vec())
     }
 }
 
-pub(crate) fn marks_value(price: &Price) -> Value {
+fn later_rates_value(price: &Price) -> Value {
     Value::Array(
         price
-            .marks()
-            .map(|(from, rates)| match rates_value(&rates) {
+            .later()
+            .iter()
+            .map(|(from, rates)| match rates_value(rates) {
                 Value::Object(mut row) => {
-                    row.insert(
-                        "at".into(),
-                        from.map_or(Value::Null, |ms| {
-                            Value::Number(serde_json::Number::from(ms))
-                        }),
-                    );
+                    row.insert("at".into(), Value::Number(serde_json::Number::from(*from)));
                     Value::Object(row)
                 }
                 _ => unreachable!("rates_value builds an object"),
@@ -220,7 +215,10 @@ impl Resolution {
 
 impl AnalyticsRates {
     fn of(price: &Price, source: Source, at_ms: i64) -> Option<AnalyticsRates> {
-        let rates = price.at(at_ms);
+        AnalyticsRates::of_rates(price.at(at_ms), source)
+    }
+
+    fn of_rates(rates: Rates, source: Source) -> Option<AnalyticsRates> {
         let row = AnalyticsRates {
             input_per_million: rates.input_per_million,
             output_per_million: rates.output_per_million,
@@ -481,7 +479,7 @@ fn models_dev_resolution(table: &Table, model: &str, dev: Rates) -> Resolution {
 /// file's identity) exactly as `getCachedModelsDevRegistry` does.
 pub struct Resolver {
     cache: RegistryCache,
-    analytics_memo: HashMap<String, Option<(Price, Source)>>,
+    analytics_memo: HashMap<String, (Price, Source)>,
 }
 
 impl Resolver {
@@ -599,16 +597,19 @@ impl Resolver {
         at: i64,
     ) -> Option<AnalyticsRates> {
         let key = format!("{}\0{model}", provider.unwrap_or(""));
-        if !self.analytics_memo.contains_key(&key) {
-            if self.analytics_memo.len() >= 4096 {
-                self.analytics_memo.clear();
+        let found = match self.analytics_memo.get(&key).cloned() {
+            Some(found) => found,
+            None => {
+                if self.analytics_memo.len() >= 4096 {
+                    self.analytics_memo.clear();
+                }
+                let found = self.get_model_pricing_with_source(model, provider, None);
+                let entry = (found.pricing.price, found.source);
+                self.analytics_memo.insert(key, entry.clone());
+                entry
             }
-            let found = self.get_model_pricing_with_source(model, provider, None);
-            self.analytics_memo
-                .insert(key.clone(), Some((found.pricing.price, found.source)));
-        }
-        let (price, source) = self.analytics_memo.get(&key).cloned().flatten()?;
-        AnalyticsRates::of(&price, source, at)
+        };
+        AnalyticsRates::of(&found.0, found.1, at)
     }
 
     /// The pricing facts table the owned Analytics read consumes: `model\0route` → the analytics
@@ -625,19 +626,20 @@ impl Resolver {
                 let key = format!("{model}\0{}", route.unwrap_or(""));
                 let resolved = self.get_model_pricing_with_source(model, route, None);
                 let price = &resolved.pricing.price;
-                let rates = price.first();
-                let mut value = AnalyticsRates {
-                    input_per_million: rates.input_per_million,
-                    output_per_million: rates.output_per_million,
-                    cache_creation_per_million: rates.cache_creation_per_million,
-                    cache_read_per_million: rates.cache_read_per_million,
-                    source: resolved.source.as_str().to_owned(),
-                }
-                .to_value();
+                let every_rate_is_a_price = std::iter::once(price.first())
+                    .chain(price.later().iter().map(|(_, rates)| *rates))
+                    .all(|rates| AnalyticsRates::of_rates(rates, resolved.source).is_some());
+                let mut value = match AnalyticsRates::of_rates(price.first(), resolved.source) {
+                    Some(rates) if every_rate_is_a_price => rates.to_value(),
+                    _ => {
+                        table.insert(key, Value::Null);
+                        continue;
+                    }
+                };
                 if price.changed()
                     && let Value::Object(row) = &mut value
                 {
-                    row.insert("holdsFrom".into(), marks_value(price));
+                    row.insert("holdsFrom".into(), later_rates_value(price));
                 }
                 table.insert(key, value);
             }
@@ -1019,11 +1021,10 @@ mod tests {
         let flash = &facts["gemini-3.8-flash\u{0}"];
         assert_eq!(flash["inputPerMillion"], 0.75);
         let segments = flash["holdsFrom"].as_array().expect("the row's segments");
-        assert_eq!(segments.len(), 2);
-        assert!(segments[0]["at"].is_null());
-        assert_eq!(segments[0]["inputPerMillion"], 0.75);
-        assert_eq!(segments[1]["at"].as_i64(), Some(FLASH_DAY));
-        assert_eq!(segments[1]["inputPerMillion"], 1.5);
+        assert_eq!(segments.len(), 1);
+        assert_eq!(flash["inputPerMillion"], 0.75);
+        assert_eq!(segments[0]["at"].as_i64(), Some(FLASH_DAY));
+        assert_eq!(segments[0]["inputPerMillion"], 1.5);
         let plain = &facts["claude-sonnet-4-6\u{0}"];
         assert!(plain.get("holdsFrom").is_none());
     }

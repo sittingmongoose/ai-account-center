@@ -122,15 +122,14 @@ fn price_of(pricing: &aac_views::pricing::Pricing) -> Price {
         cache_creation: rates.cache_creation_per_million,
         cache_read: rates.cache_read_per_million,
     };
-    let mut first = None;
-    let mut later = Vec::new();
-    for (from, found) in pricing.holdings() {
-        match from {
-            None => first = Some(rates(found)),
-            Some(from) => later.push((from, rates(found))),
-        }
-    }
-    Price::new(first.expect("a price states its first rate"), later)
+    let (first, later) = pricing.holdings();
+    Price::new(
+        rates(first),
+        later
+            .into_iter()
+            .map(|(from, found)| (from, rates(found)))
+            .collect(),
+    )
 }
 
 impl Pricing for Pricer {

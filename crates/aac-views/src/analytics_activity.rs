@@ -545,7 +545,6 @@ fn four_rates(row: &Object) -> R<crate::pricing::resolver::Rates> {
 }
 
 fn price_of(row: &Object) -> R<crate::pricing::resolver::Price> {
-    let mut first = None;
     let mut later = Vec::new();
     for entry in row
         .get("holdsFrom")
@@ -554,17 +553,12 @@ fn price_of(row: &Object) -> R<crate::pricing::resolver::Price> {
         .unwrap_or(&[])
     {
         let entry = obj(entry)?;
-        let rates = four_rates(entry)?;
-        match entry.get("at") {
-            None | Some(Value::Null) => first = Some(rates),
-            Some(_) => later.push((time(num(entry.get("at"))?)?, rates)),
-        }
+        later.push((time(num(entry.get("at"))?)?, four_rates(entry)?));
     }
-    let first = match first {
-        Some(first) => first,
-        None => four_rates(row)?,
-    };
-    Ok(crate::pricing::resolver::Price::new(first, later))
+    Ok(crate::pricing::resolver::Price::new(
+        four_rates(row)?,
+        later,
+    ))
 }
 
 impl Pricing {
@@ -590,7 +584,10 @@ impl Pricing {
 
     fn lookup(&self, model: &str, provider: Option<&str>) -> R<Option<&Row>> {
         let key = format!("{model}\0{}", provider.unwrap_or(""));
-        Ok(self.rows.get(&key).and_then(|row| row.as_ref()))
+        self.rows
+            .get(&key)
+            .map(|row| row.as_ref())
+            .ok_or(Decline::Unsupported)
     }
 
     fn value(rates: &HourRate) -> Value {
