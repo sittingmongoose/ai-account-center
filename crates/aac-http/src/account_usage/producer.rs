@@ -682,7 +682,6 @@ impl Producer {
     async fn codex_fallback_read<'a>(
         &self,
         computers: &'a [FallbackComputer],
-        pins: &std::collections::BTreeMap<String, CodexPin>,
         pin: &CodexPin,
         now: i64,
     ) -> Result<CodexFound<'a>, codex_instances::Unavailable> {
@@ -1086,9 +1085,7 @@ impl Producer {
                             })
                             .await
                         {
-                            Some(computers) => {
-                                self.codex_fallback_read(computers, pins, pin, now).await
-                            }
+                            Some(computers) => self.codex_fallback_read(computers, pin, now).await,
                             None => Err(Unavailable::FallbackListUnreadable),
                         };
                         CodexFound::merged(primary, searched)

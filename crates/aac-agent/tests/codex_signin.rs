@@ -839,7 +839,7 @@ fn another_accounts_home_is_refused_by_the_agent_and_nothing_changes() {
     computer.sign_in_instance("party", &login("other", "own"));
     folder(&computer.instance("gmail_new"));
     folder(&computer.instance("party_new"));
-    the_round_saw_it_then_it_went(
+    the_reading_saw_it_then_it_went(
         &computer,
         &computer.instance("party_new").join("auth.json"),
         "other",
@@ -879,7 +879,7 @@ fn a_home_signed_in_again_before_the_click_takes_nothing_and_loses_nothing() {
         }));
         computer.sign_in_instance("gmail", &login("work", "own"));
         folder(&computer.instance("gmail_new"));
-        the_round_saw_it_then_it_went(
+        the_reading_saw_it_then_it_went(
             &computer,
             &computer.instance("gmail_new").join("auth.json"),
             "work",
@@ -964,7 +964,7 @@ fn a_damaged_login_on_the_accounts_shadow_leaves_the_note_standing() {
     let computer = Computer::new();
     let shadow = computer.shadow_name(false);
     computer.t3_settings(&[(&shadow, "gmail work@example.test")]);
-    the_round_saw_it_then_it_went(
+    the_reading_saw_it_then_it_went(
         &computer,
         &computer.instance(&shadow).join("auth.json"),
         "work",
@@ -1044,7 +1044,7 @@ fn an_instance_that_names_no_path_names_the_terminal() {
     folder(&computer.instance("spare"));
     folder(&computer.home.join(".codex"));
     computer.sign_in_instance("spare", &login("work", "spare"));
-    the_round_saw_it_then_it_went(&computer, &computer.default_login(), "work");
+    the_reading_saw_it_then_it_went(&computer, &computer.default_login(), "work");
 
     let offered = computer.offered("work");
 
@@ -1433,10 +1433,10 @@ fn owner_unchanged_neighbour_installs() {
     assert_eq!(held, Some(login("work", "new")));
 }
 
-/// The round has read a login in this file, and then the login went: the memory of it stays.
-fn the_round_saw_it_then_it_went(computer: &Computer, path: &Path, who: &str) {
+/// The reading has seen a login in this file, and then the login went: the memory of it stays.
+fn the_reading_saw_it_then_it_went(computer: &Computer, path: &Path, who: &str) {
     file(path, &login_still_good(who));
-    the_round_has_read_it(computer, who);
+    computer.inventory();
     std::fs::remove_file(path).unwrap();
 }
 
@@ -1846,6 +1846,11 @@ fn a_home_with_no_login_file_can_be_signed_into() {
 fn the_button_finishes(text: &str) {
     let computer = Computer::new();
     computer.name_instances(&[("spare", "work@example.test")]);
+    the_reading_saw_it_then_it_went(
+        &computer,
+        &computer.instance("spare").join("auth.json"),
+        "work",
+    );
     computer.sign_in_instance("spare", text);
     file(&computer.default_login(), &login_still_good("work"));
     let offered = computer.offered("work");
@@ -2054,7 +2059,7 @@ fn a_shared_base_two_accounts_one_signed_out_shadow_each() {
     folder(&computer.instance("gmail"));
     folder(&computer.instance("party"));
     file(&computer.default_login(), &login("work", "base"));
-    the_round_saw_it_then_it_went(
+    the_reading_saw_it_then_it_went(
         &computer,
         &computer.instance("gmail").join("auth.json"),
         "work",
@@ -2074,7 +2079,7 @@ fn two_instances_of_one_account_one_logged_out_is_offered() {
         ("second", "work@example.test 2"),
     ]);
     computer.sign_in_instance("first", &login_still_good("work"));
-    the_round_saw_it_then_it_went(
+    the_reading_saw_it_then_it_went(
         &computer,
         &computer.instance("second").join("auth.json"),
         "work",
@@ -2093,7 +2098,7 @@ fn neighbour_two_instances_the_second_name_without_address() {
     computer.name_instances(&[("first", "gmail"), ("second", "work@example.test")]);
     computer.sign_in_instance("first", &login_still_good("work"));
     the_round_has_read_it(&computer, "work");
-    the_round_saw_it_then_it_went(
+    the_reading_saw_it_then_it_went(
         &computer,
         &computer.instance("first").join("auth.json"),
         "work",
@@ -2144,7 +2149,7 @@ fn one_address_two_workspaces_offers(second_label: &str, the_round_saw_team: boo
     folder(&computer.instance("team"));
     file(&computer.default_login(), &login("work", "plus"));
     if the_round_saw_team {
-        the_round_saw_it_then_it_went(
+        the_reading_saw_it_then_it_went(
             &computer,
             &computer.instance("team").join("auth.json"),
             "work",
