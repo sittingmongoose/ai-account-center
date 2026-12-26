@@ -18,6 +18,9 @@ pub const RETENTION_MS: i64 = 10 * 60_000;
 const MAX_ISSUED_IDS: usize = 512;
 const LIST_CAP: usize = 2048;
 const BUSY_WITHIN: std::time::Duration = std::time::Duration::from_millis(500);
+/// A cancel waits out the owner's write for as long as a person waits for it, where an
+/// ordinary write only outlasts another write's brief hold: the flag it sets ends the job.
+const CANCEL_WITHIN: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// One journaled job and the process facts recovery needs.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -149,24 +152,29 @@ impl Journal {
     /// programs are monotonic: a write never clobbers a newer flag or mark another call recorded.
     /// Journal failures never fail the session itself.
     pub fn record(&self, entry: &Entry) -> Result<(), Failure> {
+        self.record_within(entry, BUSY_WITHIN)
+    }
+
+    fn record_within(&self, entry: &Entry, within: std::time::Duration) -> Result<(), Failure> {
         let id = entry.job["id"].as_str().unwrap_or_default();
         if !valid_job_id(id) {
             return Err(Failure::new(Cause::Refused, "invalid journal job id"));
         }
-        let mut merged = entry.clone();
-        merged.job = recovery_job(&entry.job);
-        if let Some(existing) = self.read(id) {
-            merged.cancel_requested |= existing.cancel_requested;
-            merged.relay = merged.relay.or(existing.relay);
-            merged.cli = merged.cli.or(existing.cli);
-        }
-        let bytes = serde_json::to_vec(&merged)
-            .map_err(|_| Failure::new(Cause::Bug, "journal encoding failed"))?;
-        #[cfg(test)]
-        if let Some(hook) = BETWEEN_READ_AND_WRITE.with(|slot| slot.borrow_mut().take()) {
-            hook();
-        }
-        aac_files::wait_while_busy(BUSY_WITHIN, || {
+        let mut wanted = entry.clone();
+        wanted.job = recovery_job(&entry.job);
+        aac_files::wait_while_busy(within, || {
+            let mut merged = wanted.clone();
+            if let Some(existing) = self.read(id) {
+                merged.cancel_requested |= existing.cancel_requested;
+                merged.relay = merged.relay.or(existing.relay);
+                merged.cli = merged.cli.or(existing.cli);
+            }
+            let bytes = serde_json::to_vec(&merged)
+                .map_err(|_| Failure::new(Cause::Bug, "journal encoding failed"))?;
+            #[cfg(test)]
+            if let Some(hook) = BETWEEN_READ_AND_WRITE.with(|slot| slot.borrow_mut().take()) {
+                hook();
+            }
             self.store(id).and_then(|store| store.write(&bytes))
         })
     }
@@ -333,7 +341,7 @@ impl Journal {
     }
 
     /// Set the cancel flag the owning session polls. The owner's journal writes hold the
-    /// same lease, so a busy claim retries briefly instead of failing the cancel.
+    /// same lease, so a busy claim is waited out for five seconds instead of failing the cancel.
     pub fn request_cancel(&self, job_id: &str) -> Result<Option<Entry>, Failure> {
         let Some(mut entry) = self.read(job_id) else {
             return Ok(None);
@@ -342,7 +350,7 @@ impl Journal {
             return Ok(Some(entry));
         }
         entry.cancel_requested = true;
-        aac_files::wait_while_busy(BUSY_WITHIN, || self.record(&entry))?;
+        self.record_within(&entry, CANCEL_WITHIN)?;
         Ok(Some(entry))
     }
 
