@@ -49,13 +49,6 @@ const FIELDS: [&str; 6] = [
     "estimatedCostUsd",
     "fallbackCostUsd",
 ];
-const RATE_KEYS: [&str; 5] = [
-    "inputPerMillion",
-    "outputPerMillion",
-    "cacheCreationPerMillion",
-    "cacheReadPerMillion",
-    "source",
-];
 
 fn provider_label(provider: &str) -> String {
     crate::analytics_usage::provider_label(provider).to_owned()
@@ -2079,11 +2072,6 @@ fn project(
                     }
                     bucket.totals.add_values(&model.values);
                     bucket.totals.add_parts(model.parts.as_ref());
-                    if bucket.rates.is_some()
-                        && !same_rates(bucket.rates.as_ref(), model.rates.as_ref())
-                    {
-                        bucket.moved.push(at_ms);
-                    }
                     if let Some(price) = &model.price {
                         if bucket.price.as_ref().is_some_and(|held| held != price) {
                             bucket.moved.push(at_ms);
@@ -2606,22 +2594,6 @@ fn clone_day_model(row: &DayModelRow) -> DayModelRow {
         model: row.model.clone(),
         totals: clone_accumulator(&row.totals),
         quality: row.quality,
-    }
-}
-fn same_rates(left: Option<&HourRate>, right: Option<&HourRate>) -> bool {
-    match (left, right) {
-        (Some(left), Some(right)) => RATE_KEYS.iter().all(|key| match *key {
-            "inputPerMillion" => left.rates.input_per_million == right.rates.input_per_million,
-            "outputPerMillion" => left.rates.output_per_million == right.rates.output_per_million,
-            "cacheCreationPerMillion" => {
-                left.rates.cache_creation_per_million == right.rates.cache_creation_per_million
-            }
-            "cacheReadPerMillion" => {
-                left.rates.cache_read_per_million == right.rates.cache_read_per_million
-            }
-            _ => left.source == right.source,
-        }),
-        _ => false,
     }
 }
 fn quality_words(bits: f64) -> Vec<&'static str> {
