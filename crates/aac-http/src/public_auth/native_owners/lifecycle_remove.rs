@@ -217,8 +217,12 @@ pub(super) async fn handle(native: &NativeOwners, raw_id: &str, request: Request
     {
         Ok(Ok(())) => removed_reply(),
         Ok(Err(refusal)) => refusal.reply(),
-        Err(_) => removal_failed(&provider, "the task that removes the account ended early", None)
-            .reply(),
+        Err(_) => removal_failed(
+            &provider,
+            "the task that removes the account ended early",
+            None,
+        )
+        .reply(),
     }
 }
 
@@ -336,14 +340,12 @@ async fn remove_saved(
             removed_reply()
         }
         Ok(Err(reason)) => saved_error(reason, true, provider),
-        Err(_) => {
-            removal_failed(
-                provider,
-                "the task that deletes the saved login ended early",
-                None,
-            )
-            .reply()
-        }
+        Err(_) => removal_failed(
+            provider,
+            "the task that deletes the saved login ended early",
+            None,
+        )
+        .reply(),
     }
 }
 
@@ -1252,6 +1254,18 @@ mod tests {
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o500)).unwrap();
         }
+        #[cfg(windows)]
+        {
+            let list = root.join(
+                aac_files::registry::row("account-registry")
+                    .unwrap()
+                    .file(None)
+                    .unwrap(),
+            );
+            let mut allowed = std::fs::metadata(&list).unwrap().permissions();
+            allowed.set_readonly(true);
+            std::fs::set_permissions(&list, allowed).unwrap();
+        }
 
         let (_own, log) = removal_log();
         let answer = remove(&native, &named_key("ubuntu", None)).await;
@@ -1260,6 +1274,18 @@ mod tests {
         {
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        #[cfg(windows)]
+        {
+            let list = root.join(
+                aac_files::registry::row("account-registry")
+                    .unwrap()
+                    .file(None)
+                    .unwrap(),
+            );
+            let mut allowed = std::fs::metadata(&list).unwrap().permissions();
+            allowed.set_readonly(false);
+            std::fs::set_permissions(&list, allowed).unwrap();
         }
         assert!(matches!(answer, Err(Refusal::Failed)), "{answer:?}");
         let of_the_removal: Vec<&str> = text
