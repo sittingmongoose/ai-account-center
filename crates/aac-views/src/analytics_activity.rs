@@ -2326,15 +2326,11 @@ fn project(
         let Some(key) = aac_core::SessionKey::published(&tool, session_id) else {
             continue;
         };
-        let priced = price_breakdowns(
-            session,
-            options.pricing,
-            moment_of(session, "lastActivity")?,
-            Some((
-                moment_of(session, "firstActivity")?,
-                moment_of(session, "lastActivity")?,
-            )),
-        )?;
+        let last = moment_of(session, "lastActivity")?;
+        let span = moment_of(session, "firstActivity")
+            .ok()
+            .map(|first| (first, last));
+        let priced = price_breakdowns(session, options.pricing, last, span)?;
         let mut values = Accumulator::new();
         values.add_values(&totals(session));
         values.add_parts(priced.parts.as_ref());
