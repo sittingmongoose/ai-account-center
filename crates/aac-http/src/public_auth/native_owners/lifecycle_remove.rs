@@ -495,7 +495,7 @@ async fn remove_inner(native: &NativeOwners, source: &Source) -> Result<(), Fail
             .id
             .rsplit_once(':')
             .map(|(_, digest)| digest)
-            .ok_or_else(Failed::failed)?;
+            .ok_or_else(Failed::unnamed)?;
         let slot_id = format!("opencode-go:acct:{digest}");
         let root = native.agents.root();
         let (writer, mut entries) = claim_registry_async(root, &native.owners)
