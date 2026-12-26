@@ -18,29 +18,39 @@ pub(super) struct Client {
     pub(super) changes: watch::Receiver<u64>,
 }
 
-fn client_state(runtime: &mut AuthRuntime, client: &Client) -> Option<bool> {
-    let config = runtime.load_config().ok()?;
+enum Standing {
+    Admitted(bool),
+    SignedOut,
+    Unchecked,
+}
+
+fn client_state(runtime: &mut AuthRuntime, client: &Client) -> Standing {
+    let Ok(config) = runtime.load_config() else {
+        return Standing::Unchecked;
+    };
     let trusted = runtime.settle_credential(&config);
     let current =
         config
             .network
             .connection(&client.headers, client.peer.address.ip(), client.peer.tls);
     if let Some(admitted) = &client.session {
-        let epoch = runtime.files.epoch().ok()?;
+        let Ok(epoch) = runtime.files.epoch() else {
+            return Standing::Unchecked;
+        };
         if !config.enabled
             || !trusted
             || epoch != admitted.epoch
             || !runtime
                 .sessions
                 .read_record(&admitted.key, &current, now())
-                .is_some_and(|session| session.current(Ok(epoch)))
+                .is_some_and(|session| session.current(epoch))
         {
-            return None;
+            return Standing::SignedOut;
         }
     } else if config.enabled {
-        return None;
+        return Standing::SignedOut;
     }
-    Some(client.secure_at_upgrade && current.secure)
+    Standing::Admitted(client.secure_at_upgrade && current.secure)
 }
 
 async fn invalidated(session: &mut Option<SessionWatch>) {
@@ -90,14 +100,17 @@ pub(super) async fn serve(
                 runtime
                     .lock()
                     .ok()
-                    .and_then(|mut runtime| client_state(&mut runtime, &facts))
+                    .map(|mut runtime| client_state(&mut runtime, &facts))
             })
             .await
             .ok()
             .flatten()
         };
-        let Some(secure) = state else {
-            break;
+        let secure = match state {
+            Some(Standing::Admitted(secure)) => secure,
+            Some(Standing::SignedOut) => break,
+            Some(Standing::Unchecked) => continue,
+            None => break,
         };
         if let Some(value) =
             event.and_then(|value| value.for_client(client.session.is_some(), secure))

@@ -1333,10 +1333,10 @@ fn outside_header(req: &RequestInfo) -> bool {
 }
 
 fn ws_refusal(status: u16) -> Reply {
-    let message = if status == 404 {
-        "WebSocket endpoint not found"
-    } else {
-        "WebSocket access denied"
+    let message = match status {
+        404 => "WebSocket endpoint not found",
+        503 => "Dashboard sign-in cannot be checked right now",
+        _ => "WebSocket access denied",
     };
     let mut reply = (
         StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_REQUEST),
@@ -1386,6 +1386,10 @@ fn authorize(state: &mut AuthRuntime, facts: Facts, ws: bool) -> Decision {
     let cookie = header(&req.headers, "cookie").unwrap_or_default();
     let mut session = state.sessions.read(cookie, &req.connection, req.at);
     let epoch = state.files.epoch();
+    let unchecked = epoch.is_err() && session.is_some();
+    if unchecked {
+        session = None;
+    }
     if ws {
         if req.raw_path != "/ws" {
             return Decision::Reply(ws_refusal(404));
@@ -1397,10 +1401,10 @@ fn authorize(state: &mut AuthRuntime, facts: Facts, ws: bool) -> Decision {
             if bearer(&req.headers).is_some() {
                 return Decision::Reply(ws_refusal(403));
             }
-            let Some((id, session)) =
-                session.filter(|(_, session)| trusted && session.current(epoch))
-            else {
-                return Decision::Reply(ws_refusal(401));
+            let Some((id, session)) = session.filter(|(_, session)| {
+                trusted && epoch.as_ref().is_ok_and(|epoch| session.current(*epoch))
+            }) else {
+                return Decision::Reply(ws_refusal(if unchecked { 503 } else { 401 }));
             };
             Some(state.sessions.watch(&id, session.epoch))
         } else {
@@ -1418,7 +1422,8 @@ fn authorize(state: &mut AuthRuntime, facts: Facts, ws: bool) -> Decision {
         });
     }
 
-    if let Some((_, value)) = session.as_mut()
+    if let Ok(epoch) = epoch
+        && let Some((_, value)) = session.as_mut()
         && value.authenticated
         && !(trusted && value.current(epoch))
     {
@@ -1473,8 +1478,13 @@ fn authorize(state: &mut AuthRuntime, facts: Facts, ws: bool) -> Decision {
                     .as_ref()
                     .is_some_and(|(_, session)| session.authenticated)
                 {
-                    let mut reply = if session.as_ref().is_some_and(|(_, session)| session.revoked)
-                    {
+                    let mut reply = if unchecked {
+                        error(
+                            503,
+                            "auth_unavailable",
+                            "The dashboard cannot check sign-ins right now. Try again.",
+                        )
+                    } else if session.as_ref().is_some_and(|(_, session)| session.revoked) {
                         error(
                             401,
                             "session_revoked",
@@ -2771,7 +2781,7 @@ mod tests {
                 .is_none(),
             "an over-full file drops the longest unused browser that did not ask to be remembered"
         );
-        assert_eq!(opened.count_others(None, Ok(epoch), at), CAP);
+        assert_eq!(opened.count_others(None, epoch, at), CAP);
     }
 
     #[test]
@@ -4211,7 +4221,7 @@ mod tests {
         }
         let sessions = open_file(&b, entries);
         assert_eq!(
-            sessions.count_others(None, Ok(epoch), t),
+            sessions.count_others(None, epoch, t),
             500,
             "a readable browser was dropped"
         );

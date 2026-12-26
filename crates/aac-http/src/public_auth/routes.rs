@@ -643,11 +643,12 @@ impl From<StoreError> for Reply {
 }
 
 fn count_others(state: &AuthRuntime, req: &RequestInfo, session: &Browser) -> usize {
-    state.sessions.count_others(
-        session.as_ref().map(|(id, _)| id.as_str()),
-        state.files.epoch(),
-        req.at,
-    )
+    let Ok(epoch) = state.files.epoch() else {
+        return 0;
+    };
+    state
+        .sessions
+        .count_others(session.as_ref().map(|(id, _)| id.as_str()), epoch, req.at)
 }
 
 fn session_view(session: &Browser) -> Value {

@@ -548,8 +548,8 @@ impl Session {
         self.cookie.original_max_age.is_some()
     }
 
-    pub(super) fn current(&self, epoch: Result<i64, StoreError>) -> bool {
-        self.authenticated && epoch.is_ok_and(|value| value == self.epoch)
+    pub(super) fn current(&self, epoch: i64) -> bool {
+        self.authenticated && epoch == self.epoch
     }
 
     fn roll(&mut self, now: i64, default_idle: i64) -> i64 {
@@ -692,12 +692,7 @@ impl Sessions {
         Ok(())
     }
 
-    pub(super) fn count_others(
-        &self,
-        id: Option<&str>,
-        epoch: Result<i64, StoreError>,
-        at: i64,
-    ) -> usize {
+    pub(super) fn count_others(&self, id: Option<&str>, epoch: i64, at: i64) -> usize {
         let own = id.map(sha);
         self.records
             .values()
