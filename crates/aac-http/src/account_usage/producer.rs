@@ -4514,4 +4514,41 @@ for line in sys.stdin:
         let said = row["message"].as_str().unwrap_or_default();
         assert!(said.contains("cannot be read"), "{row}");
     }
+
+    async fn computers_read_in_one_pass(the_first_has_the_login: bool) -> Vec<String> {
+        let dir = tempfile::tempdir().expect("fixture root");
+        let (_, calls) =
+            outage_rows(
+                dir.path(),
+                &[("work", 'a')],
+                move |host, verb, args| match verb {
+                    "failover-inventory" if host == "ubuntu" && !the_first_has_the_login => {
+                        outage_inventory(vec![])
+                    }
+                    "failover-inventory" => outage_inventory(vec![outage_login('a', '5')]),
+                    "failover-collect" => {
+                        outage_collect(args, None, 18.0, "2026-11-29T14:00:00.000Z")
+                    }
+                    _ => Err("not in this case"),
+                },
+            )
+            .await;
+        calls
+            .into_iter()
+            .filter(|(_, verb)| verb == "failover-inventory")
+            .map(|(host, _)| host)
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn only_the_first_computer_that_answers_is_read_in_a_pass() {
+        let read = computers_read_in_one_pass(true).await;
+        assert_eq!(read, vec!["ubuntu".to_owned()], "{read:?}");
+    }
+
+    #[tokio::test]
+    async fn neighbour_the_first_computer_lacks_the_account_so_the_others_are_read() {
+        let read = computers_read_in_one_pass(false).await;
+        assert!(read.iter().any(|host| host == "nas1"), "{read:?}");
+    }
 }

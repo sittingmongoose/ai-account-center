@@ -867,9 +867,15 @@ fn signed_out_t3_home(
         });
     }
     let theirs: Vec<&AFreeHome> = free.iter().filter(|home| !home.anothers).collect();
-    let called = choose(&theirs, shares_the_address && holds_a_login).map(SignedOut::ItsOwnHome);
-    if called.is_some() {
-        return called;
+    if let Some(called) = choose(&theirs, shares_the_address && holds_a_login) {
+        let its_own = theirs.iter().any(|home| {
+            home.folder == called && (home.named_for_the_account || home.remembers_the_account)
+        });
+        return Some(if its_own {
+            SignedOut::ItsOwnHome(called)
+        } else {
+            SignedOut::OnlyALastResort(called)
+        });
     }
     let all: Vec<&AFreeHome> = free.iter().collect();
     choose(&all, shares_the_address && holds_a_login).map(SignedOut::OnlyALastResort)

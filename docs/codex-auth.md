@@ -111,9 +111,13 @@ them. The inventory also answers, per home, which accounts it may serve and
 whether one of them needs a sign-in there - `~/.codex` itself always listed
 beside the instances' homes, whether or not an instance names it. A home is
 offered to the account AAC last saw signed in there: the reading writes that down
-once a minute, one private file per computer (`codex-homes.json` beside the
-renewal state), and what comes and goes between two readings, or while the
-dashboard is off, is never seen. An instance's name is no evidence for an offer;
+in one private file per computer (`codex-homes.json` beside the renewal state, in
+`~/.ccs`, whatever data folder that reading was given). The first computer that
+answers is read once a minute; the others are read when the first lacks the
+account, and by the renewal round, two minutes after the start and then every six
+hours. Until one of those reads it, AAC can still name the earlier account there,
+and what comes and goes between two readings, or while the dashboard is off, is
+never seen. An instance's name is no evidence for an offer;
 it is only what the button says. A home holding a login of the asked account that
 has ended and that Codex can no longer renew is offered by that login's own
 identity. Either way an instance has to write there now, and the home must hold no
@@ -129,11 +133,14 @@ A home whose `auth.json` is not a login AAC can read - a file that does not
 parse, or tokens whose account cannot be read - is not a reason to refuse the
 computer's reading while another home answers: it is left out of the list and
 named in `incompleteSelectors`, so the other homes still answer and that home can
-be signed in at. A file that does not parse also stops renewal and reset claims
-on that computer, as it always has, because half a file may hold the login being
-renewed; tokens without an account only keep those two away from that one home.
-When no home answers at all, the reading is `failed`, as it always was for a
-damaged login.
+be signed in at. A home that holds tokens without an account, or a folder where the login file
+belongs, is such a home too, and AAC never writes over it: a login Codex can
+still use is not yours to replace. A file that does not parse also stops renewal
+and reset claims on that computer, as it always has, because half a file may hold
+the login being renewed; tokens without an account only keep those two away from
+that one home. A reading that could not be made at all is `failed`; a computer
+whose only home is damaged is not, because that home is named and can be signed
+in at.
 
 A reading asks for a renewal in the same pass when OpenAI refuses the login or its
 access token has ended. The request says why (`refused`), so Codex renews although

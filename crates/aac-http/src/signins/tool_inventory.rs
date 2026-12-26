@@ -335,4 +335,24 @@ mod tests {
         assert!(rows[0].location == Location::Unpublished);
         assert!(rows[0].changed_at.is_none());
     }
+
+    fn list_with_a_home_named_unreadable(named: bool) -> Option<usize> {
+        let mut answered = answer(&[json!({"location":"t3-home"})]);
+        answered["unreadable"] = if named {
+            json!(["d".repeat(64)])
+        } else {
+            json!([])
+        };
+        project(&answered, ToolProvider::Codex, NOW).map(|rows| rows.len())
+    }
+
+    #[test]
+    fn list_one_unreadable_home_keeps_the_other_logins_listed() {
+        assert_eq!(list_with_a_home_named_unreadable(true), Some(1));
+    }
+
+    #[test]
+    fn list_neighbour_every_home_was_read() {
+        assert_eq!(list_with_a_home_named_unreadable(false), Some(1));
+    }
 }

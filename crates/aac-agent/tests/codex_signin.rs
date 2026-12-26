@@ -1733,24 +1733,18 @@ fn a_bedrock_key_beside_tokens_is_what_codex_uses() {
     );
 }
 
-fn team_held_the_home_last(the_round_saw_team: bool) -> Computer {
+fn team_took_the_home_after_work() -> Computer {
     let computer = Computer::new();
     computer.name_instances(&[("spare", "Work laptop")]);
     let spare = computer.instance("spare").join("auth.json");
     the_reading_saw_it_then_it_went(&computer, &spare, "work");
-    if the_round_saw_team {
-        the_reading_saw_it_then_it_went(&computer, &spare, "team");
-    } else {
-        file(&spare, &login_still_good("team"));
-        computer.inventory();
-        std::fs::remove_file(&spare).unwrap();
-    }
+    the_reading_saw_it_then_it_went(&computer, &spare, "team");
     file(&computer.default_login(), &login_still_good("work"));
     computer
 }
 
-fn work_is_not_offered_the_home_team_held(the_round_saw_team: bool) {
-    let computer = team_held_the_home_last(the_round_saw_team);
+fn work_is_not_offered_the_home_team_held() {
+    let computer = team_took_the_home_after_work();
     let offered = computer.offered("work");
     if !offered.is_empty() {
         let proof = offered[0]["offers"][0]["proof"].clone();
@@ -1765,7 +1759,7 @@ fn work_is_not_offered_the_home_team_held(the_round_saw_team: bool) {
 
 #[test]
 fn a_home_the_round_saw_team_in_is_not_offered_to_work() {
-    work_is_not_offered_the_home_team_held(false);
+    work_is_not_offered_the_home_team_held();
 }
 
 #[test]
@@ -1863,8 +1857,17 @@ fn a_home_of_null_tokens_can_be_signed_into() {
 }
 
 #[test]
-fn a_home_of_an_unusable_login_can_be_signed_into() {
-    a_started_sign_in_can_finish(Some(&no_email_login()));
+fn a_home_of_an_unusable_login_is_not_signed_over() {
+    let computer = Computer::new();
+    computer.name_instances(&[("work", "work@example.test")]);
+    let held = no_email_login();
+    computer.sign_in_instance("work", &held);
+    file(&computer.home.join("issued.json"), &login("work", "new"));
+
+    let reply = computer.step("prepare", "work", JOB);
+
+    assert_eq!(reply["status"], "refused", "{reply}");
+    assert_eq!(computer.read_instance("work"), Some(held));
 }
 
 #[test]
@@ -2279,4 +2282,713 @@ fn a_memory_that_cannot_be_written_is_no_failure_of_the_reading() {
         "{answered}"
     );
     private(&computer.home.join(".ccs"), 0o700);
+}
+
+fn other_login_without_an_email() -> String {
+    let claims = json!({"exp": 4_102_444_800_i64, "https://api.openai.com/auth": {
+        "chatgpt_account_id": "account-other", "chatgpt_user_id": "person-other"}});
+    json!({"auth_mode":"chatgpt","last_refresh":"2026-12-20T00:00:00Z","tokens":{
+        "id_token": jwt(&claims), "access_token": jwt(&claims),
+        "refresh_token": "other-own", "account_id": "account-other"}})
+    .to_string()
+}
+
+fn other_login_with(field: &str, value: &str) -> String {
+    let mut held: Value = serde_json::from_str(&login_still_good("other")).unwrap();
+    held["tokens"][field] = json!(value);
+    held.to_string()
+}
+
+fn sign_in_again(computer: &Computer, who: &str) -> Value {
+    file(&computer.home.join("issued.json"), &login(who, "new"));
+    let reply = computer.step("prepare", who, JOB);
+    if reply["status"] != "ok" {
+        return reply;
+    }
+    let argv: Vec<String> = serde_json::from_value(reply["argv"].clone()).unwrap();
+    assert!(computer.run_cli(argv));
+    computer.step("install", who, JOB)
+}
+
+fn work_was_here_now(label: &str, held: &str) -> Computer {
+    let computer = Computer::new();
+    computer.name_instances(&[("spare", label)]);
+    the_reading_saw_it_then_it_went(
+        &computer,
+        &computer.instance("spare").join("auth.json"),
+        "work",
+    );
+    computer.sign_in_instance("spare", held);
+    computer
+}
+
+fn the_other_login_stays(held: &str) {
+    let computer = work_was_here_now("Work laptop", held);
+    let answer = sign_in_again(&computer, "work");
+    assert!(
+        computer.read_instance("spare").as_deref() == Some(held),
+        "another account's login is gone, the answer was {answer}"
+    );
+}
+
+#[test]
+fn a_login_without_an_email_is_not_signed_over() {
+    the_other_login_stays(&other_login_without_an_email());
+}
+
+#[test]
+fn a_login_whose_account_field_differs_is_not_signed_over() {
+    the_other_login_stays(&other_login_with("account_id", "account-elsewhere"));
+}
+
+#[test]
+fn a_login_with_an_opaque_access_token_is_not_signed_over() {
+    the_other_login_stays(&other_login_with("access_token", "opaque"));
+}
+
+#[test]
+fn a_named_home_with_a_login_without_an_email_is_not_signed_over() {
+    let computer = Computer::new();
+    computer.name_instances(&[("spare", "work@example.test")]);
+    let held = other_login_without_an_email();
+    computer.sign_in_instance("spare", &held);
+    let answer = sign_in_again(&computer, "work");
+    assert!(
+        computer.read_instance("spare").as_deref() == Some(held.as_str()),
+        "another account's login is gone, the answer was {answer}"
+    );
+}
+
+#[test]
+fn a_signed_in_home_is_not_said_to_be_signed_out() {
+    let computer = work_was_here_now("Work laptop", &other_login_without_an_email());
+    file(&computer.default_login(), &login_still_good("work"));
+    let offered = computer.offered("work");
+    assert!(offered.is_empty(), "{offered:?}");
+}
+
+#[test]
+fn neighbour_a_file_without_a_login_is_signed_over() {
+    for held in [
+        "{}",
+        r#"{"auth_mode":"chatgpt","tokens":null}"#,
+        r#"{"auth_mode":"chatgpt","tokens":{"id_token":"","access_token":"","refresh_token":""}}"#,
+        "{\"tokens\":",
+        "",
+    ] {
+        let computer = work_was_here_now("Work laptop", held);
+        file(&computer.default_login(), &login_still_good("team"));
+        assert_eq!(computer.offered("work").len(), 1, "{held}");
+        assert_eq!(sign_in_again(&computer, "work")["status"], "ok", "{held}");
+        assert!(
+            computer.read_instance("spare").unwrap() == login("work", "new"),
+            "{held}"
+        );
+    }
+}
+
+fn usual_setup(work_was_once_in_the_terminal: bool) -> Computer {
+    let computer = Computer::new();
+    computer.t3_settings(&[("gmail", "work@example.test")]);
+    folder(&computer.home.join(".codex"));
+    if work_was_once_in_the_terminal {
+        the_reading_saw_it_then_it_went(&computer, &computer.default_login(), "work");
+    }
+    the_reading_saw_it_then_it_went(
+        &computer,
+        &computer.instance("gmail").join("auth.json"),
+        "work",
+    );
+    computer
+}
+
+fn the_named_instance_takes_work(computer: &Computer, name: &str) {
+    let answer = sign_in_again(computer, "work");
+    assert_eq!(answer["status"], "ok", "{answer}");
+    assert!(computer.read_instance(name).unwrap() == login("work", "new"));
+}
+
+#[test]
+fn two_seen_work_once_sat_in_the_terminal_too() {
+    the_named_instance_takes_work(&usual_setup(true), "gmail");
+}
+
+#[test]
+fn two_seen_neighbour_work_sat_only_in_its_instance() {
+    the_named_instance_takes_work(&usual_setup(false), "gmail");
+}
+
+fn two_named(second: &str) -> Computer {
+    let computer = Computer::new();
+    computer.name_instances(&[
+        ("first", "work@example.test"),
+        ("second", "work@example.test 2"),
+    ]);
+    computer.sign_in_instance("second", second);
+    computer
+}
+
+#[test]
+fn two_named_one_empty_object_beside_a_home_without_a_file() {
+    the_named_instance_takes_work(&two_named("{}"), "first");
+}
+
+#[test]
+fn two_named_neighbour_another_account_in_the_second() {
+    the_named_instance_takes_work(&two_named(&login_still_good("team")), "first");
+}
+
+fn team_beside_plus(saved_copy: bool) -> Value {
+    let computer = Computer::new();
+    two_workspaces(&computer, "work@example.test Team");
+    let team_login = login_in("work", "team", "pinned");
+    if saved_copy {
+        file(
+            &computer.home.join(".ccs/codex-instances/team/auth.json"),
+            &team_login,
+        );
+    }
+    let other = Computer::new();
+    other.sign_in_instance("pinned", &team_login);
+    let team = other.inventory()["candidates"][0]["identity"]["key"].clone();
+    computer.agent(
+        "codex-signin",
+        json!({"action":"prepare","jobId":JOB,"identity":team,
+            "email":"work@example.test","sharesTheAddress":true}),
+    )
+}
+
+#[test]
+fn saved_copy_is_no_login_team_signs_in_again() {
+    let reply = team_beside_plus(true);
+    assert_eq!(reply["status"], "ok", "{reply}");
+}
+
+#[test]
+fn saved_copy_neighbour_without_the_copy() {
+    let reply = team_beside_plus(false);
+    assert_eq!(reply["status"], "ok", "{reply}");
+}
+
+fn ended_login_in_a_folder(an_instance_writes_there: bool) -> Vec<Value> {
+    let computer = Computer::new();
+    if an_instance_writes_there {
+        computer.name_instances(&[("old", "Work laptop")]);
+    } else {
+        computer.settings(json!({}));
+    }
+    computer.sign_in_instance("old", &login_ended("work", "", Some(1_700_000_000)));
+    file(&computer.default_login(), &login_still_good("work"));
+    computer.offered("work")
+}
+
+#[test]
+fn leftover_ended_login_no_instance_writes_there() {
+    let offered = ended_login_in_a_folder(false);
+    assert!(offered.is_empty(), "{offered:?}");
+}
+
+#[test]
+fn leftover_neighbour_an_instance_writes_there() {
+    assert_eq!(ended_login_in_a_folder(true).len(), 1);
+}
+
+#[test]
+fn leftover_neighbour_the_terminals_ended_login_is_offered() {
+    let computer = Computer::new();
+    computer.name_instances(&[("mine", "Work laptop")]);
+    computer.sign_in_instance("mine", &login_still_good("work"));
+    file(
+        &computer.default_login(),
+        &login_ended("work", "", Some(1_700_000_000)),
+    );
+    let offered = computer.offered("work");
+    assert_eq!(offered.len(), 1, "{offered:?}");
+    assert_eq!(offered[0]["kind"], "terminal");
+}
+
+fn home_named_for_work_after(who: Option<&str>) -> Computer {
+    let computer = Computer::new();
+    computer.name_instances(&[("work", "work@example.test"), ("team", "team@example.test")]);
+    if let Some(who) = who {
+        the_reading_saw_it_then_it_went(
+            &computer,
+            &computer.instance("work").join("auth.json"),
+            who,
+        );
+    }
+    computer
+}
+
+#[test]
+fn veto_work_takes_back_the_home_named_for_it() {
+    the_named_instance_takes_work(&home_named_for_work_after(Some("team")), "work");
+}
+
+#[test]
+fn veto_neighbour_nobody_else_was_seen_there() {
+    the_named_instance_takes_work(&home_named_for_work_after(None), "work");
+}
+
+fn changed_hands(last: &str) -> Computer {
+    let computer = Computer::new();
+    computer.name_instances(&[("spare", "Work laptop")]);
+    let auth = computer.instance("spare").join("auth.json");
+    for who in ["work", "team", last] {
+        the_reading_saw_it_then_it_went(&computer, &auth, who);
+    }
+    file(&computer.default_login(), &login_still_good("work"));
+    computer
+}
+
+#[test]
+fn the_last_one_seen_decides() {
+    let computer = changed_hands("team");
+    assert!(computer.offered("work").is_empty());
+    assert_eq!(computer.offered("team").len(), 1);
+    assert_eq!(sign_in_again(&computer, "work")["status"], "ok");
+    assert_eq!(computer.read_instance("spare"), None);
+}
+
+#[test]
+fn neighbour_work_came_back() {
+    let computer = changed_hands("work");
+    assert_eq!(computer.offered("work").len(), 1);
+    assert!(computer.offered("team").is_empty());
+    assert_eq!(sign_in_again(&computer, "work")["status"], "ok");
+    assert!(computer.read_instance("spare").is_some());
+}
+
+#[test]
+fn what_prepare_starts_install_finishes() {
+    for held in [
+        None,
+        Some("{}".to_owned()),
+        Some(r#"{"auth_mode":"chatgpt","tokens":null}"#.to_owned()),
+        Some("{\"tokens\":".to_owned()),
+        Some("[]".to_owned()),
+        Some(API_KEY_LOGIN.to_owned()),
+        Some(login_still_good("team")),
+    ] {
+        let computer = Computer::new();
+        computer.name_instances(&[("spare", "work@example.test")]);
+        if let Some(held) = &held {
+            computer.sign_in_instance("spare", held);
+        }
+        let ready = computer.step("prepare", "work", NEXT_JOB)["status"] == "ok";
+        let done = sign_in_again(&computer, "work")["status"] == "ok";
+        assert_eq!(ready, done, "{held:?}");
+        if !done {
+            assert_eq!(computer.read_instance("spare"), held);
+        }
+    }
+}
+
+fn moved_instance(still_there_too: bool) -> Vec<Value> {
+    let computer = Computer::new();
+    computer.name_instances(&[("before", "Work laptop")]);
+    let before = computer.instance("before").join("auth.json");
+    the_reading_saw_it_then_it_went(&computer, &before, "work");
+    let mut instances = vec![("after", "Work laptop")];
+    if still_there_too {
+        instances.push(("before", "Work laptop 2"));
+    }
+    computer.name_instances(&instances);
+    file(&computer.default_login(), &login_still_good("work"));
+    computer.offered("work")
+}
+
+#[test]
+fn a_folder_the_instance_moved_away_from_is_not_offered() {
+    assert!(moved_instance(false).is_empty());
+}
+
+#[test]
+fn neighbour_the_folder_is_still_written() {
+    assert_eq!(moved_instance(true).len(), 1);
+}
+
+fn shared_address_with_own_login_in_the_terminal(shares: bool) -> (Option<String>, String) {
+    let computer = Computer::new();
+    two_workspaces(&computer, "work@example.test Team");
+    std::fs::remove_file(computer.instance("plus").join("auth.json")).unwrap();
+    std::fs::remove_dir(computer.instance("plus")).unwrap();
+    file(&computer.default_login(), &login("work", "old"));
+    file(&computer.home.join("issued.json"), &login("work", "new"));
+    let mut asked = json!({"action":"prepare","jobId":JOB,"identity":computer.pin("work"),
+        "email":"work@example.test"});
+    if shares {
+        asked["sharesTheAddress"] = json!(true);
+    }
+    let reply = computer.agent("codex-signin", asked.clone());
+    assert_eq!(reply["status"], "ok", "{reply}");
+    assert!(computer.run_cli(serde_json::from_value(reply["argv"].clone()).unwrap()));
+    asked["action"] = json!("install");
+    let installed = computer.agent("codex-signin", asked);
+    assert_eq!(installed["status"], "ok", "{installed}");
+    (computer.read_instance("team"), computer.read_default())
+}
+
+#[test]
+fn a_shared_address_moves_no_login_the_account_holds_elsewhere() {
+    let (team, terminal) = shared_address_with_own_login_in_the_terminal(true);
+    assert!(team.is_none());
+    assert!(terminal == login("work", "new"));
+}
+
+#[test]
+fn neighbour_an_address_of_its_own_still_goes_to_its_instance() {
+    let (team, terminal) = shared_address_with_own_login_in_the_terminal(false);
+    assert!(team.unwrap() == login("work", "new"));
+    assert!(terminal == login("work", "old"));
+}
+
+fn while_the_code_is_open(happens: impl Fn(&Computer)) -> (Value, Option<String>) {
+    let computer = Computer::new();
+    computer.name_instances(&[("spare", "Work laptop")]);
+    the_reading_saw_it_then_it_went(
+        &computer,
+        &computer.instance("spare").join("auth.json"),
+        "work",
+    );
+    file(&computer.home.join("issued.json"), &login("work", "new"));
+    let argv = computer.prepared("work", JOB);
+    happens(&computer);
+    assert!(computer.run_cli(argv));
+    (
+        computer.step("install", "work", JOB),
+        computer.read_instance("spare"),
+    )
+}
+
+#[test]
+fn open_code_team_signs_in_meanwhile() {
+    let (answer, held) = while_the_code_is_open(|computer| {
+        computer.sign_in_instance("spare", &login_still_good("team"));
+    });
+    assert_eq!(answer["code"], "instance_missing", "{answer}");
+    assert!(held.unwrap() == login_still_good("team"));
+}
+
+#[test]
+fn the_code_opened_by_the_search_finishes_in_the_home_that_changed_hands() {
+    let (answer, held) = while_the_code_is_open(|computer| {
+        the_reading_saw_it_then_it_went(
+            computer,
+            &computer.instance("spare").join("auth.json"),
+            "team",
+        );
+    });
+    assert_eq!(answer["status"], "ok", "{answer}");
+    assert_eq!(held, Some(login("work", "new")));
+}
+
+#[test]
+fn the_code_opened_from_the_row_refuses_when_the_home_changed_hands() {
+    let computer = Computer::new();
+    computer.name_instances(&[("spare", "Work laptop")]);
+    the_reading_saw_it_then_it_went(
+        &computer,
+        &computer.instance("spare").join("auth.json"),
+        "work",
+    );
+    let key = offered_key(&computer, "t3");
+    file(&computer.home.join("issued.json"), &login("work", "new"));
+    let reply = computer.choose("work", &key);
+    assert_eq!(reply["status"], "ok", "{reply}");
+    let argv: Vec<String> = serde_json::from_value(reply["argv"].clone()).unwrap();
+    assert!(computer.run_cli(argv));
+
+    the_reading_saw_it_then_it_went(
+        &computer,
+        &computer.instance("spare").join("auth.json"),
+        "team",
+    );
+    let installed = computer.agent(
+        "codex-signin",
+        json!({"action":"install","jobId":JOB,"identity":computer.pin("work"),
+            "email":"work@example.test","homeKey":key}),
+    );
+
+    assert_eq!(installed["code"], "instance_missing", "{installed}");
+    assert_eq!(computer.read_instance("spare"), None);
+}
+
+#[test]
+fn open_code_a_login_without_an_email_arrives_meanwhile() {
+    let arrived = other_login_without_an_email();
+    let (answer, held) = while_the_code_is_open(|computer| {
+        computer.sign_in_instance("spare", &arrived);
+    });
+    assert!(held.unwrap() == arrived, "{answer}");
+}
+
+#[test]
+fn open_code_neighbour_only_a_reading_happens_meanwhile() {
+    let (answer, held) = while_the_code_is_open(|computer| {
+        computer.inventory();
+    });
+    assert_eq!(answer["status"], "ok", "{answer}");
+    assert!(held.unwrap() == login("work", "new"));
+}
+
+#[test]
+fn readings_at_once_leave_a_whole_memory() {
+    let computer = Computer::new();
+    computer.name_instances(&[("one", "one"), ("two", "two"), ("three", "three")]);
+    for round in 0..12 {
+        let who = if round % 2 == 0 { "work" } else { "team" };
+        for name in ["one", "two", "three"] {
+            computer.sign_in_instance(name, &login_still_good(who));
+        }
+        std::thread::scope(|scope| {
+            for _ in 0..6 {
+                scope.spawn(|| computer.inventory());
+            }
+        });
+        let text = std::fs::read_to_string(computer.home.join(".ccs/codex-homes.json")).unwrap();
+        let memory: Value = serde_json::from_str(&text).unwrap();
+        let homes = memory["homes"].as_object().unwrap();
+        assert_eq!(homes.len(), 3, "{homes:?}");
+        let pin = computer.pin(who);
+        assert!(homes.values().all(|home| home["identity"] == pin.as_str()));
+    }
+    let left: Vec<_> = std::fs::read_dir(computer.home.join(".ccs"))
+        .unwrap()
+        .flatten()
+        .map(|entry| entry.file_name())
+        .collect();
+    assert_eq!(left.len(), 1, "{left:?}");
+}
+
+fn saved_accounts_after(prefix: &str) -> Value {
+    let held = json!({"auth_mode":"chatgpt","tokens":null,
+        "other_sessions":[{"id":"another"}]});
+    let computer = work_was_here_now("Work laptop", &format!("{prefix}{held}"));
+    let answer = sign_in_again(&computer, "work");
+    assert_eq!(answer["status"], "ok", "{answer}");
+    let now = computer.read_instance("spare").unwrap();
+    serde_json::from_str::<Value>(now.trim_start_matches('\u{feff}')).unwrap()["other_sessions"]
+        .clone()
+}
+
+#[test]
+fn mark_saved_accounts_behind_a_byte_order_mark_stay() {
+    assert!(saved_accounts_after("\u{feff}").is_array());
+}
+
+#[test]
+fn mark_neighbour_saved_accounts_without_the_mark_stay() {
+    assert!(saved_accounts_after("").is_array());
+}
+
+fn refused_login_is_offered_under(data_folder: &str) -> usize {
+    let computer = Computer::new();
+    computer.name_instances(&[("spare", "Work laptop")]);
+    let ended = 1_700_000_000;
+    computer.sign_in_instance("spare", &login_ended("work", "own", Some(ended)));
+    computer.remember_the_refusal(&computer.instance("spare"), ended * 1000);
+    file(&computer.default_login(), &login_still_good("work"));
+    let answered = computer.agent(
+        "failover-inventory",
+        json!({"version":1,"action":"inventory","provider":"codex",
+            "homeDir":computer.home,"ccsDir":computer.home.join(data_folder)}),
+    );
+    let offered = answered["homes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|home| !home["offers"].as_array().unwrap().is_empty())
+        .count();
+    offered
+}
+
+#[test]
+fn data_folder_a_refused_login_is_offered_under_another_one() {
+    assert_eq!(refused_login_is_offered_under("elsewhere"), 1);
+}
+
+#[test]
+fn data_folder_neighbour_the_usual_one() {
+    assert_eq!(refused_login_is_offered_under(".ccs"), 1);
+}
+
+fn list_beside(held: &str) -> Value {
+    let computer = Computer::new();
+    computer.name_instances(&[("work", "Work laptop"), ("spare", "Spare")]);
+    computer.sign_in_instance("work", &login_still_good("work"));
+    computer.sign_in_instance("spare", held);
+    computer.inventory()
+}
+
+#[test]
+fn list_a_login_without_an_email_leaves_the_list_complete_for_the_live_dashboard() {
+    let answered = list_beside(&other_login_without_an_email());
+    assert!(
+        answered["incompleteSelectors"].is_null(),
+        "{}",
+        answered["incompleteSelectors"]
+    );
+}
+
+#[test]
+fn list_neighbour_an_empty_object() {
+    let answered = list_beside("{}");
+    assert!(answered["incompleteSelectors"].is_null());
+    assert!(answered["unreadable"].as_array().is_none_or(Vec::is_empty));
+}
+
+fn two_instances_on_one_folder(last: &str, asks: &str) -> Value {
+    let computer = Computer::new();
+    let one = computer.instance("one");
+    folder(&one);
+    computer.settings(json!({
+        "codex_0": {"driver":"codex","displayName":"work@example.test","config":{"homePath":one}},
+        "codex_1": {"driver":"codex","displayName":"team@example.test","config":{"homePath":one}},
+    }));
+    the_reading_saw_it_then_it_went(&computer, &one.join("auth.json"), last);
+    sign_in_again(&computer, asks)
+}
+
+#[test]
+fn one_folder_two_names_the_account_whose_address_is_not_the_one_seen_gets_in() {
+    let answer = two_instances_on_one_folder("team", "work");
+    assert_eq!(answer["status"], "ok", "{answer}");
+}
+
+fn a_free_home_beside_two_instances_on_one_folder() -> Computer {
+    let computer = Computer::new();
+    let one = computer.instance("one");
+    folder(&one);
+    computer.settings(json!({
+        "codex_0": {"driver":"codex","displayName":"work@example.test","config":{"homePath":one}},
+        "codex_1": {"driver":"codex","displayName":"team@example.test","config":{"homePath":one}},
+        "codex_2": {"driver":"codex","displayName":"Spare","config":{"homePath":computer.instance("spare")}},
+    }));
+    folder(&computer.instance("spare"));
+    the_reading_saw_it_then_it_went(&computer, &one.join("auth.json"), "team");
+    computer
+}
+
+#[test]
+fn neighbour_one_folder_two_names_a_free_home_nobody_was_seen_in_is_taken_first() {
+    let computer = a_free_home_beside_two_instances_on_one_folder();
+    let answer = sign_in_again(&computer, "work");
+    assert_eq!(answer["status"], "ok", "{answer}");
+    assert_eq!(computer.read_instance("spare"), Some(login("work", "new")));
+    assert_eq!(computer.read_instance("one"), None);
+}
+
+#[test]
+fn neighbour_one_folder_two_names_with_its_own_login_in_the_terminal_the_terminal_is_taken() {
+    let computer = a_free_home_beside_two_instances_on_one_folder();
+    file(&computer.default_login(), &login_still_good("work"));
+
+    let answer = sign_in_again(&computer, "work");
+
+    assert_eq!(answer["status"], "ok", "{answer}");
+    assert_eq!(
+        std::fs::read_to_string(computer.default_login()).unwrap(),
+        login("work", "new")
+    );
+    assert_eq!(computer.read_instance("one"), None);
+}
+
+#[test]
+fn one_folder_two_names_neighbour_the_last_account_gets_in() {
+    let answer = two_instances_on_one_folder("team", "team");
+    assert_eq!(answer["status"], "ok", "{answer}");
+}
+
+fn a_folder_where_the_login_belongs(it_is_a_folder: bool) -> (Value, Value) {
+    let computer = Computer::new();
+    computer.name_instances(&[("spare", "work@example.test")]);
+    if it_is_a_folder {
+        folder(&computer.instance("spare").join("auth.json/kept"));
+    }
+    (
+        computer.step("prepare", "work", NEXT_JOB)["status"].clone(),
+        sign_in_again(&computer, "work")["status"].clone(),
+    )
+}
+
+#[test]
+fn folder_named_like_the_login_starts_nothing_it_cannot_finish() {
+    let (prepared, installed) = a_folder_where_the_login_belongs(true);
+    assert_eq!(prepared, installed);
+}
+
+#[test]
+fn folder_neighbour_nothing_there() {
+    let (prepared, installed) = a_folder_where_the_login_belongs(false);
+    assert_eq!((prepared, installed), (json!("ok"), json!("ok")));
+}
+
+fn a_workspace_of_works_address_was_seen_in_the_home_named_for_work() -> Computer {
+    let computer = Computer::new();
+    computer.name_instances(&[("spare", "work@example.test")]);
+    file(
+        &computer.instance("spare").join("auth.json"),
+        &login_in("work", "team", "own"),
+    );
+    computer.inventory();
+    std::fs::remove_file(computer.instance("spare").join("auth.json")).unwrap();
+    computer
+}
+
+#[test]
+fn a_home_named_for_the_account_takes_it_back_from_a_workspace_of_its_address() {
+    let computer = a_workspace_of_works_address_was_seen_in_the_home_named_for_work();
+    let answer = sign_in_again(&computer, "work");
+    assert_eq!(answer["status"], "ok", "{answer}");
+    assert_eq!(computer.read_instance("spare"), Some(login("work", "new")));
+}
+
+#[test]
+fn neighbour_a_free_home_nobody_else_was_seen_in_is_taken_first() {
+    let computer = Computer::new();
+    computer.name_instances(&[("spare", "work@example.test"), ("other", "Spare")]);
+    file(
+        &computer.instance("spare").join("auth.json"),
+        &login_in("work", "team", "own"),
+    );
+    computer.inventory();
+    std::fs::remove_file(computer.instance("spare").join("auth.json")).unwrap();
+    folder(&computer.instance("other"));
+
+    let answer = sign_in_again(&computer, "work");
+
+    assert_eq!(answer["status"], "ok", "{answer}");
+    assert_eq!(computer.read_instance("other"), Some(login("work", "new")));
+    assert_eq!(computer.read_instance("spare"), None);
+}
+
+#[test]
+fn neighbour_with_its_own_login_in_the_terminal_the_terminal_is_taken() {
+    let computer = a_workspace_of_works_address_was_seen_in_the_home_named_for_work();
+    file(&computer.default_login(), &login_still_good("work"));
+
+    let answer = sign_in_again(&computer, "work");
+
+    assert_eq!(answer["status"], "ok", "{answer}");
+    assert_eq!(
+        std::fs::read_to_string(computer.default_login()).unwrap(),
+        login("work", "new")
+    );
+    assert_eq!(computer.read_instance("spare"), None);
+}
+
+#[test]
+fn two_seen_neighbour_two_homes_and_no_name_start_nothing() {
+    let computer = Computer::new();
+    computer.name_instances(&[("first", "Laptop"), ("second", "Spare")]);
+    for name in ["first", "second"] {
+        the_reading_saw_it_then_it_went(
+            &computer,
+            &computer.instance(name).join("auth.json"),
+            "work",
+        );
+    }
+    let answer = sign_in_again(&computer, "work");
+    assert_eq!(answer["code"], "instance_missing", "{answer}");
 }
