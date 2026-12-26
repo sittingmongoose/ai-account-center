@@ -336,40 +336,47 @@ fn rate_text(m: &PageModel, zone: &Zone) -> String {
             money_text(rate.cache_read),
             rate_source(&rate.source)
         );
-        let changed = if rate.changed.is_empty() {
-            String::new()
-        } else {
-            let days = rate
-                .changed
-                .iter()
-                .filter_map(|at| analytics_view::md_txt(zone, *at))
-                .collect::<Vec<_>>();
-            match (days.is_empty(), m.mode) {
-                (true, _) => String::new(),
-                (false, "rates") => format!(
-                    " The price changed on {}. Each hour is counted at the price it had then.",
-                    and_list(&days)
-                ),
-                (false, "shown") => format!(
-                    " The price changed on {}, but the logged estimate counts every hour at the price shown.",
-                    and_list(&days)
-                ),
-                (false, _) => format!(" The price changed on {}.", and_list(&days)),
-            }
-        };
-        let others = if rate.other_prices {
-            " Other routes of this model have other prices. Each hour is counted at its own route's price."
-        } else {
-            ""
+        let days = rate
+            .changed
+            .iter()
+            .filter_map(|at| analytics_view::md_txt(zone, *at))
+            .collect::<Vec<_>>();
+        let (changed, other) = (!days.is_empty(), rate.other_prices);
+        let said = match (m.mode, changed, other) {
+            ("rates", true, true) => format!(
+                " The price changed on {}, and other routes of this model have other prices. Each hour is counted at its own route's price at that time.",
+                and_list(&days)
+            ),
+            ("rates", true, false) => format!(
+                " The price changed on {}. Each hour is counted at the price it had then.",
+                and_list(&days)
+            ),
+            ("rates", false, true) => " Other routes of this model have other prices. Each hour is counted at its own route's price.".to_owned(),
+            ("shown", true, true) => format!(
+                " The price changed on {}, and other routes of this model have other prices, but the logged estimate counts every hour at the price shown.",
+                and_list(&days)
+            ),
+            ("shown", true, false) => format!(
+                " The price changed on {}, but the logged estimate counts every hour at the price shown.",
+                and_list(&days)
+            ),
+            ("shown", false, true) => " Other routes of this model have other prices, but the logged estimate counts every hour at the price shown.".to_owned(),
+            (_, true, true) => format!(
+                " The price changed on {}, and other routes of this model have other prices.",
+                and_list(&days)
+            ),
+            (_, false, true) => " Other routes of this model have other prices.".to_owned(),
+            (_, true, false) => format!(" The price changed on {}.", and_list(&days)),
+            (_, false, false) => String::new(),
         };
         let found = if m.mode == "shares" {
             " These rates do not reconcile with the logged estimate, so the split shows token shares."
-        } else if m.mode == "shown" && !changed.is_empty() {
+        } else if m.mode == "shown" && (changed || other) {
             " The four parts add up to it."
         } else {
             " The four parts add up to the logged estimate."
         };
-        return format!("{base}{others}{changed}{found}");
+        return format!("{base}{said}{found}");
     }
     if m.none && m.unk {
         return "No cost is logged for this model and CCS lists no rate for it, so its cost is not logged. It is never counted as $0.".to_owned();

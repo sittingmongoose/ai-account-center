@@ -2087,7 +2087,10 @@ fn project(
                         match bucket.prices.iter_mut().find(|held| &held.price == price) {
                             Some(held) => {
                                 held.first_at = held.first_at.min(at_ms);
-                                held.last_at = held.last_at.max(at_ms);
+                                if at_ms >= held.last_at {
+                                    held.last_at = at_ms;
+                                    held.source = source;
+                                }
                             }
                             None => bucket.prices.push(Held {
                                 price: price.clone(),
