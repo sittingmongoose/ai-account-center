@@ -818,6 +818,7 @@ async fn cursor_native_and_failover_parity_all_plans_edge_cases_and_identity_con
         Ok(json!({"membershipType": "premium"})),
         Err(CollectionError {
             credential_rejected: false,
+            credential_expired: false,
             status: "error",
             message: "Provider unavailable",
             failure_code: None,

@@ -209,12 +209,19 @@ fn provider_facts(provider: &str) -> (&'static str, &'static str, &'static str, 
     }
 }
 
-fn status_health(status: &str) -> (&'static str, &'static str) {
-    match status {
-        "ok" => ("ok", "Working"),
-        "cached" => ("ok", "Working, cached"),
-        "needs_sign_in" => ("needs_you", "Sign in again"),
-        _ => ("unknown", "Not read"),
+/// What the card says about an account, from its whole row: a refused key is called by its badge,
+/// still needing you, and only a row with no refused credential asks for a sign-in.
+fn status_health(status: &str, badge: &str) -> (&'static str, &'static str) {
+    match aac_core::usage_words::next_step(status, badge) {
+        aac_core::usage_words::NextStep::ReplaceKey => {
+            ("needs_you", aac_core::usage_words::NEW_KEY_BADGE)
+        }
+        _ => match status {
+            "ok" => ("ok", "Working"),
+            "cached" => ("ok", "Working, cached"),
+            "needs_sign_in" => ("needs_you", "Sign in again"),
+            _ => ("unknown", "Not read"),
+        },
     }
 }
 
@@ -590,7 +597,8 @@ fn account_row(account: &Value) -> Option<LoginRow> {
         _ => tool.to_owned(),
     };
     let status = account.get("status").and_then(Value::as_str).unwrap_or("");
-    let (health, health_text) = status_health(status);
+    let badge = account.get("badge").and_then(Value::as_str).unwrap_or("");
+    let (health, health_text) = status_health(status, badge);
     let location = if omp_cursor && kind == "tool" {
         "OMP settings"
     } else {
@@ -1961,5 +1969,83 @@ mod tests {
             aac_core::signin::CLAUDE_DESKTOP_UNREADABLE_STEP
         );
         assert_eq!(view.counts.needs_you, 1);
+    }
+
+    fn health(provider: &str, source: &str, badge: Option<&str>) -> (String, String, String) {
+        let mut account = serde_json::json!({
+            "id": format!("{provider}:usage"), "provider": provider, "label": "Fixture",
+            "platform": "ubuntu", "source": source, "status": "needs_sign_in"
+        });
+        if let Some(badge) = badge {
+            account["badge"] = serde_json::json!(badge);
+        }
+        let row = account_row(&account).expect("a card row");
+        (row.kind, row.health, row.health_text)
+    }
+
+    #[test]
+    fn the_logins_card_calls_a_refused_key_a_key_and_a_signed_out_account_a_sign_in() {
+        let refused_key = health("opencode-go", "OpenCode on Ubuntu", Some("New key needed"));
+        assert_eq!(
+            refused_key,
+            (
+                "static".to_owned(),
+                "needs_you".to_owned(),
+                "New key needed".to_owned()
+            )
+        );
+        let refused_cursor = health("cursor", "Cursor API key", Some("New key needed"));
+        assert_eq!(
+            refused_cursor,
+            (
+                "static".to_owned(),
+                "needs_you".to_owned(),
+                "New key needed".to_owned()
+            )
+        );
+        let signed_out = health("cursor", "Cursor desktop app on Ubuntu", None);
+        assert_eq!(
+            signed_out,
+            (
+                "tool".to_owned(),
+                "needs_you".to_owned(),
+                "Sign in again".to_owned()
+            )
+        );
+    }
+
+    #[test]
+    fn the_logins_rows_the_page_check_draws_are_the_ones_the_card_makes() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../web-dashboard/tests/browser/checks/fixtures/key-badge-rows.json"
+        );
+        let text = std::fs::read_to_string(path).expect("the page check's rows");
+        let fixture: serde_json::Value =
+            serde_json::from_str(&text).expect("the page check's rows");
+        let cases = fixture["logins"]
+            .as_object()
+            .expect("the page check's cases");
+        assert!(!cases.is_empty());
+        for (name, case) in cases {
+            let row = account_row(&case["account"]).expect("a card row");
+            let wanted = &case["row"];
+            assert_eq!(
+                row.health,
+                wanted["health"].as_str().expect("health"),
+                "{name}"
+            );
+            assert_eq!(
+                row.health_text,
+                wanted["healthText"].as_str().expect("the row's words"),
+                "{name}"
+            );
+            assert_eq!(row.kind, wanted["kind"].as_str().expect("kind"), "{name}");
+            assert_eq!(
+                row.renewer,
+                wanted["renewer"].as_str().expect("renewer"),
+                "{name}"
+            );
+        }
     }
 }

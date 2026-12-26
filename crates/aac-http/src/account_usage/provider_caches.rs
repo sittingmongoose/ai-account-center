@@ -198,8 +198,11 @@ pub(crate) fn cursor_fingerprint(fingerprint: &str) -> bool {
 
 pub(crate) fn cursor_quota_matches(value: &Value, fingerprint: &str) -> bool {
     cursor_fingerprint(fingerprint)
-        && value.as_object().is_some_and(|o| o.len() == 4)
+        && value.as_object().is_some_and(|o| matches!(o.len(), 4 | 5))
         && value["version"] == 1
+        && value
+            .get("refusedWord")
+            .is_none_or(|word| word.is_null() || word.as_str() == Some("cursor_key"))
         && value["fingerprint"] == fingerprint
         && value["checkedAt"]
             .as_str()

@@ -47,6 +47,8 @@ pub enum ErrorCode {
     AgyLoginsUnreadable,
     /// The computer's login was renewed but the dashboard's saved copy was not.
     SavedCopyNotUpdated,
+    /// A sign-in tool wrote its own new login and AAC could not confirm whose it is.
+    SignInUnconfirmed,
 }
 
 impl ErrorCode {
@@ -73,6 +75,7 @@ impl ErrorCode {
             Self::AccountUnconfirmed,
             Self::AgyLoginsUnreadable,
             Self::SavedCopyNotUpdated,
+            Self::SignInUnconfirmed,
         ]
         .into_iter()
         .find(|kind| kind.word() == word)
@@ -101,6 +104,7 @@ impl ErrorCode {
             ErrorCode::AccountUnconfirmed => "account_unconfirmed",
             ErrorCode::AgyLoginsUnreadable => "agy_logins_unreadable",
             ErrorCode::SavedCopyNotUpdated => "saved_copy_not_updated",
+            ErrorCode::SignInUnconfirmed => "sign_in_unconfirmed",
         }
     }
 
@@ -171,6 +175,9 @@ impl ErrorCode {
             ),
             ErrorCode::SavedCopyNotUpdated => format!(
                 "The login on {computer} was renewed, but the saved copy here was not. Sign in again."
+            ),
+            ErrorCode::SignInUnconfirmed => format!(
+                "The sign-in tool has replaced the login on {computer}, and AAC could not confirm whose it is. Check the account before signing in again."
             ),
         }
     }
