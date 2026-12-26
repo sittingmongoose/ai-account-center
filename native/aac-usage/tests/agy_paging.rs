@@ -170,8 +170,13 @@ impl Lab {
     }
 
     fn entry(&self, db: &Path) -> PathBuf {
+        let walked = if cfg!(windows) {
+            db.to_path_buf()
+        } else {
+            util::realpath(db)
+        };
         self.cache_dir()
-            .join(format!("{}.agy", util::filekey("antigravity", &util::realpath(db))))
+            .join(format!("{}.agy", util::filekey("antigravity", &walked)))
     }
 
     fn scan(&self, prior: Option<&Value>, extra: Value) -> Value {
