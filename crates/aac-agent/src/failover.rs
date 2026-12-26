@@ -1238,6 +1238,15 @@ mod table_tests {
         let fixture = ConfirmedT3::new(&format!("#!/bin/sh\nprintf '%s' '{usage}'\n"));
         let candidate = fixture.candidate();
         let read = fixture.collect(&candidate);
+        if !crate::agy_usage::agy_supported_on_this_os() {
+            assert!(read["sample"].is_null(), "{read}");
+            assert_eq!(
+                read["failureCode"], "provider_error",
+                "a platform without the reading says so rather than invent a limit: {read}"
+            );
+            fixture.assert_untouched();
+            return;
+        }
         assert!(read["failureCode"].is_null(), "{read}");
         assert_eq!(read["sample"]["status"], "ok", "{read}");
         let crate::agy_usage::AgyUsageOutcome::Ok { summary } =
@@ -1299,8 +1308,13 @@ mod table_tests {
             "#!/bin/sh\necho 'This account has a plan without quota.' >&2\nexit 2\n",
         );
         let read = fixture.collect(&fixture.candidate());
+        let definite = if crate::agy_usage::agy_supported_on_this_os() {
+            "inactive_subscription"
+        } else {
+            "provider_error"
+        };
         assert!(read["sample"].is_null(), "{read}");
-        assert_eq!(read["failureCode"], "inactive_subscription", "{read}");
+        assert_eq!(read["failureCode"], definite, "{read}");
 
         let fixture = ConfirmedT3::new("#!/bin/sh\necho 'service unavailable' >&2\nexit 1\n");
         let read = fixture.collect(&fixture.candidate());
