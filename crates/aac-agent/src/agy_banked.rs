@@ -570,7 +570,7 @@ mod tests {
 
     #[test]
     fn a_summary_with_a_list_becomes_rows_with_their_own_time() {
-        let read = 1_800_000_000_000;
+        let read = 1_798_900_000_000;
         let BankedOutcome::Ok { resets, read_at_ms } = parse_summary(&summary(json!([one()])), read)
         else {
             panic!("a list was not kept");
@@ -618,9 +618,9 @@ mod tests {
     fn an_expired_entry_is_not_shown_and_the_rest_still_is() {
         let read = 1_798_900_000_000i64;
         let rows = json!([
-            one(),
-            {"resetId": "reset-two", "remainingCount": 1, "claimable": true,
-             "expireTime": "2027-01-01T00:00:00Z"}
+            {"resetId": "reset-old", "remainingCount": 2, "claimable": true,
+             "expireTime": "2027-01-01T00:00:00Z"},
+            {"resetId": "reset-two", "remainingCount": 1, "claimable": true}
         ]);
         let BankedOutcome::Ok { resets, .. } = parse_summary(&summary(rows), read) else {
             panic!("the unexpired entry was dropped");

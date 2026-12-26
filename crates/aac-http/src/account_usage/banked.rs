@@ -72,10 +72,6 @@ impl Read {
     }
 }
 
-fn in_sample(sample: &Value) -> Option<&Map<String, Value>> {
-    sample.get(SLOT)?.as_object()
-}
-
 fn time(slot: Option<&Map<String, Value>>, field: &str) -> Option<i64> {
     slot?.get(field)?.as_i64().filter(|at| *at > 0)
 }

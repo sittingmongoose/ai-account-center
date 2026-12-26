@@ -81,7 +81,10 @@ fn publishing_script(port: u16, pid_file: &Path) -> String {
 fn staged_left(home: &Path) -> usize {
     let parent = home.join(".cache").join("ai-account-center").join("agy-usage");
     match fs::read_dir(&parent) {
-        Ok(entries) => entries.flatten().count(),
+        Ok(entries) => entries
+            .flatten()
+            .filter(|entry| entry.path().is_dir())
+            .count(),
         Err(_) => 0,
     }
 }

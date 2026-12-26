@@ -295,13 +295,11 @@ impl Producer {
             return row;
         };
         let key = identity_key(&self.root, "antigravity", &account.identity);
-        let stored = self.saved_observation(&key).await;
         let mut row = row;
-        let slot = row
-            .get(banked::SLOT)
-            .filter(|slot| slot.is_object())
-            .cloned()
-            .or_else(|| banked::carried(stored.as_ref()));
+        let slot = match row.get(banked::SLOT).filter(|slot| slot.is_object()) {
+            Some(slot) => Some(slot.clone()),
+            None => banked::carried(self.saved_observation(&key).await.as_ref()),
+        };
         if let Some(object) = row.as_object_mut() {
             object.remove(banked::SLOT);
         }
@@ -363,6 +361,7 @@ impl Producer {
             }
             None => {}
         }
+        let stored = self.saved_observation(&key).await;
         let no_quota = reading::no_quota_through(stored.as_ref());
         let saved = reading::saved(stored, &key, &account.identity, now)
             .and_then(|saved| cached_row(&row, &saved, computers));
@@ -710,7 +709,7 @@ pub(super) mod tests {
             .iter()
             .filter_map(|window| window["key"].as_str())
             .collect();
-        assert_eq!(keys, ["gemini-5h", "banked_resets"], "{shown}");
+        assert_eq!(keys, ["gemini-5h", "banked_resets", "banked_resets_2"], "{shown}");
         assert_eq!(shown["windows"][1]["remaining"], 2);
         assert_eq!(shown.get("banked"), None, "the slot stays out of the row: {shown}");
 
@@ -734,7 +733,7 @@ pub(super) mod tests {
         let shown = computers.shown(later).await;
         assert_eq!(
             shown["windows"].as_array().unwrap().len(),
-            2,
+            3,
             "a round without a read keeps the list: {shown}"
         );
         assert_eq!(shown["windows"][1]["key"], "banked_resets");
