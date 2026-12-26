@@ -1005,6 +1005,72 @@ mod tests {
         fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).expect("private refusals");
     }
 
+    async fn reading_here(home: &Path, env: &SpecialEnv<'_>) -> InventoryResult {
+        crate::failover_special::prepare("antigravity", home, env).await;
+        listed(home, env)
+    }
+
+    fn another_kind_of_login(home: &Path) {
+        let file = home
+            .join(".gemini")
+            .join("antigravity-cli")
+            .join("antigravity-oauth-token");
+        fs::create_dir_all(file.parent().expect("agy home")).expect("agy home");
+        fs::write(
+            &file,
+            r#"{"auth_method":"gcp","token":{"access_token":"g","refresh_token":"r","token_type":"Bearer","expiry":"2026-12-30T00:00:00Z"}}"#,
+        )
+        .expect("agy file");
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).expect("private");
+    }
+
+    #[tokio::test]
+    async fn a_login_of_another_kind_is_no_gap_and_no_account() {
+        let google = Google::new(vec![]);
+        let env = SpecialEnv {
+            now_secs: Some(NOW),
+            identity: Some(&google),
+            ..SpecialEnv::default()
+        };
+        let (_dir, home) = fixture_home();
+        sign_in(&home, "access-t3", "refresh-t3", LATER);
+        another_kind_of_login(&home);
+
+        let found = reading_here(&home, &env).await;
+
+        assert_eq!(found.candidates.len(), 1, "the healthy login stays");
+        assert!(
+            found.incomplete_selectors.is_empty(),
+            "a login of another kind is not a gap: {:?}",
+            found.incomplete_selectors
+        );
+        assert_eq!(found.read_failures, 0);
+    }
+
+    #[tokio::test]
+    async fn a_file_that_cannot_be_read_is_a_gap() {
+        let google = Google::new(vec![]);
+        let env = SpecialEnv {
+            now_secs: Some(NOW),
+            identity: Some(&google),
+            ..SpecialEnv::default()
+        };
+        let (_dir, home) = fixture_home();
+        sign_in(&home, "access-t3", "refresh-t3", LATER);
+        let file = home
+            .join(".gemini")
+            .join("antigravity-cli")
+            .join("antigravity-oauth-token");
+        fs::create_dir_all(file.parent().expect("agy home")).expect("agy home");
+        fs::write(&file, "{").expect("agy file");
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).expect("private");
+
+        let found = reading_here(&home, &env).await;
+
+        assert_eq!(found.candidates.len(), 1);
+        assert_eq!(found.incomplete_selectors, ["discover"]);
+    }
+
     #[tokio::test]
     async fn a_dead_own_login_is_asked_again_only_after_a_while_or_a_changed_file() {
         let tools = tempfile::tempdir().expect("tools");

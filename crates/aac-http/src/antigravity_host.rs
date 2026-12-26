@@ -521,4 +521,49 @@ mod tests {
         );
         assert!(!agy_read_attempted(&fixture));
     }
+
+    fn private(path: &Path, text: &str) {
+        let parent = path.parent().expect("parent");
+        std::fs::create_dir_all(parent).expect("folder");
+        std::fs::set_permissions(parent, std::os::unix::fs::PermissionsExt::from_mode(0o700))
+            .expect("mode");
+        std::fs::write(path, text).expect("file");
+        std::fs::set_permissions(path, std::os::unix::fs::PermissionsExt::from_mode(0o600))
+            .expect("mode");
+    }
+
+    fn confirmed_by_the_terminal(email: Option<&str>) -> bool {
+        let dir = tempfile::tempdir().expect("home");
+        let home = dir.path().canonicalize().expect("home");
+        std::fs::set_permissions(&home, std::os::unix::fs::PermissionsExt::from_mode(0o700))
+            .expect("mode");
+        let mut login = json!({"auth_method": "consumer", "token": {
+            "access_token": "a", "refresh_token": "r", "token_type": "Bearer",
+            "expiry": "2030-01-01T00:00:00Z", "expires_in": 3599}});
+        if let Some(email) = email {
+            login["id_token_email"] = json!(email);
+        }
+        let proof = json!({"version": 2, "proofs": {
+            (sha256_hex(b"antigravity-t3:native:r")): {
+                "email": "person@example.com", "subject": "1234",
+                "access": sha256_hex(b"antigravity-t3-access:a"),
+                "verifiedAt": "2026-12-26T00:00:00Z"}}});
+        private(
+            &home.join(".cache/ai-account-center/antigravity-t3-identities.json"),
+            &proof.to_string(),
+        );
+        Host::native(&home.join(".ccs"), &home)
+            .validate_credential(login.to_string().as_bytes())
+            .is_some()
+    }
+
+    #[test]
+    fn the_terminal_confirms_a_login_agy_writes() {
+        assert!(confirmed_by_the_terminal(Some("person@example.com")));
+    }
+
+    #[test]
+    fn the_terminal_refuses_a_login_that_names_nobody() {
+        assert!(!confirmed_by_the_terminal(None));
+    }
 }

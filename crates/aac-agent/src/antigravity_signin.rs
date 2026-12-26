@@ -1160,6 +1160,32 @@ mod tests {
         );
     }
 
+    async fn signs_in_beside_agys_own_file(text: &str) -> Value {
+        let world = World::new();
+        private(
+            &world.home.join(NATIVE_FOLDER).join(TOKEN_NAME),
+            text.as_bytes(),
+        );
+        world.signed_in("new-access", Some(&identity())).await
+    }
+
+    #[tokio::test]
+    async fn a_login_of_another_kind_refuses_no_sign_in() {
+        let answer = signs_in_beside_agys_own_file(
+            r#"{"auth_method":"gcp","token":{"access_token":"g","refresh_token":"r","token_type":"Bearer","expiry":"2026-12-30T00:00:00Z"}}"#,
+        )
+        .await;
+
+        assert_eq!(answer["status"], "ok", "{answer}");
+    }
+
+    #[tokio::test]
+    async fn a_file_that_cannot_be_read_still_refuses_a_sign_in() {
+        let answer = signs_in_beside_agys_own_file("{").await;
+
+        assert_ne!(answer["status"], "ok", "{answer}");
+    }
+
     #[tokio::test]
     async fn a_place_a_sign_in_did_not_write_gets_no_answer() {
         let world = World::new();
