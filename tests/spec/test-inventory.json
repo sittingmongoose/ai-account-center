@@ -2191,6 +2191,12 @@
       "behaviourTest": "uncovered"
     },
     {
+      "file": "crates/aac-num/src/holds.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
       "file": "crates/aac-num/src/intl.rs",
       "kind": "internal",
       "evidence": [],
@@ -3247,6 +3253,12 @@
       "behaviourTest": "uncovered"
     },
     {
+      "file": "crates/aac-views/src/analytics_usage_models.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
       "file": "crates/aac-views/src/analytics_usage_trend.rs",
       "kind": "internal",
       "evidence": [],
@@ -3505,6 +3517,12 @@
     },
     {
       "file": "crates/aac-xtask/src/pins.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
+      "file": "crates/aac-xtask/src/reimport.rs",
       "kind": "internal",
       "evidence": [],
       "behaviourTest": "uncovered"
