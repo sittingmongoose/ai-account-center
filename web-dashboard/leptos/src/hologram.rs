@@ -11,6 +11,7 @@ struct Mode {
     page: RwSignal<Option<Page>>,
     reading: RwSignal<bool>,
     loading: RwSignal<bool>,
+    usage: RwSignal<Option<Feed>>,
 }
 
 impl Mode {
@@ -36,6 +37,7 @@ pub fn provide_mode(ctx: FrameCtx) {
         page: RwSignal::new(None),
         reading: RwSignal::new(false),
         loading: RwSignal::new(false),
+        usage: RwSignal::new(None),
     };
     provide_context(mode);
     Effect::new(move |_| {
@@ -44,6 +46,15 @@ pub fn provide_mode(ctx: FrameCtx) {
             mode.close();
         }
     });
+}
+
+pub fn home_scenes() -> Signal<bool> {
+    let mode = expect_context::<Mode>();
+    Signal::derive(move || mode.page.get() == Some(Page::Home) && !mode.reading.get())
+}
+
+pub fn share_usage(feed: Feed) {
+    expect_context::<Mode>().usage.set(Some(feed));
 }
 
 #[component]
@@ -113,11 +124,17 @@ async fn load() -> Option<JsValue> {
     wasm_bindgen_futures::JsFuture::from(promise).await.ok()
 }
 
-fn attach(ctx: FrameCtx, mode: Mode, page: Page, feed: Option<Feed>) {
-    if let Some(feed) = feed {
-        feed.open_scene(true);
-        on_cleanup(move || feed.open_scene(false));
-    }
+fn attach(ctx: FrameCtx, mode: Mode, page: Page) {
+    Effect::new(move |_| {
+        if let Some(feed) = mode.usage.get() {
+            feed.open_scene(true);
+        }
+    });
+    on_cleanup(move || {
+        if let Some(feed) = mode.usage.try_get_untracked().flatten() {
+            feed.open_scene(false);
+        }
+    });
     let handle = StoredValue::new_local(None::<Renderer>);
     let ready = RwSignal::new(false);
     let active = move || {
@@ -137,6 +154,9 @@ fn attach(ctx: FrameCtx, mode: Mode, page: Page, feed: Option<Feed>) {
             match key.as_str() {
                 "exit" => mode.close(),
                 "failed" => mode.fail(ctx),
+                "inspect" if value != page.id() && value == Page::Analytics.id() => {
+                    ctx.go(Page::Analytics);
+                }
                 "inspect" => mode.reading.set(true),
                 "details" if page == Page::Home => {
                     mode.reading.set(true);
@@ -145,7 +165,7 @@ fn attach(ctx: FrameCtx, mode: Mode, page: Page, feed: Option<Feed>) {
                 "analytics-range" | "analytics-provider" | "analytics-heat" | "analytics-donut"
                 | "analytics-split" | "analytics-cache" | "analytics-cbm-sort"
                 | "analytics-focus" | "analytics-compare" => {
-                    if let Some(feed) = feed {
+                    if let Some(feed) = mode.usage.get_untracked() {
                         feed.act(&key, &value);
                     }
                 }
@@ -170,7 +190,17 @@ fn attach(ctx: FrameCtx, mode: Mode, page: Page, feed: Option<Feed>) {
         ready.set(true);
     });
 
-    let drawable = move || ready.get() && feed.is_none_or(|feed| feed.scene_drawn());
+    let usage = move || {
+        ready
+            .get()
+            .then(|| mode.usage.get())
+            .flatten()
+            .filter(Feed::scene_drawn)
+    };
+    let drawable = move || match page {
+        Page::Home => ready.get(),
+        _ => usage().is_some(),
+    };
     let send = move |name: &str, args: &[JsValue]| {
         if active() {
             let instance = handle.with_value(|h| h.as_ref().map(|r| r.instance.clone()));
@@ -182,45 +212,58 @@ fn attach(ctx: FrameCtx, mode: Mode, page: Page, feed: Option<Feed>) {
         }
     };
     Effect::new(move |_| {
-        if drawable() {
-            if let Some(feed) = feed {
-                feed.analytics.with(|json| {
-                    if view::parse(json).is_some() || json.is_empty() {
-                        send("update", &[json.as_str().into()]);
-                    }
-                });
-            } else {
-                let refusal = ctx.dash.home_refusal.get();
-                ctx.dash.dashboard.with(|json| {
-                    let accepted = matches!(home::parse(json, &refusal), HomeState::Ready(_));
-                    send(
-                        "update",
-                        &[if accepted { json.as_str() } else { "" }.into()],
-                    );
-                });
-            }
+        if page == Page::Home && ready.get() {
+            let refusal = ctx.dash.home_refusal.get();
+            ctx.dash.dashboard.with(|json| {
+                let accepted = matches!(home::parse(json, &refusal), HomeState::Ready(_));
+                send(
+                    "update",
+                    &[
+                        if accepted { json.as_str() } else { "" }.into(),
+                        page.id().into(),
+                    ],
+                );
+            });
         }
     });
     Effect::new(move |_| {
-        if ready.get() {
-            if let Some(feed) = feed {
-                send(
-                    "health",
-                    &[
-                        feed.fresh.get().into(),
-                        feed.loading.get().into(),
-                        feed.head.get().into(),
-                    ],
-                );
-            } else {
-                send(
-                    "health",
-                    &[
-                        ctx.dash.chrome.get().into(),
-                        ctx.dash.home_refusal.get().into(),
-                    ],
-                );
-            }
+        if let Some(feed) = usage() {
+            feed.analytics.with(|json| {
+                if view::parse(json).is_some() || json.is_empty() {
+                    send(
+                        "update",
+                        &[json.as_str().into(), Page::Analytics.id().into()],
+                    );
+                }
+            });
+        }
+    });
+    Effect::new(move |_| {
+        if page == Page::Home && ready.get() {
+            send(
+                "health",
+                &[
+                    ctx.dash.chrome.get().into(),
+                    ctx.dash.home_refusal.get().into(),
+                    "".into(),
+                    page.id().into(),
+                ],
+            );
+        }
+    });
+    Effect::new(move |_| {
+        if ready.get()
+            && let Some(feed) = mode.usage.get()
+        {
+            send(
+                "health",
+                &[
+                    feed.fresh.get().into(),
+                    feed.loading.get().into(),
+                    feed.head.get().into(),
+                    Page::Analytics.id().into(),
+                ],
+            );
         }
     });
     Effect::new(move |_| {
@@ -237,10 +280,9 @@ pub fn Stage(page: Page) -> impl IntoView {
         return ().into_any();
     };
     let ctx = expect_context::<FrameCtx>();
-    let feed = use_context::<Feed>();
     view! {
         <Show when=move || mode.page.get() == Some(page) && ctx.route.get() == page>
-            {move || attach(ctx, mode, page, feed)}
+            {move || attach(ctx, mode, page)}
         </Show>
     }
     .into_any()

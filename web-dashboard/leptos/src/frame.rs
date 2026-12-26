@@ -891,14 +891,19 @@ fn AnalyticsRoute(ctx: FrameCtx) -> impl IntoView {
     let seen = Memo::new(move |prev: Option<&bool>| {
         prev.copied().unwrap_or(false) || ctx.route.get() == Page::Analytics
     });
+    let scenes = crate::hologram::home_scenes();
+    let read = Memo::new(move |prev: Option<&bool>| {
+        prev.copied().unwrap_or(false) || seen.get() || scenes.get()
+    });
     view! {
         <div class="route" hidden=move || ctx.route.get() != Page::Analytics>
-            {move || seen.get().then(|| {
-                let shown = Signal::derive(move || ctx.route.get() == Page::Analytics);
+            {move || read.get().then(|| {
+                let shown = Signal::derive(move || ctx.route.get() == Page::Analytics || scenes.get());
                 let feed = analytics::feed::start(shown, |reason: String| {
                     session::dashboard_signed_out("expired", (!reason.is_empty()).then_some(reason.as_str()));
                 });
                 provide_context(feed);
+                crate::hologram::share_usage(feed);
                 let line = feed.chrome_line();
                 let id = ctx.register(Page::Analytics, ChromeInfo {
                     updated: Signal::derive(move || line.with(|l| l.status_strong.clone())),
@@ -914,7 +919,7 @@ fn AnalyticsRoute(ctx: FrameCtx) -> impl IntoView {
                     })),
                 });
                 on_cleanup(move || ctx.unregister(Page::Analytics, id));
-                view! { <analytics::AnalyticsPage/> }
+                move || seen.get().then(|| view! { <analytics::AnalyticsPage/> })
             })}
         </div>
     }
