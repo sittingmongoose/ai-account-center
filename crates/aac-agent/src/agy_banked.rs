@@ -1,0 +1,678 @@
+//! Reading Antigravity banked quota resets from agy's own local CLI server.
+//!
+//! One read starts the server in a private staged home built the way `run_staged` builds one,
+//! asks `LanguageServerService/RetrieveUserQuotaSummary` with the token that server publishes,
+//! and stops the whole process group afterwards. Nothing the server prints is kept: its answer is
+//! the only thing that leaves this module, and the account's address the server prints on startup
+//! is never read at all.
+use crate::agy_usage::{
+    DEFAULT_TIMEOUT_MS, StagedAgyHome, default_agy_binary, staged_command, staged_parent_dir,
+    validate_agy_binary,
+};
+use aac_core::{Cause, Failure};
+use aac_files::antigravity_store::parse_credential;
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use serde_json::{Map, Value, json};
+use std::{
+    fs2::FileExt,
+    io::Read,
+    path::{Path, PathBuf},
+    process::{Child, Command, Stdio},
+    time::{Duration, Instant},
+};
+
+/// The agent verb that reads the list once.
+pub const VERB: &str = "agy-banked";
+/// The quota method recorded for rows that came from this read.
+pub const METHOD: &str = "agy-banked";
+/// The Connect method agy's own server answers with the account's quota summary.
+pub const SUMMARY_METHOD: &str = "RetrieveUserQuotaSummary";
+/// How long a read stays good for: one hour, decided by the caller from `readAtMs`.
+pub const DUE_MS: i64 = 3_600_000;
+/// The most entries one answer may carry.
+pub const MAX_RESETS: usize = 32;
+const MAX_SERVER_FILE_BYTES: usize = 64 * 1024;
+const MAX_ACCESS_TOKEN_BYTES: usize = 16_384;
+const SERVER_FILE: &str = "cli-server.json";
+const LOCK_FILE: &str = "agy-banked.lock";
+const START_BUDGET: Duration = Duration::from_secs(15);
+const CALL_BUDGET: Duration = Duration::from_secs(10);
+const VERB_BUDGET: Duration = Duration::from_secs(30);
+const POLL: Duration = Duration::from_millis(50);
+
+/// What one read of the list answered.
+#[derive(Clone, Debug, PartialEq)]
+pub enum BankedOutcome {
+    /// The list, as rows kept for the dashboard, and the clock this read happened on.
+    Ok { resets: Vec<Value>, read_at_ms: i64 },
+    /// The answer carried no list, or an empty one: there is nothing to show.
+    NoList { read_at_ms: i64 },
+    /// The read did not happen or could not be understood; `code` is a fixed word.
+    Failed { code: &'static str },
+}
+
+fn words(text: &str, limit: usize) -> Option<String> {
+    let kept: String = text
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, ' ' | '_' | '-' | '.' | ':' | '/' | ','))
+        .take(limit)
+        .collect();
+    let kept = kept.split_whitespace().collect::<Vec<_>>().join(" ");
+    (!kept.is_empty()).then_some(kept)
+}
+
+fn reset_id(value: &Value) -> Option<String> {
+    let text = value.as_str()?;
+    (1..=256).contains(&text.len())
+        .then_some(text)
+        .filter(|text| {
+            text.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+        })
+        .map(str::to_owned)
+}
+
+fn bucket_ids(value: &Value) -> Vec<String> {
+    value
+        .as_array()
+        .into_iter()
+        .flatten()
+        .take(8)
+        .filter_map(|id| {
+            let text = id.as_str()?;
+            ((1..=80).contains(&text.len())
+                && text
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-'))
+            .then(|| text.to_owned())
+        })
+        .collect()
+}
+
+fn reason(value: &Value) -> Option<String> {
+    let text = value.as_str()?.trim();
+    if text.is_empty() {
+        return None;
+    }
+    let lowered = text.to_ascii_lowercase();
+    if lowered.ends_with("usage_below_threshold") {
+        return Some("usage-below-threshold".to_owned());
+    }
+    if lowered.ends_with("plan_manager_only") {
+        return Some("plan-manager-only".to_owned());
+    }
+    if lowered.ends_with("unspecified") {
+        return None;
+    }
+    words(text, 48)
+}
+
+fn millis(value: &Value) -> Option<i64> {
+    let text = value.as_str()?;
+    chrono::DateTime::parse_from_rfc3339(text)
+        .ok()
+        .map(|at| at.timestamp_millis())
+}
+
+fn one_reset(raw: &Value, read_at_ms: i64) -> Result<Option<Value>, ()> {
+    let row = raw.as_object().ok_or(())?;
+    let id = row
+        .get("resetId")
+        .or_else(|| row.get("reset_id"))
+        .and_then(reset_id)
+        .ok_or(())?;
+    let expires_at_ms = millis(row.get("expireTime").or_else(|| row.get("expire_time"))?);
+    if expires_at_ms.is_some_and(|at| at <= read_at_ms) {
+        return Ok(None);
+    }
+    let claimable = row
+        .get("claimable")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let remaining = row
+        .get("remainingCount")
+        .or_else(|| row.get("remaining_count"))
+        .and_then(Value::as_u64)
+        .filter(|n| *n <= 1000)
+        .unwrap_or(0);
+    let mut kept = Map::new();
+    kept.insert("resetId".into(), Value::String(id));
+    kept.insert("remaining".into(), Value::from(remaining));
+    kept.insert("claimable".into(), Value::Bool(claimable));
+    kept.insert(
+        "buckets".into(),
+        Value::Array(
+            bucket_ids(
+                row.get("bucketIds")
+                    .or_else(|| row.get("bucket_ids"))
+                    .unwrap_or(&Value::Null),
+            )
+            .into_iter()
+            .map(Value::String)
+            .collect(),
+        ),
+    );
+    if let Some(label) = row
+        .get("displayLabel")
+        .or_else(|| row.get("display_label"))
+        .and_then(Value::as_str)
+        .and_then(|text| words(text, 64))
+    {
+        kept.insert("label".into(), Value::String(label));
+    }
+    if let Some(expires_at_ms) = expires_at_ms {
+        kept.insert("expiresAtMs".into(), Value::from(expires_at_ms));
+    }
+    if !claimable
+        && let Some(reason) = row
+            .get("ineligibleReason")
+            .or_else(|| row.get("ineligible_reason"))
+            .and_then(reason)
+    {
+        kept.insert("reason".into(), Value::String(reason));
+    }
+    Ok(Some(Value::Object(kept)))
+}
+
+/// Read the list out of one quota summary answer. An entry whose expiry has passed is dropped;
+/// an entry that is not a reset at all makes the whole answer `shape`.
+pub fn parse_summary(summary: &Value, read_at_ms: i64) -> BankedOutcome {
+    let body = summary.get("response").unwrap_or(summary);
+    let raw = body
+        .get("bankedResets")
+        .or_else(|| body.get("banked_resets"));
+    let Some(raw) = raw.filter(|value| !value.is_null()) else {
+        return BankedOutcome::NoList { read_at_ms };
+    };
+    let Some(rows) = raw.as_array() else {
+        return BankedOutcome::Failed { code: "shape" };
+    };
+    if rows.is_empty() || rows.len() > MAX_RESETS {
+        return BankedOutcome::NoList { read_at_ms };
+    }
+    let mut resets = Vec::with_capacity(rows.len());
+    for raw in rows {
+        match one_reset(raw, read_at_ms) {
+            Ok(Some(reset)) => resets.push(reset),
+            Ok(None) => {}
+            Err(()) => return BankedOutcome::Failed { code: "shape" },
+        }
+    }
+    if resets.is_empty() {
+        return BankedOutcome::NoList { read_at_ms };
+    }
+    BankedOutcome::Ok {
+        resets,
+        read_at_ms,
+    }
+}
+
+/// The computer's one banked read lock. A decorated file cannot be locked twice, so a second read
+/// on the same computer is refused with `busy` instead of starting a second server.
+struct OneAtATime {
+    file: std::fs::File,
+}
+
+impl OneAtATime {
+    fn take(parent: &Path) -> Result<Self, BankedOutcome> {
+        let path = parent.join(LOCK_FILE);
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .read(true)
+            .write(true)
+            .truncate(false)
+            .open(&path)
+            .map_err(|_| BankedOutcome::Failed { code: "lock" })?;
+        file.try_lock_exclusive()
+            .map_err(|_| BankedOutcome::Failed { code: "busy" })?;
+        Ok(Self { file })
+    }
+}
+
+impl Drop for OneAtATime {
+    fn drop(&mut self) {
+        let _ = self.file.unlock();
+    }
+}
+
+struct Server {
+    child: Child,
+}
+
+impl Server {
+    fn group(&self) -> Option<i32> {
+        i32::try_from(self.child.id()).ok()
+    }
+
+    fn stop(&mut self) {
+        #[cfg(unix)]
+        if let Some(group) = self.group() {
+            let _ = nix::sys::signal::killpg(
+                nix::unistd::Pid::from_raw(group),
+                nix::sys::signal::Signal::SIGKILL,
+            );
+        }
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+/// One place a server publishes its loopback port and its CSRF token.
+struct Published {
+    port: u16,
+    csrf: String,
+}
+
+fn published(path: &Path) -> Option<Published> {
+    let mut handle = std::fs::File::open(path).ok()?;
+    let mut bytes = Vec::new();
+    handle
+        .by_ref()
+        .take((MAX_SERVER_FILE_BYTES + 1) as u64)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    if bytes.len() > MAX_SERVER_FILE_BYTES {
+        return None;
+    }
+    let value: Value = serde_json::from_slice(&bytes).ok()?;
+    let port = u16::try_from(value.get("port")?.as_u64()?).ok()?;
+    let csrf = value.get("csrfToken")?.as_str()?.to_owned();
+    if port == 0 || !(16..=128).contains(&csrf.len()) {
+        return None;
+    }
+    (!csrf.chars().any(|c| c.is_control())).then_some(Published { port, csrf })
+}
+
+fn find_published(root: &Path) -> Option<PathBuf> {
+    let mut queue = vec![(root.to_path_buf(), 0u8)];
+    while let Some((dir, depth)) = queue.pop() {
+        if depth > 5 {
+            continue;
+        }
+        let entries = std::fs::read_dir(&dir).ok()?;
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Ok(meta) = std::fs::symlink_metadata(&path) else {
+                continue;
+            };
+            if meta.file_type().is_symlink() {
+                continue;
+            }
+            if meta.is_dir() {
+                queue.push((path, depth + 1));
+            } else if meta.is_file() && entry.file_name() == SERVER_FILE {
+                return Some(path);
+            }
+        }
+    }
+    None
+}
+
+fn wait_published(staged: &StagedAgyHome, deadline: Instant) -> Option<Published> {
+    loop {
+        if let Some(path) = find_published(staged.path())
+            && let Some(found) = published(&path)
+        {
+            return Some(found);
+        }
+        if Instant::now() >= deadline {
+            return None;
+        }
+        std::thread::sleep(POLL);
+    }
+}
+
+fn spawn_server(staged: &StagedAgyHome, binary: &Path) -> Option<Server> {
+    let mut cmd: Command = staged_command(staged, binary);
+    cmd.args(["server", "run"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt as _;
+        cmd.process_group(0);
+    }
+    cmd.spawn().ok().map(|child| Server { child })
+}
+
+fn url(port: u16) -> String {
+    format!(
+        "http://127.0.0.1:{port}/exa.language_server_pb.LanguageServerService/{SUMMARY_METHOD}"
+    )
+}
+
+async fn ask(port: u16, csrf: &str, budget: Duration) -> Result<Value, BankedOutcome> {
+    let client = reqwest::Client::builder()
+        .timeout(budget)
+        .no_proxy()
+        .build()
+        .map_err(|_| BankedOutcome::Failed { code: "client" })?;
+    let answer = client
+        .post(url(port))
+        .header("Content-Type", "application/json")
+        .header("Connect-Protocol-Version", "1")
+        .header("x-codeium-csrf-token", csrf)
+        .body("{}")
+        .send()
+        .await;
+    let answer = match answer {
+        Ok(answer) => answer,
+        Err(error) if error.is_timeout() => {
+            return Err(BankedOutcome::Failed { code: "timeout" });
+        }
+        Err(_) => return Err(BankedOutcome::Failed { code: "call" }),
+    };
+    if !answer.status().is_success() {
+        return Err(BankedOutcome::Failed { code: "status" });
+    }
+    answer
+        .json::<Value>()
+        .await
+        .map_err(|_| BankedOutcome::Failed { code: "shape" })
+}
+
+/// One read of the account's banked resets: one server, one call, one stop.
+pub async fn read_once(
+    binary: &Path,
+    home: &Path,
+    runtime_dir: Option<&Path>,
+    token_bytes: &[u8],
+    read_at_ms: i64,
+) -> BankedOutcome {
+    read_once_within(binary, home, runtime_dir, token_bytes, read_at_ms, VERB_BUDGET).await
+}
+
+/// One read with an explicit budget, so a caller's deadline bounds the whole server lifetime.
+pub async fn read_once_within(
+    binary: &Path,
+    home: &Path,
+    runtime_dir: Option<&Path>,
+    token_bytes: &[u8],
+    read_at_ms: i64,
+    budget: Duration,
+) -> BankedOutcome {
+    if !validate_agy_binary(binary) {
+        return BankedOutcome::Failed {
+            code: "unsafe-binary",
+        };
+    }
+    let Ok(parent) = staged_parent_dir(home, runtime_dir) else {
+        return BankedOutcome::Failed {
+            code: "staging",
+        };
+    };
+    let _one = match OneAtATime::take(&parent) {
+        Ok(one) => one,
+        Err(code) => return code,
+    };
+    let Ok(staged) = StagedAgyHome::create(home, runtime_dir, token_bytes) else {
+        return BankedOutcome::Failed {
+            code: "staging",
+        };
+    };
+    let deadline = Instant::now() + budget;
+    let Some(mut server) = spawn_server(&staged, binary) else {
+        return BankedOutcome::Failed { code: "spawn" };
+    };
+    let start_deadline = (Instant::now() + START_BUDGET).min(deadline);
+    let Some(found) = wait_published(&staged, start_deadline) else {
+        server.stop();
+        return BankedOutcome::Failed { code: "start" };
+    };
+    let left = deadline.saturating_duration_since(Instant::now());
+    if left.is_zero() {
+        server.stop();
+        return BankedOutcome::Failed { code: "timeout" };
+    }
+    let answer = ask(found.port, &found.csrf, left.min(CALL_BUDGET)).await;
+    server.stop();
+    match answer {
+        Ok(summary) => parse_summary(&summary, read_at_ms),
+        Err(failed) => failed,
+    }
+}
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
+}
+
+fn reply(outcome: BankedOutcome) -> Value {
+    match outcome {
+        BankedOutcome::Ok {
+            resets,
+            read_at_ms,
+        } => json!({
+            "status": "ok",
+            "quotaMethod": METHOD,
+            "readAtMs": read_at_ms,
+            "resets": resets,
+        }),
+        BankedOutcome::NoList { read_at_ms } => json!({
+            "status": "no_list",
+            "quotaMethod": METHOD,
+            "readAtMs": read_at_ms,
+            "resets": [],
+        }),
+        BankedOutcome::Failed { code } => json!({
+            "status": "unavailable",
+            "reason": code,
+            "resets": [],
+        }),
+    }
+}
+
+fn verb_home(args: &Map<String, Value>) -> Option<PathBuf> {
+    match args.get("home") {
+        Some(value) => value
+            .as_str()
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute()),
+        None => std::env::var_os("HOME")
+            .or_else(|| std::env::var_os("USERPROFILE"))
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute()),
+    }
+}
+
+/// Run one `agy-banked` agent verb request inside the request's own deadline.
+pub async fn run_verb(args: &Value, deadline_ms: u64) -> Result<Value, Failure> {
+    let refused = |reason: &'static str| Failure::new(Cause::Refused, reason);
+    let Some(obj) = args.as_object() else {
+        return Err(refused("invalid agy-banked args"));
+    };
+    if obj.keys().any(|key| {
+        !matches!(
+            key.as_str(),
+            "profileId" | "credentialBase64" | "home" | "agyBinary"
+        )
+    }) {
+        return Err(refused("unexpected agy-banked field"));
+    }
+    let Some(encoded) = obj.get("credentialBase64").and_then(Value::as_str) else {
+        return Err(refused("missing credential"));
+    };
+    if encoded.is_empty() || encoded.len() > 24_000 {
+        return Err(refused("invalid credential size"));
+    }
+    let Ok(token_bytes) = STANDARD.decode(encoded) else {
+        return Err(refused("invalid credential encoding"));
+    };
+    if token_bytes.is_empty()
+        || token_bytes.len() > MAX_ACCESS_TOKEN_BYTES
+        || parse_credential(&token_bytes).is_err()
+    {
+        return Err(refused("invalid credential"));
+    }
+    let Some(home) = verb_home(obj) else {
+        return Ok(reply(BankedOutcome::Failed { code: "home" }));
+    };
+    let binary = match obj.get("agyBinary") {
+        Some(value) => match value
+            .as_str()
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute())
+        {
+            Some(path) => path,
+            None => return Err(refused("invalid agy binary path")),
+        },
+        None => match default_agy_binary(&home) {
+            Some(path) => path,
+            None => {
+                return Ok(reply(BankedOutcome::Failed { code: "no-agy" }));
+            }
+        },
+    };
+    let budget = Duration::from_millis(deadline_ms.clamp(1_000, DEFAULT_TIMEOUT_MS));
+    let runtime_dir = std::env::var_os("XDG_RUNTIME_DIR")
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute());
+    let read_at = now_ms();
+    let outcome = read_once_within(&binary, &home, runtime_dir.as_deref(), &token_bytes, read_at, budget).await;
+    Ok(reply(outcome))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn summary(rows: Value) -> Value {
+        json!({"response": {"groups": [], "bankedResets": rows}})
+    }
+
+    fn one() -> Value {
+        json!({"resetId": "reset-one", "displayLabel": "Weekly reset", "remainingCount": 2,
+               "claimable": true, "expireTime": "2027-01-05T00:00:00Z", "bucketIds": ["weekly"]})
+    }
+
+    #[test]
+    fn a_summary_with_a_list_becomes_rows_with_their_own_time() {
+        let read = 1_800_000_000_000;
+        let BankedOutcome::Ok { resets, read_at_ms } = parse_summary(&summary(json!([one()])), read)
+        else {
+            panic!("a list was not kept");
+        };
+        assert_eq!(read_at_ms, read);
+        assert_eq!(resets.len(), 1);
+        assert_eq!(resets[0]["resetId"], "reset-one");
+        assert_eq!(resets[0]["remaining"], 2);
+        assert_eq!(resets[0]["claimable"], true);
+        assert_eq!(resets[0]["buckets"], json!(["weekly"]));
+        assert_eq!(resets[0]["label"], "Weekly reset");
+        assert_eq!(resets[0]["expiresAtMs"], 1_799_107_200_000i64);
+        assert_eq!(resets[0].get("reason"), None);
+    }
+
+    #[test]
+    fn an_answer_without_a_key_is_no_list_not_zero() {
+        for body in [
+            json!({"response": {"groups": []}}),
+            json!({"response": {"bankedResets": null}}),
+            json!({"response": {"bankedResets": []}}),
+            json!({"groups": []}),
+        ] {
+            assert_eq!(
+                parse_summary(&body, 5),
+                BankedOutcome::NoList { read_at_ms: 5 },
+                "{body}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_list_that_is_not_a_list_is_a_shape_failure() {
+        assert_eq!(
+            parse_summary(&json!({"response": {"bankedResets": "two"}}), 5),
+            BankedOutcome::Failed { code: "shape" }
+        );
+        assert_eq!(
+            parse_summary(&summary(json!([{"displayLabel": "no id"}])), 5),
+            BankedOutcome::Failed { code: "shape" }
+        );
+    }
+
+    #[test]
+    fn an_expired_entry_is_not_shown_and_the_rest_still_is() {
+        let read = 1_798_900_000_000i64;
+        let rows = json!([
+            one(),
+            {"resetId": "reset-two", "remainingCount": 1, "claimable": true,
+             "expireTime": "2027-01-01T00:00:00Z"}
+        ]);
+        let BankedOutcome::Ok { resets, .. } = parse_summary(&summary(rows), read) else {
+            panic!("the unexpired entry was dropped");
+        };
+        assert_eq!(resets.len(), 1);
+        assert_eq!(resets[0]["resetId"], "reset-two");
+    }
+
+    #[test]
+    fn a_reason_becomes_a_fixed_word_and_unspecified_disappears() {
+        let rows = json!([
+            {"resetId": "a", "claimable": false, "remainingCount": 1,
+             "ineligibleReason": "QUOTA_SUMMARY_BANKED_RESET_INELIGIBLE_REASON_USAGE_BELOW_THRESHOLD"},
+            {"resetId": "b", "claimable": false, "remainingCount": 1,
+             "ineligibleReason": "QUOTA_SUMMARY_BANKED_RESET_INELIGIBLE_REASON_PLAN_MANAGER_ONLY"},
+            {"resetId": "c", "claimable": false, "remainingCount": 1,
+             "ineligibleReason": "QUOTA_SUMMARY_BANKED_RESET_INELIGIBLE_REASON_UNSPECIFIED"},
+            {"resetId": "d", "claimable": false, "remainingCount": 1,
+             "ineligibleReason": "SOMETHING NEW"}
+        ]);
+        let BankedOutcome::Ok { resets, .. } = parse_summary(&summary(rows), 5) else {
+            panic!("the list was dropped");
+        };
+        assert_eq!(resets[0]["reason"], "usage-below-threshold");
+        assert_eq!(resets[1]["reason"], "plan-manager-only");
+        assert_eq!(resets[2].get("reason"), None);
+        assert_eq!(resets[3]["reason"], "SOMETHING NEW");
+    }
+
+    #[test]
+    fn two_entries_on_one_bucket_both_stay() {
+        let rows = json!([
+            {"resetId": "a", "claimable": true, "remainingCount": 1, "bucketIds": ["weekly"]},
+            {"resetId": "b", "claimable": true, "remainingCount": 3, "bucketIds": ["weekly"]}
+        ]);
+        let BankedOutcome::Ok { resets, .. } = parse_summary(&summary(rows), 5) else {
+            panic!("both entries were kept");
+        };
+        assert_eq!(resets.len(), 2);
+        assert_eq!(resets[1]["buckets"], json!(["weekly"]));
+    }
+
+    #[test]
+    fn a_label_and_ids_are_sanitised_and_bounded() {
+        let rows = json!([{
+            "resetId": "reset_ok-1",
+            "displayLabel": "Weekly\u{7f}reset\nnow",
+            "remainingCount": 1,
+            "claimable": true,
+            "bucketIds": ["week ly", "daily", "../../etc", "ok_id"]
+        }]);
+        let BankedOutcome::Ok { resets, .. } = parse_summary(&summary(rows), 5) else {
+            panic!("kept");
+        };
+        assert_eq!(resets[0]["label"], "Weeklyresetnow");
+        assert_eq!(resets[0]["buckets"], json!(["daily", "ok_id"]));
+    }
+
+    #[test]
+    fn the_verb_answer_keeps_no_address_and_no_server_words() {
+        let answer = reply(BankedOutcome::Ok {
+            resets: vec![one()],
+            read_at_ms: 7,
+        });
+        let text = answer.to_string();
+        assert!(!text.contains('@'), "an address reached the answer: {text}");
+        assert!(!text.to_ascii_lowercase().contains("authenticated"));
+        assert_eq!(answer["quotaMethod"], METHOD);
+    }
+}

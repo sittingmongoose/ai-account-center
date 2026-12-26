@@ -294,7 +294,7 @@ fn is_tmp_root(path: &Path) -> bool {
     path == Path::new("/tmp") || path == Path::new("/var/tmp")
 }
 
-fn staged_parent_dir(home: &Path, runtime_dir: Option<&Path>) -> Result<PathBuf, ()> {
+pub(crate) fn staged_parent_dir(home: &Path, runtime_dir: Option<&Path>) -> Result<PathBuf, ()> {
     if let Some(rt) = runtime_dir
         && rt.is_absolute()
         && !is_tmp_root(rt)
@@ -321,13 +321,13 @@ pub(crate) fn private_cache_dir(home: &Path) -> Result<PathBuf, ()> {
     Ok(aac_cache)
 }
 
-struct StagedAgyHome {
+pub(crate) struct StagedAgyHome {
     path: PathBuf,
     _guard: tempfile::TempDir,
 }
 
 impl StagedAgyHome {
-    fn create(home: &Path, runtime_dir: Option<&Path>, token_bytes: &[u8]) -> Result<Self, ()> {
+    pub(crate) fn create(home: &Path, runtime_dir: Option<&Path>, token_bytes: &[u8]) -> Result<Self, ()> {
         if token_bytes.is_empty() || token_bytes.len() > MAX_ACCESS_TOKEN_BYTES {
             return Err(());
         }
@@ -373,7 +373,7 @@ impl StagedAgyHome {
         })
     }
 
-    fn path(&self) -> &Path {
+    pub(crate) fn path(&self) -> &Path {
         &self.path
     }
 }
@@ -732,32 +732,15 @@ pub fn refreshed_token(
 const USAGE_ARGS: [&str; 2] = ["usage", "--json"];
 const RENEW_ARGS: [&str; 1] = ["models"];
 
-fn run_staged<W, N>(
-    staged: &StagedAgyHome,
-    binary: &Path,
-    args: &[&str],
-    timeout_ms: u64,
-    stop: &AtomicBool,
-    wait_model: AgyWaitModel<W, N>,
-) -> AgyUsageOutcome
-where
-    W: FnMut(&mut std::process::Child) -> std::io::Result<Option<std::process::ExitStatus>>,
-    N: FnMut() -> Instant,
-{
-    let mut try_wait = wait_model.try_wait;
-    let mut now = wait_model.now;
-    #[cfg(all(test, unix))]
-    let observe_drain = wait_model.observe_drain;
+pub(crate) fn staged_command(staged: &StagedAgyHome, binary: &Path) -> Command {
     let mut dbus_addr = std::ffi::OsString::from("unix:path=");
     dbus_addr.push(staged.path().join("no-bus"));
     let staged_tmp = staged.path().join("tmp");
-
     let ssh_connection = std::env::var_os("SSH_CONNECTION")
         .filter(|value| !value.is_empty())
         .unwrap_or_else(|| std::ffi::OsString::from("127.0.0.1 0 127.0.0.1 0"));
     let mut cmd = Command::new(binary);
-    cmd.args(args)
-        .current_dir(staged.path())
+    cmd.current_dir(staged.path())
         .env_clear()
         .env("HOME", staged.path())
         .env("USERPROFILE", staged.path())
@@ -793,7 +776,27 @@ where
             }
         }
     }
+    cmd
+}
 
+fn run_staged<W, N>(
+    staged: &StagedAgyHome,
+    binary: &Path,
+    args: &[&str],
+    timeout_ms: u64,
+    stop: &AtomicBool,
+    wait_model: AgyWaitModel<W, N>,
+) -> AgyUsageOutcome
+where
+    W: FnMut(&mut std::process::Child) -> std::io::Result<Option<std::process::ExitStatus>>,
+    N: FnMut() -> Instant,
+{
+    let mut try_wait = wait_model.try_wait;
+    let mut now = wait_model.now;
+    #[cfg(all(test, unix))]
+    let observe_drain = wait_model.observe_drain;
+    let mut cmd = staged_command(staged, binary);
+    cmd.args(args);
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt as _;

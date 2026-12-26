@@ -1,0 +1,252 @@
+//! The `agy-banked` read against fake `agy` binaries: one server, one call, one stop.
+#![allow(clippy::unwrap_used)]
+#![cfg(target_os = "linux")]
+
+use aac_agent::agy_banked::{BankedOutcome, read_once_within};
+use serde_json::{Value, json};
+use std::fs;
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+const CSRF: &str = "invented-csrf-token-value-123456";
+const READ_AT: i64 = 1_798_300_000_000;
+
+fn credential_bytes() -> Vec<u8> {
+    json!({
+        "auth_method": "consumer",
+        "token": {
+            "access_token": "fixture-access",
+            "refresh_token": "fixture-refresh",
+            "token_type": "Bearer",
+            "expiry": "2027-06-01T00:00:00Z"
+        }
+    })
+    .to_string()
+    .into_bytes()
+}
+
+fn fake_agy(dir: &Path, body: &str) -> PathBuf {
+    let bin_dir = dir.join("bin");
+    fs::create_dir_all(&bin_dir).unwrap();
+    fs::set_permissions(&bin_dir, fs::Permissions::from_mode(0o755)).unwrap();
+    let bin = bin_dir.join("agy");
+    aac_test_support::write_executable(&bin, body, 0o700).unwrap();
+    bin
+}
+
+fn answer_on(port_file: &Path, payload: Value) -> u16 {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    fs::write(port_file, port.to_string()).unwrap();
+    std::thread::spawn(move || {
+        let Ok((mut stream, _)) = listener.accept() else {
+            return;
+        };
+        let mut seen = Vec::new();
+        let mut chunk = [0u8; 2048];
+        while !seen.windows(4).any(|w| w == b"\r\n\r\n") {
+            match stream.read(&mut chunk) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => seen.extend_from_slice(&chunk[..n]),
+            }
+        }
+        let head = String::from_utf8_lossy(&seen).to_ascii_lowercase();
+        let body = payload.to_string();
+        let status = if head.contains("x-codeium-csrf-token: invented-csrf-token-value-123456")
+            && head.contains("/exa.language_server_pb.languageserverservice/retrieveuserquotasummary")
+        {
+            "200 OK"
+        } else {
+            "403 Forbidden"
+        };
+        let reply = format!(
+            "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        let _ = stream.write_all(reply.as_bytes());
+    });
+    port
+}
+
+fn publishing_script(port: u16, pid_file: &Path) -> String {
+    format!(
+        "#!/bin/sh\nif [ \"$1\" != \"server\" ] || [ \"$2\" != \"run\" ]; then\n  echo 'unexpected argument' >&2\n  exit 2\nfi\necho \"$$\" > \"{}\"\necho 'Authenticated as person@example.test' >&2\ncat > \"$HOME/.gemini/antigravity-cli/cli-server.json\" <<'JSON'\n{{\"port\":{port},\"csrfToken\":\"{CSRF}\",\"pid\":1,\"version\":\"1.6.4\"}}\nJSON\nsleep 60\n",
+        pid_file.display()
+    )
+}
+
+fn staged_left(home: &Path) -> usize {
+    let parent = home.join(".cache").join("ai-account-center").join("agy-usage");
+    match fs::read_dir(&parent) {
+        Ok(entries) => entries.flatten().count(),
+        Err(_) => 0,
+    }
+}
+
+fn pid_in(path: &Path) -> Option<u32> {
+    fs::read_to_string(path).ok()?.trim().parse().ok()
+}
+
+fn dead_within(pid: u32, limit: Duration) -> bool {
+    let started = std::time::Instant::now();
+    while started.elapsed() < limit {
+        if aac_files::process::is_dead(pid) {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    aac_files::process::is_dead(pid)
+}
+
+fn summary_with_list() -> Value {
+    json!({"response": {
+        "groups": [],
+        "bankedResets": [
+            {"resetId": "reset-one", "displayLabel": "Weekly reset", "remainingCount": 2,
+             "claimable": true, "expireTime": "2027-01-05T00:00:00Z", "bucketIds": ["weekly"]},
+            {"resetId": "reset-two", "displayLabel": "Daily reset", "remainingCount": 1,
+             "claimable": false, "expireTime": "2027-01-02T00:00:00Z",
+             "ineligibleReason": "QUOTA_SUMMARY_BANKED_RESET_INELIGIBLE_REASON_USAGE_BELOW_THRESHOLD",
+             "bucketIds": ["daily"]}
+        ]}})
+}
+
+#[tokio::test]
+async fn one_read_answers_the_list_and_leaves_no_server_and_no_home() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    fs::create_dir_all(&home).unwrap();
+    let pid_file = dir.path().join("server.pid");
+    let port_file = dir.path().join("port");
+    let payload = summary_with_list();
+    let port = answer_on(&port_file, payload);
+    let bin = fake_agy(dir.path(), &publishing_script(port, &pid_file));
+    let outcome = read_once_within(
+        &bin,
+        &home,
+        None,
+        &credential_bytes(),
+        READ_AT,
+        Duration::from_secs(20),
+    )
+    .await;
+    let BankedOutcome::Ok {
+        resets,
+        read_at_ms,
+    } = outcome
+    else {
+        panic!("the list was not read: {outcome:?}");
+    };
+    assert_eq!(read_at_ms, READ_AT);
+    assert_eq!(resets.len(), 2);
+    assert_eq!(resets[0]["resetId"], "reset-one");
+    assert_eq!(resets[1]["reason"], "usage-below-threshold");
+    let text = serde_json::to_string(&resets).unwrap();
+    assert!(!text.contains('@'), "an address reached the rows: {text}");
+    let server = pid_in(&pid_file).expect("the fake server recorded its pid");
+    assert!(
+        dead_within(server, Duration::from_secs(3)),
+        "the server {server} outlived the read"
+    );
+    assert_eq!(staged_left(&home), 0, "a staged home was left behind");
+}
+
+#[tokio::test]
+async fn a_second_read_on_the_same_computer_is_refused_while_the_first_runs() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    fs::create_dir_all(&home).unwrap();
+    let pid_file = dir.path().join("server.pid");
+    let silent = format!(
+        "#!/bin/sh\necho \"$$\" > \"{}\"\nsleep 60\n",
+        pid_file.display()
+    );
+    let bin = fake_agy(dir.path(), &silent);
+    let first_bin = bin.clone();
+    let first_home = home.clone();
+    let token = credential_bytes();
+    let first = std::thread::spawn(move || {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(read_once_within(
+            &first_bin,
+            &first_home,
+            None,
+            &token,
+            READ_AT,
+            Duration::from_secs(4),
+        ))
+    });
+    std::thread::sleep(Duration::from_millis(400));
+    let second = read_once_within(
+        &bin,
+        &home,
+        None,
+        &credential_bytes(),
+        READ_AT,
+        Duration::from_secs(2),
+    )
+    .await;
+    assert_eq!(second, BankedOutcome::Failed { code: "busy" });
+    let first = first.join().unwrap();
+    assert!(
+        matches!(first, BankedOutcome::Failed { code: "start" | "timeout" }),
+        "the first read answered {first:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_server_that_never_publishes_its_file_is_a_start_failure_and_leaves_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    fs::create_dir_all(&home).unwrap();
+    let pid_file = dir.path().join("server.pid");
+    let silent = format!(
+        "#!/bin/sh\necho \"$$\" > \"{}\"\nsleep 60\n",
+        pid_file.display()
+    );
+    let bin = fake_agy(dir.path(), &silent);
+    let outcome = read_once_within(
+        &bin,
+        &home,
+        None,
+        &credential_bytes(),
+        READ_AT,
+        Duration::from_secs(2),
+    )
+    .await;
+    assert_eq!(outcome, BankedOutcome::Failed { code: "start" });
+    let server = pid_in(&pid_file).expect("the fake server recorded its pid");
+    assert!(
+        dead_within(server, Duration::from_secs(3)),
+        "the server {server} outlived a failed read"
+    );
+    assert_eq!(staged_left(&home), 0, "a staged home was left behind");
+}
+
+#[tokio::test]
+async fn a_refused_call_is_a_status_failure_not_a_list() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    fs::create_dir_all(&home).unwrap();
+    let pid_file = dir.path().join("server.pid");
+    let port_file = dir.path().join("port");
+    let port = answer_on(&port_file, json!({"code": "permission_denied"}));
+    let script = publishing_script(port, &pid_file).replace(CSRF, "another-csrf-token-value-0000");
+    let bin = fake_agy(dir.path(), &script);
+    let outcome = read_once_within(
+        &bin,
+        &home,
+        None,
+        &credential_bytes(),
+        READ_AT,
+        Duration::from_secs(20),
+    )
+    .await;
+    assert_eq!(outcome, BankedOutcome::Failed { code: "status" });
+}
