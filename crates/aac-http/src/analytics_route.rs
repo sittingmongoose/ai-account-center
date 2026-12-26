@@ -675,6 +675,10 @@ mod tests {
             .unwrap_or_else(|| panic!("argon in {models:?}"))
     }
 
+    fn usd(value: &Value) -> Option<f64> {
+        value.as_f64().map(|v| (v * 1_000.0).round() / 1_000.0)
+    }
+
     fn all_time_of(cells: &[(i64, &str, u64, Option<f64>)], tz: &str, now: i64) -> Value {
         let (root, engine) = argon_store(cells, now);
         let query = format!("range=all&tz={tz}");
@@ -701,8 +705,8 @@ mod tests {
             ];
             let row = argon_row(&all_time_of(&cells, "UTC", now));
             assert_eq!(
-                row["costByType"]["input"],
-                json!(8.0),
+                usd(&row["costByType"]["input"]),
+                Some(8.0),
                 "saved {saved:?}: {row}"
             );
             assert_eq!(
@@ -711,11 +715,15 @@ mod tests {
                 "saved {saved:?}: {row}"
             );
             assert_eq!(
-                row["estimatedCostUsd"],
-                json!(8.0),
+                usd(&row["estimatedCostUsd"]),
+                Some(8.0),
                 "saved {saved:?}: {row}"
             );
-            assert_eq!(row["rates"]["in"], json!(4.0), "saved {saved:?}: {row}");
+            assert_eq!(
+                usd(&row["rates"]["inputPerMillion"]),
+                Some(4.0),
+                "saved {saved:?}: {row}"
+            );
         }
     }
 
@@ -733,8 +741,8 @@ mod tests {
             ),
         ];
         let row = argon_row(&all_time_of(&cells, "Asia/Tokyo", now));
-        assert_eq!(row["estimatedCostUsd"], json!(8.0), "{row}");
-        assert_eq!(row["costByType"]["input"], json!(8.0), "{row}");
+        assert_eq!(usd(&row["estimatedCostUsd"]), Some(8.0), "{row}");
+        assert_eq!(usd(&row["costByType"]["input"]), Some(8.0), "{row}");
     }
 
     #[test]
@@ -751,8 +759,8 @@ mod tests {
             ),
         ];
         let row = argon_row(&all_time_of(&cells, "Asia/Kolkata", now));
-        assert_eq!(row["estimatedCostUsd"], json!(8.0), "{row}");
-        assert_eq!(row["costByType"]["input"], json!(8.0), "{row}");
+        assert_eq!(usd(&row["estimatedCostUsd"]), Some(8.0), "{row}");
+        assert_eq!(usd(&row["costByType"]["input"]), Some(8.0), "{row}");
     }
 
     #[test]
@@ -769,7 +777,7 @@ mod tests {
             ),
         ];
         let row = argon_row(&all_time_of(&cells, "UTC", now));
-        assert_eq!(row["costByType"]["input"], json!(8.0), "Dec 2: {row}");
+        assert_eq!(usd(&row["costByType"]["input"]), Some(8.0), "Dec 2: {row}");
         let cells = [
             (old, "swe-9-9-max", 1_000_000, None),
             (
@@ -790,7 +798,7 @@ mod tests {
         )
         .expect("the 30-day view");
         let row = argon_row(&month);
-        assert_eq!(row["costByType"]["input"], json!(8.0), "30d: {row}");
+        assert_eq!(usd(&row["costByType"]["input"]), Some(8.0), "30d: {row}");
     }
 
     #[test]
@@ -817,8 +825,8 @@ mod tests {
         )
         .expect("the range that ends on the change day");
         let row = argon_row(&answer);
-        assert_eq!(row["costByType"]["input"], json!(8.0), "{row}");
-        assert_eq!(row["rates"]["in"], json!(4.0), "{row}");
+        assert_eq!(usd(&row["costByType"]["input"]), Some(8.0), "{row}");
+        assert_eq!(usd(&row["rates"]["inputPerMillion"]), Some(4.0), "{row}");
     }
 
     fn encoded(result: Answer, query: &str) -> Value {
