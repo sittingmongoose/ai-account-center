@@ -345,7 +345,7 @@ fn lock_profile(ccs_root: &Path, key: &str) -> Result<FileLease, Failure> {
     let locks_dir = ccs_root.join(STORAGE_FOLDER).join(LOCKS_FOLDER);
     ensure_directory(&locks_dir)?;
     let lock_path = locks_dir.join(format!("{key}.lock"));
-    crate::wait_while_busy(crate::WITHIN, || try_lock_file(&lock_path))
+    crate::wait_while_busy(crate::BUSY_WAIT, || try_lock_file(&lock_path))
 }
 
 #[cfg(windows)]

@@ -115,7 +115,7 @@ pub(super) static CAPTURE_LEASE_BLOCKED: std::sync::Mutex<
 fn save_capture(root: &Path, cwd: bool) -> Result<Value, ()> {
     let rows = aac_files::registry::rows().map_err(|_| ())?;
     let owners = super::native_settings::owners();
-    let file = aac_files::wait_while_busy(aac_files::WITHIN, || {
+    let file = aac_files::wait_while_busy(aac_files::BUSY_WAIT, || {
         let claimed = owners.claim(rows, CAPTURE, root, None);
         #[cfg(test)]
         if claimed

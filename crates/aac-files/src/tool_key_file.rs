@@ -356,7 +356,7 @@ fn lock_tool(ccs_root: &Path, tool: Tool) -> Result<FileLease, Failure> {
     let locks_dir = ccs_root.join(STORAGE_FOLDER).join(LOCKS_FOLDER);
     ensure_directory(&locks_dir)?;
     let lock_path = locks_dir.join(format!("{}.lock", tool.word()));
-    crate::wait_while_busy(crate::WITHIN, || try_lock_file(&lock_path))
+    crate::wait_while_busy(crate::BUSY_WAIT, || try_lock_file(&lock_path))
 }
 
 pub fn written_by_aac(ccs_root: &Path, tool: Tool, fingerprint: &str) -> Result<bool, Failure> {

@@ -638,7 +638,7 @@ pub fn computer_key(root: &Path) -> Result<String, Failure> {
     if let Ok(Some(bytes)) = read_private(root, &path) {
         return parse_key(&bytes);
     }
-    let store = crate::wait_while_busy(crate::WITHIN, || {
+    let store = crate::wait_while_busy(crate::BUSY_WAIT, || {
         registry::claim_as_agent(COMPUTER_ROW_ID, root, None)
     })?;
     match read::read(store.path(), &policy(root)) {

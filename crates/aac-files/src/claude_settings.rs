@@ -234,7 +234,7 @@ fn verify_dir(root: &Path, dir: &Path) -> Result<(), Failure> {
 
 fn lock_settings(dir: &Path) -> Result<FileLease, Failure> {
     let path = dir.join(".settings.json.lock");
-    crate::wait_while_busy(crate::WITHIN, || try_lock_file(&path))
+    crate::wait_while_busy(crate::BUSY_WAIT, || try_lock_file(&path))
 }
 
 fn read_object_for_write(root: &Path, file: &Path) -> Result<Option<Map<String, Value>>, Failure> {

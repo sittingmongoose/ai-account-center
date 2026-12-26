@@ -331,8 +331,8 @@ impl Drop for ConfigLock {
     }
 }
 
-/// The longest a claim waits for a busy writer before it answers that the store is busy.
-pub const WITHIN: Duration = Duration::from_secs(2);
+/// The wait a claim uses when its caller has no limit of its own.
+pub const BUSY_WAIT: Duration = Duration::from_secs(2);
 
 const BUSY_STEP: Duration = Duration::from_millis(10);
 

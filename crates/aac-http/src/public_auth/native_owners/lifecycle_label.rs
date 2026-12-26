@@ -501,12 +501,14 @@ fn commit_codex(root: &Path, name: &str, label: Option<String>) -> Result<Value,
     )
 }
 
+const REGISTRY_BUSY_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
+
 pub(super) fn claim_registry(
     root: &Path,
     owners: &Owners,
 ) -> Result<(aac_files::OwnedStore, Vec<sources::Source>), SaveError> {
     let rows = registry::rows().map_err(|_| SaveError::Write)?;
-    let writer = aac_files::wait_while_busy(aac_files::WITHIN, || {
+    let writer = aac_files::wait_while_busy(REGISTRY_BUSY_WAIT, || {
         owners.claim(rows, "account-registry", root, None)
     })
     .map_err(|_| SaveError::Write)?;

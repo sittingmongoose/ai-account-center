@@ -128,7 +128,7 @@ fn claim(
     provider: &str,
     login_id: &str,
 ) -> Result<CredentialFile, Failure> {
-    aac_files::wait_while_busy(aac_files::WITHIN, || {
+    aac_files::wait_while_busy(aac_files::BUSY_WAIT, || {
         CredentialFile::claim_as_agent(root, provider, login_id)
     })
 }
