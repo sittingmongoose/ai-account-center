@@ -2567,7 +2567,7 @@ fn project(
                     .map(Some)
                     .reduce(Rate::join)
                     .flatten();
-                target.insert("rates".into(), rate.map(served_rate));
+                target.insert("rates".into(), rate.map(served_rate).unwrap_or(Value::Null));
                 target.insert(
                     "tools".into(),
                     json!(

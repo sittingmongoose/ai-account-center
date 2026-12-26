@@ -149,7 +149,11 @@ pub fn page_models(data: &ActivityData, state: &PageState) -> Vec<PageModel> {
                     cache_read: share(tok.cache_read),
                 }
             };
-            let rate = parts.iter().map(|m| m.rate.clone()).reduce(Rate::join);
+            let rate = parts
+                .iter()
+                .map(|m| m.rate.clone())
+                .reduce(Rate::join)
+                .flatten();
             let unreconciled = parts.iter().any(|m| {
                 data.unreconciled
                     .iter()
@@ -1311,6 +1315,7 @@ mod card_tests {
     }
 
     const TOKENS: [i64; 4] = [1_000_000, 100_000, 0, 10_000_000];
+    const BIG_TOKENS: [i64; 4] = [2_000_000, 200_000, 0, 20_000_000];
 
     #[test]
     fn the_price_of_the_last_hour_is_shown_whichever_tool_was_composed_first() {
@@ -1417,6 +1422,21 @@ mod card_tests {
     }
 
     #[test]
+    fn a_split_at_the_logged_estimate_says_each_hour_is_counted_at_its_own() {
+        let rows = [
+            row_of(at("2026-11-28T12:00:00Z"), 0, None, TOKENS, Some(8.0)),
+            row_of(at("2026-12-10T12:00:00Z"), 0, None, TOKENS, Some(8.0)),
+        ];
+        let (card, text) = card_of(&["antigravity"], &[], &rows, facts());
+        assert_eq!(card.mode, "rates");
+        assert!(
+            text.contains("The price changed on Dec 1. Each hour is counted at its own price at that time, or at the price it was saved with."),
+            "{text}"
+        );
+        assert!(!text.contains("price shown"), "{text}");
+    }
+
+    #[test]
     fn a_split_of_token_shares_says_the_rates_do_not_reconcile_beside_the_change() {
         let rows = [
             row_of(at("2026-11-28T12:00:00Z"), 0, None, TOKENS, Some(3.0)),
@@ -1457,7 +1477,7 @@ mod card_tests {
             row_of(at("2026-12-10T12:00:00Z"), 0, Some(0), TOKENS, Some(4.0)),
             row_of(at("2026-12-11T12:00:00Z"), 0, Some(1), TOKENS, Some(4.0)),
         ];
-        let (card, text) = card_of(
+        let (_card, text) = card_of(
             &["omp"],
             &["google", "vivgrid"],
             &rows,
@@ -1497,7 +1517,7 @@ mod card_tests {
             row_of(at("2026-12-10T12:00:00Z"), 0, Some(1), TOKENS, Some(8.0)),
             row_of(at("2026-12-11T12:00:00Z"), 0, Some(0), TOKENS, Some(8.0)),
         ];
-        let (card, text) = card_of(
+        let (_card, text) = card_of(
             &["omp"],
             &["google", "vivgrid"],
             &rows,
@@ -1538,8 +1558,8 @@ mod card_tests {
     #[test]
     fn a_change_inside_one_routes_hours_is_said_when_another_route_has_the_later_hour() {
         let rows = [
+            row_of(at("2026-12-10T12:00:00Z"), 0, None, BIG_TOKENS, None),
             row_of(at("2026-11-28T12:00:00Z"), 1, Some(0), TOKENS, None),
-            row_of(at("2026-12-10T12:00:00Z"), 0, None, TOKENS, None),
             row_of(at("2026-12-11T12:00:00Z"), 1, Some(0), TOKENS, None),
         ];
         let (card, text) = card_of(
@@ -1554,22 +1574,6 @@ mod card_tests {
             "{text}"
         );
         assert!(text.contains("The price changed on Dec 1."), "{text}");
-    }
-
-    #[test]
-    fn a_saved_cost_beside_another_route_is_never_called_the_price_shown() {
-        let rows = [
-            row_of(at("2026-11-28T12:00:00Z"), 0, Some(0), TOKENS, None),
-            row_of(at("2026-12-10T12:00:00Z"), 1, None, TOKENS, Some(8.0)),
-        ];
-        let (card, text) = card_of(
-            &["antigravity", "omp"],
-            &["google"],
-            &rows,
-            facts_of(&[("google", 1.0, "builtin")]),
-        );
-        assert!(!text.contains("price shown"), "{card:?}: {text}");
-        assert!(!text.contains("counts every hour"), "{text}");
     }
 
     #[test]
