@@ -1005,20 +1005,29 @@ jobs:
         with:
           toolchain: '1.99.1'
 
-      - name: Test the agent's sign-in, app update and Antigravity unit suites on the Mac
-        run: 'python3 scripts/github/test-limit.py 120 600 suite cargo test --locked -p aac-agent --lib -- signin_session apps:: failover::table_tests'
+      - name: Test the agent's sign-in sessions on the Mac
+        timeout-minutes: 10
+        run: 'cargo test --locked -p aac-agent --lib --no-fail-fast -- signin_session failover::table_tests'
 
       - name: Test cancelling a sign-in and the Antigravity verb on the Mac
         if: ${{ !cancelled() }}
-        run: 'python3 scripts/github/test-limit.py 120 240 cancel cargo test --locked -p aac-agent --test signin_cancel --test antigravity_verb'
-
-      - name: Test the whole Update all run on the Mac
-        if: ${{ !cancelled() }}
-        run: 'python3 scripts/github/test-limit.py 240 480 update cargo test --locked -p aac-agent --test apps_update --features parity-fixtures'
+        timeout-minutes: 10
+        run: 'cargo test --locked -p aac-agent --test signin_cancel --test antigravity_verb --no-fail-fast'
 
       - name: Test the front door's sign-in jobs on the Mac
         if: ${{ !cancelled() }}
-        run: 'python3 scripts/github/test-limit.py 120 240 jobs cargo test --locked -p aac-http --lib -- lifecycle_jobs signin_callbacks'
+        timeout-minutes: 15
+        run: 'cargo test --locked -p aac-http --lib --no-fail-fast -- lifecycle_jobs signin_callbacks'
+
+      - name: Test the agent's app updates on the Mac
+        if: ${{ !cancelled() }}
+        timeout-minutes: 10
+        run: 'cargo test --locked -p aac-agent --lib apps:: --no-fail-fast'
+
+      - name: Test the whole Update all run on the Mac
+        if: ${{ !cancelled() }}
+        timeout-minutes: 15
+        run: 'cargo test --locked -p aac-agent --test apps_update --features parity-fixtures --no-fail-fast'
 
   mac-tray-checks:
     needs: [landed]

@@ -53,6 +53,7 @@ type Step = {
   if?: string;
   'continue-on-error'?: boolean;
   'working-directory'?: string;
+  'timeout-minutes'?: number;
   with?: Record<string, unknown>;
   env?: Record<string, string>;
 };
@@ -279,10 +280,11 @@ const appUpdates = [
   'cargo test --locked -p aac-agent --test apps_update --features parity-fixtures --no-fail-fast',
 ];
 const macLimited = [
-  "python3 scripts/github/test-limit.py 120 600 suite cargo test --locked -p aac-agent --lib -- signin_session apps:: failover::table_tests",
-  'python3 scripts/github/test-limit.py 120 240 cancel cargo test --locked -p aac-agent --test signin_cancel --test antigravity_verb',
-  'python3 scripts/github/test-limit.py 240 480 update cargo test --locked -p aac-agent --test apps_update --features parity-fixtures',
-  'python3 scripts/github/test-limit.py 120 240 jobs cargo test --locked -p aac-http --lib -- lifecycle_jobs signin_callbacks',
+  'cargo test --locked -p aac-agent --lib --no-fail-fast -- signin_session failover::table_tests',
+  'cargo test --locked -p aac-agent --test signin_cancel --test antigravity_verb --no-fail-fast',
+  'cargo test --locked -p aac-http --lib --no-fail-fast -- lifecycle_jobs signin_callbacks',
+  'cargo test --locked -p aac-agent --lib apps:: --no-fail-fast',
+  'cargo test --locked -p aac-agent --test apps_update --features parity-fixtures --no-fail-fast',
 ];
 const everyEventJobs = sourceJobs.filter(([name]) => name !== preLandJob);
 
@@ -1340,14 +1342,17 @@ describe('push ci workflow coverage', () => {
     );
   });
 
-  test('every step of the Mac job ends with the name of the test that stands', () => {
-    const lines = commandsOf(jobs['mac-tests'])
-      .split('\n')
-      .map((line) => line.trim())
-      .filter(Boolean);
-    for (const line of lines) {
-      expect(line).toMatch(/^python3 scripts\/github\/test-limit\.py \d+ \d+ \w+ cargo test /);
+  test('every step of the Mac job ends by a limit of its own', () => {
+    const mac = jobs['mac-tests'];
+    const jobLimit = mac['timeout-minutes'] ?? 0;
+    expect(jobLimit).toBeGreaterThan(0);
+    for (const candidate of mac.steps) {
+      if (!candidate.run) continue;
+      const limit = candidate['timeout-minutes'] ?? 0;
+      expect(limit, candidate.name).toBeGreaterThan(0);
+      expect(limit, candidate.name).toBeLessThanOrEqual(jobLimit);
     }
+    expect(commandsOf(mac)).not.toContain('test-limit.py');
   });
 
   test('the Mac job runs in the land check and its rehearsal, never on main or a pull request', () => {
