@@ -102,6 +102,8 @@ pub struct PricingResolution {
     pub source: String,
 }
 
+pub type PriceLookup = (String, Option<String>, i64);
+
 pub trait Pricing {
     fn resolve(&self, model: &str, provider: Option<&str>, at: i64) -> PricingResolution;
 }

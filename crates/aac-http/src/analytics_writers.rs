@@ -2,7 +2,7 @@ use crate::store_host::StoreHost;
 use crate::usage_findings::{Judged, UsageFindings};
 use aac_status::usage_findings::FindingKind;
 use aac_store::activity;
-use aac_store::collect::{self, Pricing, PricingResolution, Rates};
+use aac_store::collect::{self, PriceLookup, Pricing, PricingResolution, Rates};
 use aac_store::report::{self, Ingestor, OwnedReportArgs};
 use aac_store::sampler::{self, BackfillSource};
 use scan_answer::Answer;
@@ -77,7 +77,7 @@ struct QuotaState {
 
 struct ResolverPricing {
     resolver: Mutex<aac_views::pricing::Resolver>,
-    resolved: Mutex<HashMap<(String, Option<String>, i64), PricingResolution>>,
+    resolved: Mutex<HashMap<PriceLookup, PricingResolution>>,
 }
 
 impl ResolverPricing {

@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use aac_store::claude_copies::{Copies, HISTORY_OWNERS, LIVE_OWNERS, Owners};
-use aac_store::collect::{self, Pricing, PricingResolution, Rates};
+use aac_store::collect::{self, PriceLookup, Pricing, PricingResolution, Rates};
 use aac_store::scan_row::{Interner, ScanMessage, ScanRow};
 use aac_store::{activity, analytics_cache, contract, ops, report};
 use serde_json::{Value, json};
@@ -112,7 +112,7 @@ fn parse(args: &[String]) -> Result<Options> {
 
 struct Pricer {
     resolver: Mutex<aac_views::pricing::Resolver>,
-    resolved: Mutex<HashMap<(String, Option<String>, i64), PricingResolution>>,
+    resolved: Mutex<HashMap<PriceLookup, PricingResolution>>,
 }
 
 impl Pricing for Pricer {
