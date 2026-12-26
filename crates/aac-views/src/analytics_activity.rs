@@ -2551,30 +2551,31 @@ fn project(
             }
             if let Some(target) = out.as_object_mut() {
                 let listed = row.prices.iter().any(|held| held.source != "fallback");
-                let rate = row
-                    .prices
-                    .iter()
-                    .map(|held| Part {
-                        price: (held.source != "fallback" || !listed).then(|| {
-                            let rates = held.price.at(held.last_at);
-                            Rate {
-                                input: rates.input_per_million,
-                                output: rates.output_per_million,
-                                cache_write: rates.cache_creation_per_million,
-                                cache_read: rates.cache_read_per_million,
-                                source: held.source.clone(),
-                                changed: held.price.changes_between(held.first_at, held.last_at),
-                                other_prices: false,
-                                used: held.last_at,
-                                unlisted: false,
-                                unlogged: false,
-                            }
-                        }),
-                        logged: true,
-                    })
-                    .map(Some)
-                    .reduce(Rate::join)
-                    .flatten();
+                let rate = row.prices.iter().fold(None, |joined, held| {
+                    Rate::join(
+                        joined,
+                        Part {
+                            price: (held.source != "fallback" || !listed).then(|| {
+                                let rates = held.price.at(held.last_at);
+                                Rate {
+                                    input: rates.input_per_million,
+                                    output: rates.output_per_million,
+                                    cache_write: rates.cache_creation_per_million,
+                                    cache_read: rates.cache_read_per_million,
+                                    source: held.source.clone(),
+                                    changed: held
+                                        .price
+                                        .changes_between(held.first_at, held.last_at),
+                                    other_prices: false,
+                                    used: held.last_at,
+                                    unlisted: false,
+                                    unlogged: false,
+                                }
+                            }),
+                            logged: true,
+                        },
+                    )
+                });
                 target.insert("rates".into(), rate.map(served_rate).unwrap_or(Value::Null));
                 target.insert(
                     "tools".into(),

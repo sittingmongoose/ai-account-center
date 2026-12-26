@@ -152,14 +152,15 @@ pub fn page_models(data: &ActivityData, state: &PageState) -> Vec<PageModel> {
                     cache_read: share(tok.cache_read),
                 }
             };
-            let rate = parts
-                .iter()
-                .map(|m| Part {
-                    price: m.rate.clone(),
-                    logged: m.logged.is_some(),
-                })
-                .reduce(Rate::join)
-                .flatten();
+            let rate = parts.iter().fold(None, |joined, m| {
+                Rate::join(
+                    joined,
+                    Part {
+                        price: m.rate.clone(),
+                        logged: m.logged.is_some(),
+                    },
+                )
+            });
             let unreconciled = parts.iter().any(|m| {
                 data.unreconciled
                     .iter()
