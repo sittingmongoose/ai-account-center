@@ -705,7 +705,6 @@ impl Producer {
                         .await;
                     let other_home = codex_instances::the_other_home_this_row_may_offer(
                         renewed.inventory.as_ref().or(inventory.as_ref()),
-                        pins,
                         pin,
                         read_locator(&renewed.login),
                     );

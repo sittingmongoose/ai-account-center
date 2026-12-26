@@ -491,6 +491,7 @@ pub(crate) fn seen_homes(data: &Path) -> std::collections::BTreeMap<String, Seen
 /// Writes what the reading sees now, and only when it is not what the file says: a home that is
 /// gone from disk drops out, and a write that fails is no reading's failure.
 pub(crate) fn remember_seen_homes(data: &Path, homes: &[SeenHome]) -> bool {
+    let data = &state_root(data);
     let mut picture: std::collections::BTreeMap<String, SeenHome> = seen_homes(data)
         .into_iter()
         .filter(|(_, seen)| std::fs::metadata(&seen.folder).is_ok_and(|meta| meta.is_dir()))
