@@ -1159,7 +1159,11 @@ mod tests {
             discover.ssh_host = discover_ssh.map(str::to_owned);
             let acct2 = source("opencode-go:acct:52f3251b", key("52f3251b"));
             let expanded = producer
-                .expand_discovery(vec![discover, acct2, meta.clone()], false)
+                .expand_discovery(
+                    vec![discover, acct2, meta.clone()],
+                    false,
+                    &Copies::default(),
+                )
                 .await;
             let discovered = expanded
                 .iter()

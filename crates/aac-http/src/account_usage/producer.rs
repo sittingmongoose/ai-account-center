@@ -2870,7 +2870,7 @@ for line in sys.stdin:
             let asks = Arc::clone(&self.asks);
             let request = request.clone();
             Box::pin(async move {
-                let mut asks = asks.lock().unwrap_or_else(|e| e.into_inner());
+                let asks = asks.lock().unwrap_or_else(|e| e.into_inner());
                 if request["action"] == "inventory" {
                     return (!asks.inventory.is_null())
                         .then(|| asks.inventory.clone())
@@ -3065,10 +3065,6 @@ for line in sys.stdin:
                     .collect(),
             };
             (page, kept)
-        }
-
-        fn says(&self, inventory: Value, reading: &str) {
-            agy_says(&self.asks, inventory, agy_reading(reading));
         }
 
         fn off(&self) {

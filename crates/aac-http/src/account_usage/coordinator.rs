@@ -1168,7 +1168,7 @@ impl FailoverCoordinator {
         bound_hosts: &[UsageHost],
     ) -> Option<(Discovered, Vec<UsageHost>)> {
         let source = target.primary_sources.first()?;
-        let every_store = source.provider == "antigravity";
+        let every_store = target.provider == "antigravity";
         let mut discover_hosts = vec![source.host.clone()];
         for host in self.deps.hosts().await {
             if host.host == source.host.host

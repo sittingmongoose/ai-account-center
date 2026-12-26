@@ -106,6 +106,11 @@ impl Producer {
                 None => return Ok(None),
             },
         };
+        let scope = self.root.clone();
+        let named = tokio::task::spawn_blocking(move || super::antigravity::accounts(&scope))
+            .await
+            .unwrap_or_default();
+        let copies = super::selection::Copies::of(&named);
         let root = self.root.clone();
         let (rows, legacy) =
             tokio::task::spawn_blocking(move || match sources::read_registry(&root) {
@@ -125,7 +130,7 @@ impl Producer {
             return Ok(None);
         }
         Ok(self
-            .expand_discovery(rows, legacy)
+            .expand_discovery(rows, legacy, &copies)
             .await
             .into_iter()
             .find(|(source, _)| source.id == id)
@@ -845,7 +850,7 @@ mod tests {
                     disk.legacy,
                     disk.source_problem,
                     false,
-                    &super::selection::Copies::default(),
+                    &super::super::selection::Copies::default(),
                     1_795_280_400_000,
                     false,
                 )
@@ -1022,7 +1027,7 @@ mod tests {
                     disk.legacy,
                     disk.source_problem,
                     false,
-                    &super::selection::Copies::default(),
+                    &super::super::selection::Copies::default(),
                     1_795_280_400_000,
                     false,
                 )
@@ -1116,7 +1121,7 @@ mod tests {
                     fallback_disk.legacy,
                     fallback_disk.source_problem,
                     false,
-                    &super::selection::Copies::default(),
+                    &super::super::selection::Copies::default(),
                     deps.now.load(std::sync::atomic::Ordering::Relaxed),
                     false,
                 )
@@ -1176,7 +1181,7 @@ mod tests {
                     unseen_disk.legacy,
                     unseen_disk.source_problem,
                     false,
-                    &super::selection::Copies::default(),
+                    &super::super::selection::Copies::default(),
                     deps.now.load(std::sync::atomic::Ordering::Relaxed),
                     false,
                 )
@@ -1226,7 +1231,7 @@ mod tests {
                 disk.legacy,
                 disk.source_problem,
                 false,
-                &super::selection::Copies::default(),
+                &super::super::selection::Copies::default(),
                 1_795_280_400_000,
                 false,
             )
