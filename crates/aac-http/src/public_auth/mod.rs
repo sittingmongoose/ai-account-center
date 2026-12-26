@@ -3933,17 +3933,9 @@ mod tests {
             "a deleted session must stay deleted"
         );
     }
-}
-
-#[cfg(test)]
-mod rev1_cases {
-    #![allow(clippy::unwrap_used)]
-    use super::storage::{NewSession, sha};
-    use super::{policy::Connection, policy::Network, *};
-    use aac_test_support::tempfile;
 
     struct Bench {
-        home: tempfile::TempDir,
+        _home: tempfile::TempDir,
         auth: DashboardAuth,
         connection: Connection,
     }
@@ -3955,7 +3947,7 @@ mod rev1_cases {
         let connection =
             Network::default().connection(&HeaderMap::new(), "127.0.0.1".parse().unwrap(), false);
         Bench {
-            home,
+            _home: home,
             auth,
             connection,
         }
@@ -4007,7 +3999,7 @@ mod rev1_cases {
     }
 
     #[test]
-    fn rev1_clock_set_back_one_hour_keeps_the_remembered() {
+    fn a_remembered_browser_stays_when_the_clock_is_set_back() {
         let (remembered, signer) = clock_case(3_600_000);
         assert!(
             remembered,
@@ -4017,7 +4009,7 @@ mod rev1_cases {
     }
 
     #[test]
-    fn rev1_clock_right_keeps_the_remembered() {
+    fn a_remembered_browser_stays_when_the_clock_is_right() {
         let (remembered, signer) = clock_case(0);
         assert!(remembered, "remembered browser dropped");
         assert!(signer, "signer dropped");
@@ -4034,7 +4026,7 @@ mod rev1_cases {
     }
 
     #[test]
-    fn rev1_clock_set_back_keeps_the_signer() {
+    fn a_signing_in_browser_stays_when_the_clock_is_set_back() {
         assert!(
             signer_case(3_600_000),
             "the browser signing in was thrown out"
@@ -4042,12 +4034,12 @@ mod rev1_cases {
     }
 
     #[test]
-    fn rev1_clock_right_keeps_the_signer() {
+    fn a_signing_in_browser_stays_when_the_clock_is_right() {
         assert!(signer_case(0), "the browser signing in was thrown out");
     }
 
     #[test]
-    fn rev1_lifetime_shortened_the_recently_used_short_one_stays() {
+    fn a_short_lifetime_used_a_moment_ago_keeps_its_place() {
         let b = bench();
         let t = now();
         let oldest_long = b.sign_in(true, 30, t - 10 * 3_600_000);
@@ -4067,7 +4059,7 @@ mod rev1_cases {
     }
 
     #[test]
-    fn rev1_lifetime_shortened_the_long_unused_long_one_goes() {
+    fn a_long_lifetime_left_unused_makes_room() {
         let b = bench();
         let t = now();
         let longest_unused = b.sign_in(true, 30, t - 10 * 3_600_000);
@@ -4155,7 +4147,7 @@ mod rev1_cases {
     }
 
     #[test]
-    fn rev1_record_without_lifetime_used_a_moment_ago_stays() {
+    fn a_record_without_a_stored_lifetime_used_a_moment_ago_stays() {
         assert!(
             used_a_moment_ago(false),
             "used a moment ago and still the one that went"
@@ -4163,7 +4155,7 @@ mod rev1_cases {
     }
 
     #[test]
-    fn rev1_record_with_lifetime_used_a_moment_ago_stays() {
+    fn a_record_with_a_stored_lifetime_used_a_moment_ago_stays() {
         assert!(
             used_a_moment_ago(true),
             "used a moment ago and still the one that went"
@@ -4171,7 +4163,7 @@ mod rev1_cases {
     }
 
     #[test]
-    fn rev1_live_like_mix_keeps_every_remembered() {
+    fn a_live_like_mix_keeps_every_remembered_browser() {
         let b = bench();
         let t = now();
         let remembered: Vec<String> = (0..32)
@@ -4188,7 +4180,7 @@ mod rev1_cases {
     }
 
     #[test]
-    fn rev1_unreadable_record_goes_first() {
+    fn an_unreadable_record_makes_room_before_a_signed_in_one() {
         let b = bench();
         let t = now();
         let epoch = b
@@ -4219,128 +4211,14 @@ mod rev1_cases {
         );
     }
 
-    fn median(mut times: Vec<u128>) -> u128 {
-        times.sort();
-        times[times.len() / 2]
-    }
-
-    fn issue<'a>(
-        connection: &'a Connection,
-        prior: Option<&'a (String, super::storage::Session)>,
-        at: i64,
-    ) -> NewSession<'a> {
-        NewSession {
-            prior,
-            username: "fixture-admin",
-            remember: Some(false),
-            connection,
-            days: 7,
-            at,
-        }
-    }
-
-    #[test]
-    fn rev1_cost() {
-        if std::env::var("REV1_COST").is_err() {
-            return;
-        }
-        let tag = std::env::var("REV1_COST").unwrap();
-        for (size, watching) in [(498, 0), (498, 400), (500, 0), (500, 400)] {
-            let b = bench();
-            let t = now();
-            let epoch = b
-                .auth
-                .0
-                .runtime
-                .lock()
-                .unwrap()
-                .files
-                .ensure_epoch()
-                .unwrap();
-            let entries: Vec<Value> = (0..size)
-                .map(|i| record(&format!("n{i}"), epoch, i < 32, true, t - 3_600_000 - i))
-                .collect();
-            let mut sessions = open_file(&b, entries);
-            let runtime = b.auth.0.runtime.lock().unwrap();
-            let held: Vec<_> = (0..watching)
-                .map(|i| sessions.watch(&format!("n{}", i + 40), epoch))
-                .collect();
-            let mut at = t;
-            let mut session = sessions.read_record(&sha("n0"), &b.connection, t).unwrap();
-            let rolled: Vec<u128> = (0..200)
-                .map(|_| {
-                    at += 61_000;
-                    let start = std::time::Instant::now();
-                    sessions.touch(&runtime.files, "n0", &mut session, at, 7 * DAY);
-                    start.elapsed().as_micros()
-                })
-                .collect();
-            println!(
-                "REV1-COST {tag} touch_save size={size} watching={watching} us={}",
-                median(rolled)
-            );
-            if size == 498 {
-                let mut current = sessions
-                    .start(&runtime.files, issue(&b.connection, None, at))
-                    .unwrap();
-                let replaced: Vec<u128> = (0..200)
-                    .map(|_| {
-                        at += 1;
-                        let start = std::time::Instant::now();
-                        current = sessions
-                            .start(&runtime.files, issue(&b.connection, Some(&current), at))
-                            .unwrap();
-                        start.elapsed().as_micros()
-                    })
-                    .collect();
-                println!(
-                    "REV1-COST {tag} sign_in_below_cap size=499 watching={watching} us={}",
-                    median(replaced)
-                );
-            } else {
-                let full: Vec<u128> = (0..200)
-                    .map(|_| {
-                        at += 1;
-                        let start = std::time::Instant::now();
-                        sessions
-                            .start(&runtime.files, issue(&b.connection, None, at))
-                            .unwrap();
-                        start.elapsed().as_micros()
-                    })
-                    .collect();
-                println!(
-                    "REV1-COST {tag} sign_in_full_list size=501 watching={watching} us={}",
-                    median(full)
-                );
-                let opened: Vec<u128> = (0..100)
-                    .map(|_| {
-                        let start = std::time::Instant::now();
-                        let fresh = Sessions::open(&runtime.files, "0".repeat(64));
-                        let spent = start.elapsed().as_micros();
-                        drop(fresh);
-                        spent
-                    })
-                    .collect();
-                println!(
-                    "REV1-COST {tag} open_file size=500 watching={watching} us={}",
-                    median(opened)
-                );
-            }
-            drop(held);
-        }
-    }
-
-    #[test]
-    fn rev1_xver() {
-        let Ok(dir) = std::env::var("REV1_XVER") else {
-            return;
-        };
-        let dir = std::path::PathBuf::from(dir);
-        let mode = std::env::var("REV1_MODE").unwrap();
-        let tag = std::env::var("REV1_TAG").unwrap();
+    /// A file of 501 browsers, one of them ended by a new epoch, opened with the
+    /// epoch readable or not. Answers what is still in the list: the ended one,
+    /// the remembered one, and the longest unused one that was not remembered.
+    fn full_file_opens_with(readable_epoch: bool) -> (bool, bool, bool) {
         let b = bench();
         let t = now();
-        b.auth
+        let epoch = b
+            .auth
             .0
             .runtime
             .lock()
@@ -4348,63 +4226,63 @@ mod rev1_cases {
             .files
             .ensure_epoch()
             .unwrap();
-        if mode == "write" {
-            for i in 0..32 {
-                b.sign_in(true, 7, t - 100_000 + i);
-            }
-            for i in 0..470 {
-                b.sign_in(false, 7, t - 50_000 + i);
-            }
-            std::fs::copy(
-                b.home.path().join("auth/sessions.json"),
-                dir.join(format!("{tag}.json")),
-            )
-            .unwrap();
-            let mut entries = Vec::new();
-            for i in 0..100 {
-                entries.push(record(&format!("r{i}"), 7, true, true, t - 5_000_000 - i));
-            }
-            for i in 0..500 {
-                entries.push(record(&format!("n{i}"), 7, false, true, t - 1000 - i));
-            }
-            entries.sort_by_key(|e| std::cmp::Reverse(e["expires"].as_i64()));
-            std::fs::write(
-                dir.join("wide.json"),
-                json!({"version":1,"sessions":entries}).to_string(),
-            )
-            .unwrap();
-        } else {
-            for name in ["head", "base", "wide"] {
-                let Ok(text) = std::fs::read_to_string(dir.join(format!("{name}.json"))) else {
-                    continue;
-                };
-                let doc: Value = serde_json::from_str(&text).unwrap();
-                let entries = doc["sessions"].as_array().unwrap().clone();
-                let data: Value =
-                    serde_json::from_str(entries[0]["data"].as_str().unwrap()).unwrap();
-                let file_epoch = data["epoch"].as_i64().unwrap();
-                let total = entries.len();
-                let remembered: Vec<String> = entries
-                    .iter()
-                    .filter(|e| {
-                        !e["data"]
-                            .as_str()
-                            .unwrap()
-                            .contains("\"originalMaxAge\":null")
-                    })
-                    .map(|e| e["key"].as_str().unwrap().to_owned())
-                    .collect();
-                let sessions = open_file(&b, entries);
-                let kept_remembered = remembered
-                    .iter()
-                    .filter(|key| sessions.read_record(key, &b.connection, t).is_some())
-                    .count();
-                println!(
-                    "REV1-XVER reader={tag} file={name} in_file={total} read={} remembered_in_file={} remembered_read={kept_remembered}",
-                    sessions.count_others(None, Ok(file_epoch), t),
-                    remembered.len()
-                );
-            }
+        let mut entries = vec![
+            record("ended", epoch - 1, true, true, t - 2000),
+            record("longest-unused", epoch, false, true, t - 1000),
+            record("remembered", epoch, true, true, t - 10),
+        ];
+        for i in 0..498 {
+            entries.push(record(&format!("n{i}"), epoch, false, true, t - 500 + i));
         }
+        if !readable_epoch {
+            b.auth
+                .0
+                .runtime
+                .lock()
+                .unwrap()
+                .files
+                .write_json("auth/state.json", &json!({"version": 2}))
+                .unwrap();
+        }
+        let sessions = open_file(&b, entries);
+        (
+            sessions
+                .read_record(&sha("ended"), &b.connection, t)
+                .is_some(),
+            sessions
+                .read_record(&sha("remembered"), &b.connection, t)
+                .is_some(),
+            sessions
+                .read_record(&sha("longest-unused"), &b.connection, t)
+                .is_some(),
+        )
+    }
+
+    #[test]
+    fn a_full_list_that_cannot_read_the_epoch_ends_nobody() {
+        let (ended, remembered, longest_unused) = full_file_opens_with(false);
+        assert!(
+            ended,
+            "a browser was counted ended though the epoch could not be read"
+        );
+        assert!(remembered, "a remembered browser was the one that went");
+        assert!(
+            !longest_unused,
+            "the longest unused browser that was not remembered stayed"
+        );
+    }
+
+    #[test]
+    fn a_full_list_that_reads_the_epoch_ends_the_ended_browser_first() {
+        let (ended, remembered, longest_unused) = full_file_opens_with(true);
+        assert!(
+            !ended,
+            "the ended browser stayed while a signed-in one made room"
+        );
+        assert!(remembered, "a remembered browser was the one that went");
+        assert!(
+            longest_unused,
+            "a signed-in browser made room while an ended one stayed"
+        );
     }
 }

@@ -2675,177 +2675,165 @@ async fn auth_a_closed_page_that_was_not_remembered_makes_room_on_a_full_list() 
     assert_eq!(browser_answer(&srv, &latest).await, StatusCode::OK);
 }
 
-mod rev1_cases {
-    use super::*;
+async fn session_body(srv: &InProcessServer, cookie: &str) -> Value {
+    let text = srv
+        .req(Method::GET, "/api/auth/session")
+        .header(header::COOKIE, cookie)
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    serde_json::from_str(&text).unwrap()
+}
 
-    async fn session_body(srv: &InProcessServer, cookie: &str) -> Value {
-        let text = srv
-            .req(Method::GET, "/api/auth/session")
-            .header(header::COOKIE, cookie)
-            .send()
-            .await
-            .unwrap()
-            .text()
-            .await
-            .unwrap();
-        serde_json::from_str(&text).unwrap()
-    }
-
-    async fn after_sign_out_others(dead_remember: bool, by_password: bool) {
-        let srv = InProcessServer::start_with_doc(configured_auth_doc(None)).await;
-        let keeper = srv.login(USERNAME, PASSWORD, Some(true)).await;
-        fill_browsers(&srv, SESSION_CAP - 1, Some(dead_remember)).await;
-        let mut password = PASSWORD.to_owned();
-        let request = if by_password {
-            password = "fixture-dashboard-password-2-Longer!".to_owned();
-            srv.req(Method::POST, "/api/auth/password")
-                .header(header::COOKIE, &keeper)
-                .header(header::ORIGIN, srv.origin())
-                .json(&json!({"currentPassword": PASSWORD, "newPassword": password}))
-        } else {
-            srv.req(Method::POST, "/api/auth/sessions/revoke-others")
-                .header(header::COOKIE, &keeper)
-                .header(header::ORIGIN, srv.origin())
-                .json(&json!({}))
-        };
-        assert_eq!(request.send().await.unwrap().status(), StatusCode::OK);
-        let mut fresh = Vec::new();
-        for _ in 0..5 {
-            let cookie = srv.login(USERNAME, &password, Some(false)).await;
-            assert_eq!(browser_answer(&srv, &cookie).await, StatusCode::OK);
-            fresh.push(cookie);
-        }
-        let out = browsers_out(&srv, &fresh).await;
-        let others = session_body(&srv, fresh.last().unwrap()).await["otherBrowsers"].clone();
-        println!(
-            "REV1-DEAD dead_remember={dead_remember} by_password={by_password} signed_in_after=5 signed_out_again={out:?} otherBrowsers={others} stored={}",
-            stored_browsers(&srv.root)
-        );
-        assert!(
-            out.is_empty(),
-            "a browser signed in after the sign-out was thrown out: {out:?}"
-        );
-    }
-
-    #[tokio::test]
-    async fn rev1_dead_remembered_after_sign_out_others() {
-        after_sign_out_others(true, false).await;
-    }
-
-    #[tokio::test]
-    async fn rev1_dead_remembered_after_password_change() {
-        after_sign_out_others(true, true).await;
-    }
-
-    #[tokio::test]
-    async fn rev1_dead_unremembered_after_sign_out_others() {
-        after_sign_out_others(false, false).await;
-    }
-
-    async fn connect(srv: &InProcessServer, cookie: &str) -> Page {
-        let mut upgrade = format!("ws://{}/ws", srv.addr)
-            .into_client_request()
-            .unwrap();
-        upgrade
-            .headers_mut()
-            .insert("cookie", cookie.parse().unwrap());
-        connect_async(upgrade).await.unwrap().0
-    }
-
-    async fn signer_with_open_pages(open: usize) {
-        let srv = InProcessServer::start_with_doc(configured_auth_doc(None)).await;
-        let cookies = fill_browsers(&srv, SESSION_CAP, Some(true)).await;
-        let mut pages = Vec::new();
-        for cookie in cookies.iter().take(open) {
-            pages.push(connect(&srv, cookie).await);
-        }
-        let reply = srv
-            .req(Method::POST, "/api/auth/login")
+async fn after_sign_out_others(dead_remember: bool, by_password: bool) {
+    let srv = InProcessServer::start_with_doc(configured_auth_doc(None)).await;
+    let keeper = srv.login(USERNAME, PASSWORD, Some(true)).await;
+    fill_browsers(&srv, SESSION_CAP - 1, Some(dead_remember)).await;
+    let mut password = PASSWORD.to_owned();
+    let request = if by_password {
+        password = "fixture-dashboard-password-2-Longer!".to_owned();
+        srv.req(Method::POST, "/api/auth/password")
+            .header(header::COOKIE, &keeper)
             .header(header::ORIGIN, srv.origin())
-            .json(&json!({"username": USERNAME, "password": PASSWORD, "rememberMe": false}))
-            .send()
-            .await
-            .unwrap();
-        let status = reply.status();
-        let cookie = extract_cookie(&reply);
-        let body = reply.text().await.unwrap();
-        println!(
-            "REV1-SIGNER open_pages={open} login_status={status} login_body={body} cookie_set={}",
-            cookie.is_some()
-        );
-        assert!(
-            cookie.is_some(),
-            "sign-in answered {status} and gave no session"
-        );
-        assert_eq!(browser_answer(&srv, &cookie.unwrap()).await, StatusCode::OK);
+            .json(&json!({"currentPassword": PASSWORD, "newPassword": password}))
+    } else {
+        srv.req(Method::POST, "/api/auth/sessions/revoke-others")
+            .header(header::COOKIE, &keeper)
+            .header(header::ORIGIN, srv.origin())
+            .json(&json!({}))
+    };
+    assert_eq!(request.send().await.unwrap().status(), StatusCode::OK);
+    let mut fresh = Vec::new();
+    for _ in 0..5 {
+        let cookie = srv.login(USERNAME, &password, Some(false)).await;
+        assert_eq!(browser_answer(&srv, &cookie).await, StatusCode::OK);
+        fresh.push(cookie);
     }
+    let out = browsers_out(&srv, &fresh).await;
+    let others = session_body(&srv, fresh.last().unwrap()).await["otherBrowsers"].clone();
+    assert!(
+        out.is_empty(),
+        "a browser signed in after the sign-out was thrown out: {out:?} otherBrowsers={others} stored={}",
+        stored_browsers(&srv.root)
+    );
+}
 
-    #[tokio::test]
-    async fn rev1_signer_with_500_open_remembered_pages() {
-        signer_with_open_pages(SESSION_CAP).await;
-    }
+#[tokio::test]
+async fn a_remembered_browser_ended_by_sign_out_others_makes_room_first() {
+    after_sign_out_others(true, false).await;
+}
 
-    #[tokio::test]
-    async fn rev1_signer_with_499_open_remembered_pages() {
-        signer_with_open_pages(SESSION_CAP - 1).await;
-    }
+#[tokio::test]
+async fn a_remembered_browser_ended_by_a_new_password_makes_room_first() {
+    after_sign_out_others(true, true).await;
+}
 
-    async fn gone(mut page: Page) {
-        page.close(None).await.unwrap();
-        while page.next().await.is_some() {}
-    }
+#[tokio::test]
+async fn a_browser_ended_by_sign_out_others_makes_room_first() {
+    after_sign_out_others(false, false).await;
+}
 
-    async fn two_pages(keep_one: bool) -> StatusCode {
-        let srv = InProcessServer::start_with_doc(configured_auth_doc(None)).await;
-        let opened = srv.login(USERNAME, PASSWORD, Some(false)).await;
-        let first = connect(&srv, &opened).await;
-        let second = connect(&srv, &opened).await;
-        gone(first).await;
-        let _held = if keep_one {
-            Some(second)
-        } else {
-            gone(second).await;
-            None
-        };
-        fill_browsers(&srv, SESSION_CAP - 1, Some(true)).await;
-        srv.login(USERNAME, PASSWORD, Some(false)).await;
-        browser_answer(&srv, &opened).await
-    }
+async fn connect(srv: &InProcessServer, cookie: &str) -> Page {
+    let mut upgrade = format!("ws://{}/ws", srv.addr)
+        .into_client_request()
+        .unwrap();
+    upgrade
+        .headers_mut()
+        .insert("cookie", cookie.parse().unwrap());
+    connect_async(upgrade).await.unwrap().0
+}
 
-    #[tokio::test]
-    async fn rev1_two_pages_one_closed_stays() {
-        assert_eq!(two_pages(true).await, StatusCode::OK);
+async fn signer_with_open_pages(open: usize) {
+    let srv = InProcessServer::start_with_doc(configured_auth_doc(None)).await;
+    let cookies = fill_browsers(&srv, SESSION_CAP, Some(true)).await;
+    let mut pages = Vec::new();
+    for cookie in cookies.iter().take(open) {
+        pages.push(connect(&srv, cookie).await);
     }
+    let reply = srv
+        .req(Method::POST, "/api/auth/login")
+        .header(header::ORIGIN, srv.origin())
+        .json(&json!({"username": USERNAME, "password": PASSWORD, "rememberMe": false}))
+        .send()
+        .await
+        .unwrap();
+    let status = reply.status();
+    let cookie = extract_cookie(&reply);
+    let body = reply.text().await.unwrap();
+    assert!(
+        cookie.is_some(),
+        "a sign-in with {open} pages open answered {status} with {body} and gave no session"
+    );
+    assert_eq!(browser_answer(&srv, &cookie.unwrap()).await, StatusCode::OK);
+}
 
-    #[tokio::test]
-    async fn rev1_two_pages_both_closed_goes() {
-        assert_eq!(two_pages(false).await, StatusCode::UNAUTHORIZED);
-    }
+#[tokio::test]
+async fn a_sign_in_with_500_open_pages_keeps_its_place() {
+    signer_with_open_pages(SESSION_CAP).await;
+}
 
-    #[tokio::test]
-    async fn rev1_thrown_out_open_page_ends_and_answers_signed_out() {
-        let srv = InProcessServer::start_with_doc(configured_auth_doc(None)).await;
-        let cookies = fill_browsers(&srv, SESSION_CAP, Some(false)).await;
-        let mut pages = Vec::new();
-        for cookie in &cookies {
-            pages.push(connect(&srv, cookie).await);
-        }
-        let signer = srv.login(USERNAME, PASSWORD, Some(false)).await;
-        let mut oldest = pages.remove(0);
-        match oldest.next().await {
-            Some(Ok(Message::Close(Some(frame)))) => assert_eq!(u16::from(frame.code), 4001),
-            other => panic!("expected the signed-out close, got {other:?}"),
-        }
-        assert_eq!(session_body(&srv, &signer).await["otherBrowsers"], 499);
-        let reply = srv
-            .req(Method::GET, "/api/auth/session")
-            .header(header::COOKIE, &cookies[0])
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(reply.status(), StatusCode::UNAUTHORIZED);
-        assert!(reply.headers().get(header::SET_COOKIE).is_none());
-        println!("REV1-THROWN body={}", reply.text().await.unwrap());
-        page_is_open(&srv, &mut pages[0], "the next oldest page stays").await;
+#[tokio::test]
+async fn a_sign_in_with_499_open_pages_keeps_its_place() {
+    signer_with_open_pages(SESSION_CAP - 1).await;
+}
+
+async fn gone(mut page: Page) {
+    page.close(None).await.unwrap();
+    while page.next().await.is_some() {}
+}
+
+async fn two_pages(keep_one: bool) -> StatusCode {
+    let srv = InProcessServer::start_with_doc(configured_auth_doc(None)).await;
+    let opened = srv.login(USERNAME, PASSWORD, Some(false)).await;
+    let first = connect(&srv, &opened).await;
+    let second = connect(&srv, &opened).await;
+    gone(first).await;
+    let _held = if keep_one {
+        Some(second)
+    } else {
+        gone(second).await;
+        None
+    };
+    fill_browsers(&srv, SESSION_CAP - 1, Some(true)).await;
+    srv.login(USERNAME, PASSWORD, Some(false)).await;
+    browser_answer(&srv, &opened).await
+}
+
+#[tokio::test]
+async fn a_page_open_now_keeps_its_place_on_a_full_list() {
+    assert_eq!(two_pages(true).await, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn a_page_closed_before_the_sign_in_makes_room() {
+    assert_eq!(two_pages(false).await, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn a_thrown_out_page_is_closed_and_answers_signed_out() {
+    let srv = InProcessServer::start_with_doc(configured_auth_doc(None)).await;
+    let cookies = fill_browsers(&srv, SESSION_CAP, Some(false)).await;
+    let mut pages = Vec::new();
+    for cookie in &cookies {
+        pages.push(connect(&srv, cookie).await);
     }
+    let signer = srv.login(USERNAME, PASSWORD, Some(false)).await;
+    let mut oldest = pages.remove(0);
+    match oldest.next().await {
+        Some(Ok(Message::Close(Some(frame)))) => assert_eq!(u16::from(frame.code), 4001),
+        other => panic!("expected the signed-out close, got {other:?}"),
+    }
+    assert_eq!(session_body(&srv, &signer).await["otherBrowsers"], 499);
+    let reply = srv
+        .req(Method::GET, "/api/auth/session")
+        .header(header::COOKIE, &cookies[0])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(reply.status(), StatusCode::UNAUTHORIZED);
+    assert!(reply.headers().get(header::SET_COOKIE).is_none());
+    page_is_open(&srv, &mut pages[0], "the next oldest page stays").await;
 }
