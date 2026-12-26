@@ -124,9 +124,9 @@ impl Producer {
         self.write_pending(&mut entries).await;
     }
 
-    /// Keep one read of the list in the account's own record. The record is read from the saved
-    /// one as the write happens, so a newer reading or a forgotten one is kept and only gains the
-    /// slot; the list never brings an older reading back.
+    /// Keep one read of the list in the account's own record. The newer of what this dashboard
+    /// holds and what is saved is the one that gains the slot, so a newer reading, a forgotten
+    /// account or a refused one is never put back by a list from an earlier round.
     pub(super) async fn keep_banked(
         &self,
         identity_key: &str,
@@ -138,47 +138,45 @@ impl Producer {
             "key": identity_key
         });
         let key = super::identity_key(&self.root, crate::account_usage::banked::PROVIDER, &identity);
+        let mut entries = self.observations.entries.lock().await;
+        let held = self.stored(&mut entries, &key).await;
         let root = self.root.clone();
-        let owners = self.owners.clone();
-        let name = key.clone();
-        let file = format!("{name}.json");
-        let patched = tokio::task::spawn_blocking(move || {
-            let current = super::super::provider_caches::load(
+        let file = format!("{key}.json");
+        let saved = tokio::task::spawn_blocking(move || {
+            super::super::provider_caches::load(
                 &root,
                 crate::collection_cache::OBSERVATIONS,
                 Some(&file),
                 true,
             )
             .ok()
-            .flatten();
-            let mut record =
-                current.unwrap_or_else(|| crate::account_usage::banked::record(&name, &identity));
-            if !crate::account_usage::banked::join(&mut record, Some(read), now) {
-                return None;
-            }
-            crate::collection_cache::write(
-                &owners,
-                &root,
-                crate::collection_cache::OBSERVATIONS,
-                &name,
-                &aac_views::js_json::write(&record),
-            )
-            .ok()
-            .map(|()| record)
+            .flatten()
         })
         .await
         .ok()
         .flatten();
-        if let Some(record) = patched {
-            let mut entries = self.observations.entries.lock().await;
-            entries.insert(
-                key,
-                Entry {
-                    record: Some(record),
-                    written: true,
-                },
-            );
+        let newest = match (held, saved) {
+            (Some(held), Some(saved)) => {
+                if order(&saved).unwrap_or(i64::MIN) > order(&held).unwrap_or(i64::MIN) {
+                    saved
+                } else {
+                    held
+                }
+            }
+            (held, saved) => held.or(saved),
+        };
+        let mut record = newest.unwrap_or_else(|| crate::account_usage::banked::record(&key, &identity));
+        if !crate::account_usage::banked::join(&mut record, Some(read), now) {
+            return;
         }
+        entries.insert(
+            key,
+            Entry {
+                record: Some(record),
+                written: false,
+            },
+        );
+        self.write_pending(&mut entries).await;
     }
 
     pub(super) async fn forget_observation(
