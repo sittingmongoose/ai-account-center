@@ -397,7 +397,7 @@ impl KeyStore<'_> {
         let name = format!("{}-{id}.json", provider);
         tokio::task::spawn_blocking(move || {
             let rows = registry::rows().map_err(|_| Failure::KeyStore)?;
-            aac_files::wait_while_busy(aac_files::WITHIN, || {
+            aac_files::wait_while_busy(aac_files::BUSY_WAIT, || {
                 owners.claim(rows, "account-keys", &root, Some(name.as_str()))
             })
             .map_err(|error| {

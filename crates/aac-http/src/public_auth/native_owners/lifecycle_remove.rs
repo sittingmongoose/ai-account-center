@@ -894,6 +894,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn a_removal_waits_for_a_busy_key_folder_and_goes_through() {
+        let _turn = LOG_TURN.lock().await;
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().canonicalize().unwrap();
         #[cfg(unix)]
@@ -922,6 +923,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn a_removal_held_past_the_wait_fails_and_changes_nothing() {
+        let _turn = LOG_TURN.lock().await;
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().canonicalize().unwrap();
         #[cfg(unix)]
@@ -941,7 +943,7 @@ mod tests {
 
         assert!(matches!(answer, Err(Refusal::Failed)), "{answer:?}");
         assert!(
-            waited >= aac_files::WITHIN,
+            waited >= aac_files::BUSY_WAIT,
             "the removal waited the whole limit, {waited:?}"
         );
         assert!(listed(&root, account), "the account stays in the list");
@@ -949,9 +951,6 @@ mod tests {
         assert!(wallet_kept(&root, account), "and its wallet session");
         jobs.stop().await;
     }
-
-    static REMOVAL_LOG: std::sync::OnceLock<std::sync::Arc<std::sync::Mutex<Vec<u8>>>> =
-        std::sync::OnceLock::new();
 
     struct CaptureWriter(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
 
@@ -976,6 +975,11 @@ mod tests {
         }
     }
 
+    static REMOVAL_LOG: std::sync::OnceLock<std::sync::Arc<std::sync::Mutex<Vec<u8>>>> =
+        std::sync::OnceLock::new();
+
+    static LOG_TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
     fn removal_log() -> std::sync::Arc<std::sync::Mutex<Vec<u8>>> {
         REMOVAL_LOG
             .get_or_init(|| {
@@ -991,7 +995,7 @@ mod tests {
             .clone()
     }
 
-    #[tokio::test(flavor = "multi_thread")]
+    #[tokio::test]
     async fn a_failed_removal_names_its_reason_in_the_log_and_no_key() {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().canonicalize().unwrap();
@@ -1004,6 +1008,7 @@ mod tests {
         ready_root(&root, &native).await;
         let held = hold_key_folder(&root, &native.owners, "opencode-go-00000000.json");
 
+        let _turn = LOG_TURN.lock().await;
         let log = removal_log();
         let before = log.lock().expect("removal log").len();
         let answer = remove(&native, &named_key("ubuntu", None)).await;
