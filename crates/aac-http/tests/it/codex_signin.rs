@@ -200,23 +200,20 @@ fn login_ending_in(seconds: i64) -> String {
     value.to_string()
 }
 
-/// The reading pass renews an ended login inside a round, so the round's own line is the wait:
-/// one round is asked, and one more when that round was the one already running.
+/// The reading pass renews an ended login while it samples that login, on the machine that holds
+/// it: the round is not what does this (it starts at 120 s and then every six hours), and a sampling
+/// pass prints no line, so the renewed file is the only thing this test can wait on. Looked at
+/// often, never slept on blindly.
 async fn renewed_after(login_on: LoginOn, ends_in: i64, waited: u64) -> Option<u64> {
     let started = Instant::now();
     let world = World::open_with(login_on, RENEWING_CODEX, login_ending_in(ends_in)).await;
-    let renewed = || {
-        fs::read_to_string(world.instance.join("auth.json"))
+    while started.elapsed() < Duration::from_secs(waited) {
+        if fs::read_to_string(world.instance.join("auth.json"))
             .is_ok_and(|text| text.contains("renewed"))
-    };
-    for _ in 0..2 {
-        let left = Duration::from_secs(waited).saturating_sub(started.elapsed());
-        if left.is_zero() || !world.wait_for_the_next_round(left).await {
-            break;
-        }
-        if renewed() {
+        {
             return Some(started.elapsed().as_secs());
         }
+        tokio::time::sleep(Duration::from_millis(200)).await;
     }
     None
 }

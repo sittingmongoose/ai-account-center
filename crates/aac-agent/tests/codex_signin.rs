@@ -841,6 +841,11 @@ fn another_accounts_home_is_refused_by_the_agent_and_nothing_changes() {
     folder(&computer.instance("party_new"));
     the_reading_saw_it_then_it_went(
         &computer,
+        &computer.instance("gmail_new").join("auth.json"),
+        "work",
+    );
+    the_reading_saw_it_then_it_went(
+        &computer,
         &computer.instance("party_new").join("auth.json"),
         "other",
     );

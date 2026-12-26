@@ -593,13 +593,6 @@ impl World {
         }
     }
 
-    /// Waits for the round after this one, so a caller never mistakes a round already ended
-    /// for the one it is waiting on.
-    pub(crate) async fn wait_for_the_next_round(&self, waited: Duration) -> bool {
-        let count = *self.dashboard.rounds.lock().unwrap();
-        self.wait_for_round(count + 1, waited).await
-    }
-
     pub(crate) async fn wait_for_round(&self, count: usize, waited: Duration) -> bool {
         let deadline = tokio::time::Instant::now() + waited;
         loop {
