@@ -1008,18 +1008,85 @@ mod tests {
     }
 
     fn remembered(world: &World, place: &str, access_of_the_login: &str, access_seen: &str) {
+        remembered_all(world, &[(place, access_of_the_login, access_seen)]);
+    }
+
+    fn remembered_all(world: &World, answers: &[(&str, &str, &str)]) {
+        let mut proofs = serde_json::Map::new();
+        for (place, access_of_the_login, access_seen) in answers.iter().copied() {
+            proofs.insert(
+                sha256_hex(format!(
+                    "antigravity-t3:{place}:refresh-of-{access_of_the_login}"
+                )),
+                json!({
+                    "email": "person@example.com",
+                    "subject": "1234",
+                    "access": sha256_hex(format!("antigravity-t3-access:{access_seen}")),
+                    "verifiedAt": "2026-12-20T00:00:00Z",
+                }),
+            );
+        }
         private(
             &world
                 .home
                 .join(".cache/ai-account-center/antigravity-t3-identities.json"),
-            json!({"version": 2, "proofs": {
-                (sha256_hex(format!("antigravity-t3:{place}:refresh-of-{access_of_the_login}"))): {
-                    "email": "person@example.com", "subject": "1234",
-                    "access": sha256_hex(format!("antigravity-t3-access:{access_seen}")),
-                    "verifiedAt": "2026-12-20T00:00:00Z"}}})
-            .to_string()
-            .as_bytes(),
+            json!({"version": 2, "proofs": proofs})
+                .to_string()
+                .as_bytes(),
         );
+    }
+
+    fn answers_kept(world: &World) -> Vec<String> {
+        let file = world
+            .home
+            .join(".cache/ai-account-center/antigravity-t3-identities.json");
+        let body: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        let mut kept: Vec<String> = body["proofs"]
+            .as_object()
+            .map(|proofs| proofs.keys().cloned().collect())
+            .unwrap_or_default();
+        kept.sort();
+        kept
+    }
+
+    fn a_sign_in_still_staged(world: &World, name: &str, access: &str) {
+        let home = profile_staging::prepare_signin(
+            &world.ccs,
+            SignInTool::Antigravity,
+            &sha256_hex(name),
+            JOB,
+        )
+        .expect("staged home");
+        private(
+            &home.join(STAGED_TOKEN),
+            login("Person@Example.com", access).as_bytes(),
+        );
+    }
+
+    #[tokio::test]
+    async fn the_answer_of_a_sign_in_still_staged_outlives_another_sign_ins_clean_up() {
+        let world = World::new();
+        a_sign_in_still_staged(&world, "first", "first-access");
+        a_sign_in_still_staged(&world, "second", "second-access");
+        let gone = sha256_hex("gone");
+        remembered_all(
+            &world,
+            &[
+                ("native", "first-access", "first-access"),
+                ("native", "second-access", "second-access"),
+                (gone.as_str(), "gone-access", "gone-access"),
+            ],
+        );
+
+        let answer = world.signed_in("new-access", Some(&identity())).await;
+
+        assert_eq!(answer["status"], "ok", "{answer}");
+        let kept = answers_kept(&world);
+        let answer_of =
+            |access: &str| sha256_hex(format!("antigravity-t3:native:refresh-of-{access}"));
+        assert!(kept.contains(&answer_of("first-access")), "{kept:?}");
+        assert!(kept.contains(&answer_of("second-access")), "{kept:?}");
+        assert!(!kept.contains(&answer_of("gone-access")), "{kept:?}");
     }
 
     async fn the_confirmed_folder_is_replaced(access_seen: &str) {

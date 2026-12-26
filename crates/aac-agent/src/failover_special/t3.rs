@@ -1046,7 +1046,7 @@ mod tests {
     }
 
     async fn reading_here(home: &Path, env: &SpecialEnv<'_>) -> InventoryResult {
-        crate::failover_special::prepare("antigravity", home, env).await;
+        crate::failover_special::prepare("antigravity", home, &home.join(".ccs"), env).await;
         listed(home, env)
     }
 
