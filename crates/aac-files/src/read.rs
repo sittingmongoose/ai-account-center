@@ -1293,8 +1293,7 @@ mod tests {
         fs::set_permissions(scratch.path(), fs::Permissions::from_mode(0o777))?;
         chown(scratch.path(), Some(65534), Some(65534))?;
         let binary = scratch.path().join("test-binary");
-        fs::copy(std::env::current_exe()?, &binary)?;
-        fs::set_permissions(&binary, fs::Permissions::from_mode(0o755))?;
+        aac_test_support::write_executable(&binary, fs::read(std::env::current_exe()?)?, 0o755)?;
         chown(&binary, Some(65534), Some(65534))?;
         let output = std::process::Command::new(&binary)
             .arg(name)
