@@ -190,13 +190,16 @@ say partial.
 A price that changed is chosen by the hour, not by the reading. An hour with no
 saved cost, and a record filed from now on, costs the listed rate that held at
 the hour its tokens belong to; a cost the tool logged itself stays exactly as
-logged. So a month that spans a change is right on both sides of it, and a
-record filed later costs what it would have cost on its own day. Three models
-carry a dated price: Gemini 4 Argon from December 1, 2026, Gemini 3.8 Flash
-from January 1, 2027, and `swe-2-1` from January 31, 2027. They read the same
-way in filing, reimport, backfill and the hours the page prices itself, and a
-model whose hours held two prices shows the last of them beside the cost it
-explains, with the day the price changed.
+logged. So a month that spans a change is right on both sides of it, except the
+hours that were saved with a cost of their own: those keep it. A record filed
+later costs what it would have cost on its own day. Three models carry a dated
+price: Gemini 4 Argon from December 1, 2026, Gemini 3.8 Flash from January 1,
+2027, and `swe-2-1` from January 31, 2027. They read the same way in filing,
+reimport, backfill and the hours the page prices itself. A model whose usage
+held two prices shows the price of the later hour beside the cost it explains; it
+says the day the price changed, says that other hours have other prices, says
+when part of its usage has no listed price, and says whether each hour was
+counted at its own price or at the price it was saved with.
 
 A dashboard from before Devin was an Analytics tool reads the same store: the
 Devin hours stay there and are only left out of its totals again.
