@@ -1333,6 +1333,7 @@ describe('push ci workflow coverage', () => {
       'cargo test --locked -p aac-agent --lib signin_session --no-fail-fast',
       'cargo test --locked -p aac-agent --test signin_cancel --test antigravity_verb --no-fail-fast',
       'cargo test --locked -p aac-http --lib --no-fail-fast -- lifecycle_jobs signin_callbacks',
+      'cargo test --locked -p aac-files --lib profile_writes:: --no-fail-fast',
       ...appUpdates,
     ]);
   });
@@ -1740,6 +1741,7 @@ describe('the commands each job runs', () => {
       'cargo test --locked -p aac-agent --lib signin_session --no-fail-fast',
       'cargo test --locked -p aac-agent --test signin_cancel --test antigravity_verb --no-fail-fast',
       'cargo test --locked -p aac-http --lib --no-fail-fast -- lifecycle_jobs signin_callbacks',
+      'cargo test --locked -p aac-files --lib profile_writes:: --no-fail-fast',
       ...appUpdates,
     ],
   };
