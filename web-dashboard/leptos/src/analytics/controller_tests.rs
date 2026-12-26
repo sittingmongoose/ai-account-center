@@ -1575,6 +1575,32 @@ fn a_page_loaded_offline_draws_the_saved_scene_without_waiting_for_the_network()
 }
 
 #[test]
+fn a_scene_opened_before_its_page_starts_draws_the_same_kept_numbers() {
+    let (before, c) = saved_scene_then_a_plain_answer();
+    c.stop();
+    for scene_first in [true, false] {
+        let w = Rc::new(World::default());
+        w.now.set(before.now.get());
+        *w.storage.borrow_mut() = before.storage.borrow().clone();
+        w.offline();
+        let c = Analytics::new(Box::new(TestHost(w.clone())), "mac");
+        if scene_first {
+            c.scene(true);
+            c.show();
+        } else {
+            c.show();
+            c.scene(true);
+        }
+        w.settle();
+        assert_eq!(w.drawn(), Some(json!(true)), "scene first: {scene_first}");
+        assert_eq!(w.snapshot(), "kept", "scene first: {scene_first}");
+        c.scene(false);
+        assert_eq!(w.last("analytics").unwrap()["rows"], json!(["later"]));
+        c.stop();
+    }
+}
+
+#[test]
 fn a_silent_network_does_not_keep_a_scene_waiting() {
     let (w, c) = saved_scene_then_a_plain_answer();
     c.scene(true);
