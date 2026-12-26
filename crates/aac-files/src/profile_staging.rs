@@ -243,6 +243,27 @@ pub fn sweep_signins(
     })
 }
 
+/// Whether a sign-in of this tool is still staged and might install: a home not yet past the
+/// life of a sign-in job.
+pub fn signin_in_flight(root: &Path, tool: SignInTool, now_ms: u64) -> bool {
+    let cutoff = Duration::from_millis(now_ms).saturating_sub(SIGNIN_STALE);
+    let Ok(entries) = fs::read_dir(root.join(tool.folder())) else {
+        return false;
+    };
+    entries.flatten().any(|entry| {
+        entry.file_name().to_str().is_some_and(signin_name)
+            && fs::symlink_metadata(entry.path()).is_ok_and(|metadata| {
+                metadata.is_dir()
+                    && !path::foreign(&metadata)
+                    && metadata
+                        .modified()
+                        .ok()
+                        .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+                        .is_some_and(|modified| modified > cutoff)
+            })
+    })
+}
+
 fn antigravity_name(name: &str) -> bool {
     name.strip_prefix(".staging-").is_some_and(|id| {
         id.len() == 16

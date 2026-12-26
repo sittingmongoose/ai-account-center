@@ -1519,7 +1519,7 @@ async fn a_confirm_step_leaves_the_answer_of_a_sign_in_still_staged_alone() {
     assert!(staged.exists());
 
     special::SpecialAdapter::new()
-        .prepare_for("antigravity", &home)
+        .prepare_for("antigravity", &home, &ccs)
         .await;
 
     assert_ne!(
@@ -1537,7 +1537,7 @@ async fn a_confirm_step_drops_the_answer_of_a_login_that_is_gone() {
     a_t3_login_and_two_answers(&home);
 
     special::SpecialAdapter::new()
-        .prepare_for("antigravity", &home)
+        .prepare_for("antigravity", &home, &ccs)
         .await;
 
     assert_eq!(
