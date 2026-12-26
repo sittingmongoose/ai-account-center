@@ -44,11 +44,22 @@ const POLL: Duration = Duration::from_millis(50);
 #[derive(Clone, Debug, PartialEq)]
 pub enum BankedOutcome {
     /// The list, as rows kept for the dashboard, and the clock this read happened on.
-    Ok { resets: Vec<Value>, read_at_ms: i64 },
+    Ok {
+        /// The entries, each in the shape the dashboard saves.
+        resets: Vec<Value>,
+        /// When this read happened, epoch milliseconds.
+        read_at_ms: i64,
+    },
     /// The answer carried no list, or an empty one: there is nothing to show.
-    NoList { read_at_ms: i64 },
-    /// The read did not happen or could not be understood; `code` is a fixed word.
-    Failed { code: &'static str },
+    NoList {
+        /// When this read happened, epoch milliseconds.
+        read_at_ms: i64,
+    },
+    /// The read did not happen or could not be understood.
+    Failed {
+        /// The fixed word naming why the read did not happen.
+        code: &'static str,
+    },
 }
 
 fn words(text: &str, limit: usize) -> Option<String> {
