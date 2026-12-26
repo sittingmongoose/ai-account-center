@@ -25,8 +25,18 @@ fn stated_rates(row: &Value) -> Rates {
 
 pub fn states_a_dated_price(row: &Pricing, dev: Rates) -> bool {
     let states = |rates: Rates| {
-        rates.input_per_million == dev.input_per_million
-            && rates.output_per_million == dev.output_per_million
+        let stated = [
+            (dev.input_per_million, rates.input_per_million),
+            (dev.output_per_million, rates.output_per_million),
+            (
+                dev.cache_creation_per_million,
+                rates.cache_creation_per_million,
+            ),
+            (dev.cache_read_per_million, rates.cache_read_per_million),
+        ];
+        stated
+            .iter()
+            .all(|(outside, dated)| *outside == 0.0 || *outside == *dated)
     };
     row.price.changed()
         && (states(row.price.first()) || row.price.later().iter().any(|(_, rates)| states(*rates)))
