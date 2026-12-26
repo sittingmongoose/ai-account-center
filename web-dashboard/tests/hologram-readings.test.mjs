@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import { validSpatial } from '../hologram/catalog.js';
+import { sceneOf, validSpatial } from '../hologram/catalog.js';
 import { readingText } from '../hologram/guides.js';
 import { createReadings } from '../hologram/readings.js';
 import { crowd, homeOf } from './fixtures/account-crowd.mjs';
@@ -54,7 +54,7 @@ function panel(t, { page = 'analytics', ...options } = {}) {
     'fresh', 'stale', 'range', 'provider', 'measure', 'split', 'cache', 'focus', 'compare', 'before', 'after',
     'chartOpen', 'chartName', 'chartCount', 'readingOpen', 'replay', 'empty', 'name', 'origin', 'state', 'dot', 'value',
     'fullLabel', 'fullValue', 'fullNote', 'exhibitNote', 'note', 'account', 'inspect', 'list', 'facets', 'about',
-    'chartList', 'looks', 'look', 'spokenChart', 'spokenReading',
+    'chartList', 'looks', 'look', 'spokenChart', 'spokenReading', 'filtersOpen',
   ];
   const ui = Object.fromEntries(fields.map(name => [name, new Part()]));
   for (const name of ['range', 'provider', 'measure']) new Part('label').append(ui[name]);
@@ -76,7 +76,7 @@ function panel(t, { page = 'analytics', ...options } = {}) {
   });
   return {
     ui, chart, actions, current: () => current,
-    update: data => chart.update(JSON.stringify(data)),
+    update: (...[data, ...source]) => chart.update(JSON.stringify(data), ...source),
     change(control, value) {
       if (control.options) assert.ok(control.options.some(([id]) => id === value), value);
       control.value = value;
@@ -518,3 +518,116 @@ for (const action of ['focus', 'compare']) {
     assert.equal(current().exhibit.id, history.id);
   });
 }
+
+const everyScene = ['beams', 'columns', 'deck', 'heat', 'ribbon', 'ring', 'skyline', 'stack'];
+const chartOf = (id, kind, unit, ...items) => ({
+  id, label: id, kind, unit, max: unit === '%' ? 100 : 12 * items.length,
+  items: items.map((fields, i) => ({ id: id + '-' + i, label: 'Reading ' + i, text: '12', value: 12, state: 'measured', ...fields })),
+});
+const span = { at, end: at + 3600000, series: 'All' };
+const usageCharts = [
+  chartOf('trend', 'ribbon', 'tokens', span), chartOf('trend-cost', 'ribbon', 'USD', span), chartOf('models', 'stack', 'USD', {}),
+  chartOf('donut', 'ring', 'tokens', {}), chartOf('tokens', 'stack', 'tokens', {}), chartOf('token-cost', 'stack', 'USD', {}),
+  chartOf('cache', 'ring', 'tokens', {}), chartOf('cache-cost', 'columns', 'USD', {}),
+  chartOf('heat', 'heat', 'tokens', { row: 1, col: 9 }), chartOf('daily', 'stack', 'USD', { ...span, row: 0, col: 0 }),
+];
+const usageView = numeric(initial, ...usageCharts, meterChart(initial));
+
+function lap({ chart, current }, direction = 1) {
+  const seen = [];
+  do {
+    seen.push(current().exhibit);
+    chart.travel(direction);
+  } while (current().exhibit.id !== seen[0].id);
+  return seen;
+}
+
+test('eight swipes on Home or Analytics show all eight scenes, and a whole lap shows every chart once', t => {
+  const home = panel(t, { page: 'home' });
+  home.update(homeOf(crowd));
+  const alone = lap(home);
+  assert.ok(new Set(alone.map(sceneOf)).size < everyScene.length);
+  home.update(usageView, 'analytics');
+  const analytics = panel(t);
+  analytics.update(usageView);
+  for (const view of [home, analytics]) {
+    const whole = lap(view);
+    assert.deepEqual(whole.slice(0, 8).map(sceneOf).sort(), everyScene);
+    assert.equal(new Set(whole.map(e => e.id)).size, whole.length);
+    assert.deepEqual(lap(view, -1).map(e => e.id), [whole[0], ...whole.slice(1).reverse()].map(e => e.id));
+  }
+  const together = lap(home).map(e => e.id);
+  for (const { id } of [...alone, ...usageCharts]) assert.ok(together.includes(id), id);
+  assert.ok(together.includes('info-agenda'));
+  assert.ok(!together.includes('quota') && !together.includes('info-kpis'));
+});
+
+test('charts of the same scene are spread over the lap, so the last swipes and the way back stay varied', t => {
+  const home = panel(t, { page: 'home' });
+  home.update(homeOf(crowd));
+  home.update(usageView, 'analytics');
+  const scenes = lap(home).map(sceneOf);
+  const round = [...scenes, ...scenes];
+  for (let i = 0; i < scenes.length; i++) {
+    assert.ok(new Set(round.slice(i, i + 6)).size > 2, round.slice(i, i + 6).join(' '));
+  }
+});
+
+test('usage numbers that arrive while a Home chart is shown leave it in place without an opening', t => {
+  const home = panel(t, { page: 'home' });
+  home.update(homeOf(crowd));
+  home.chart.travel(1);
+  const { exhibit, id } = home.current();
+  for (const view of [usageView, { ...usageView, state: { ...usageView.state, range: '30d' } }]) {
+    home.update(view, 'analytics');
+    assert.equal(home.current().exhibit.id, exhibit.id);
+    assert.equal(home.current().id, id);
+    assert.equal(home.current().reason, 'refresh');
+  }
+});
+
+test('a usage chart on Home has its range and filters, and a Home chart its account', t => {
+  const home = panel(t, { page: 'home' });
+  home.update(homeOf(crowd));
+  home.update(usageView, 'analytics');
+  assert.equal(home.ui.filtersOpen.hidden, true);
+  assert.equal(home.ui.account.hidden, false);
+  home.pick(home.ui.chartList, 'trend');
+  assert.equal(home.ui.filtersOpen.hidden, false);
+  assert.equal(home.ui.account.hidden, true);
+  assert.equal(home.ui.range.value, usageView.state.range);
+  assert.ok(home.ui.fresh.textContent.startsWith(usageView.usage.head.date));
+  home.change(home.ui.range, '30d');
+  assert.deepEqual(home.actions, [['analytics-range', '30d']]);
+  home.update({ ...usageView, state: { ...usageView.state, range: '30d' } }, 'analytics');
+  assert.equal(home.current().exhibit.id, 'trend');
+  assert.equal(home.current().reason, 'filter');
+});
+
+test('old usage numbers say so on their own charts and leave the Home readings as they are', t => {
+  const home = panel(t, { page: 'home' });
+  const states = () => new Map(lap(home).map(e => [e.id, e.items.map(i => i.state)]));
+  home.chart.health(JSON.stringify({ statusLead: 'Updated', statusStrong: 'just now' }), '', '');
+  home.update(homeOf(crowd));
+  home.update(usageView, 'analytics');
+  const before = states();
+  home.chart.health(JSON.stringify({ stale: true, note: 'From 2h ago' }), '', '', 'analytics');
+  const after = states();
+  assert.deepEqual(after.get('trend'), ['cached']);
+  for (const [id, was] of before) if (id.startsWith('home-')) assert.deepEqual(after.get(id), was, id);
+  assert.equal(home.ui.stale.textContent.includes('From 2h ago'), false);
+  home.pick(home.ui.chartList, 'trend');
+  assert.equal(home.ui.stale.textContent, 'From 2h ago');
+});
+
+test('the chart list on Home keeps the services together, ahead of the usage charts', t => {
+  const home = panel(t, { page: 'home' });
+  home.update(homeOf(crowd));
+  const services = rowsOf(home.ui.chartList).map(row => row.name);
+  home.update(usageView, 'analytics');
+  const names = rowsOf(home.ui.chartList).map(row => row.name);
+  const charts = services.filter(name => names.indexOf(name) < names.indexOf('trend'));
+  assert.ok(charts.length > 2);
+  assert.deepEqual(names.slice(0, charts.length), charts);
+  assert.deepEqual(names.slice(charts.length, charts.length + usageCharts.length), usageCharts.map(e => e.label));
+});

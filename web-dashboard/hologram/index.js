@@ -3,6 +3,7 @@ import { panel } from './panel.js';
 import { hourStart, weekdays } from './guides.js';
 import { calibrate } from './calibration.js';
 import { createMotion, nativeBridge } from './pose.js';
+import { sceneOf } from './catalog.js';
 import { createReadings, heatPeak } from './readings.js';
 import { displayRate, frameMeter } from './cadence.js';
 import { manipulation } from './direct.js';
@@ -120,7 +121,6 @@ export function open(page, action) {
     ui.notice.textContent = text;
     if (checking) guide();
   };
-  const scoreFor = show => show?.id === 'models' && show.kind === 'stack' ? 'beams' : show?.kind;
   const sound = soundscape(controls, active, invalidate);
   const direct = manipulation({
     stays: !!metal,
@@ -497,7 +497,7 @@ export function open(page, action) {
     if (!next || ui.after.disabled || (reason !== 'refresh' && !tourStep)) stopTour();
     if (reason === 'exhibit') direct.straighten();
     else if (reason === 'entry' || reason === 'filter') direct.cancel(true);
-    sound.place(scoreFor(next));
+    sound.place(sceneOf(next));
     ui.tour.disabled = !next || ui.after.disabled;
     ui.expand.disabled = !next;
     controls.offer(!!next);
@@ -559,7 +559,7 @@ export function open(page, action) {
     dialog.close();
     if (quiet) quiet.update();
     coverGlass();
-    dispatch(account ? 'details' : 'inspect', account);
+    dispatch(account ? 'details' : 'inspect', account ?? chart?.page);
   }
 
   const readings = createReadings(page, controls, {

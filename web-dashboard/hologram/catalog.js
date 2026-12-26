@@ -305,6 +305,20 @@ const charts = new Map([
   ['heat', ['heat', 'tokens', 'USD']], ['daily', ['stack', 'USD']],
   ['quota', ['columns', '%']],
 ]);
+export const sceneOf = chart => chart?.id === 'models' && chart.kind === 'stack' ? 'beams' : chart?.kind;
+
+export function inTurn(exhibits) {
+  const scenes = new Map();
+  for (const chart of exhibits) scenes.set(sceneOf(chart), [...scenes.get(sceneOf(chart)) ?? [], chart]);
+  return [...scenes.values()]
+    .flatMap((shown, scene) => shown.map((chart, i) => ({ chart, scene, turn: i ? i / shown.length : -1 })))
+    .sort((a, b) => a.turn - b.turn || a.scene - b.scene)
+    .map(({ chart }) => chart);
+}
+
+export const joinsHome = chart => chart.items.length > 0
+  && (chart.id === 'info-agenda' || charts.has(chart.id) && chart.id !== 'quota');
+
 const states = new Set(['measured', 'projected', 'over', 'partial', 'cached', 'unavailable']);
 const blockFields = new Set(['version', 'snapshot', 'exhibits', 'recentKeys']);
 const chartFields = new Set(['id', 'label', 'kind', 'unit', 'max', 'note', 'items']);
