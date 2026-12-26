@@ -1286,6 +1286,7 @@ mod tests {
             std::fs::set_permissions(&list, allowed).unwrap();
         }
         assert!(matches!(answer, Err(Refusal::Failed)), "{answer:?}");
+        println!("the account list refused: {text:?}");
         let of_the_removal: Vec<&str> = text
             .lines()
             .filter(|line| line.contains("the removal failed"))
