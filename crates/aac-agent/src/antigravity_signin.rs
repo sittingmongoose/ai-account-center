@@ -247,10 +247,13 @@ impl SignIn {
     ) -> Result<Option<Remark>, ErrorCode> {
         let unreadable = ErrorCode::AgyLoginsUnreadable;
         let row = reading.login.as_deref();
-        let folder = match row.and_then(|location| location.strip_prefix("t3:")) {
-            Some(folder) => Some(t3::login_folder(&self.home, folder)),
-            None => t3::unconfirmed_folder_of(&self.home, &account.email, &account.identity),
-        };
+        let chosen = row
+            .and_then(|location| location.strip_prefix("t3:"))
+            .map(str::to_owned)
+            .or_else(|| t3::unconfirmed_folder_of(&self.home, &account.email, &account.identity));
+        let folder = chosen
+            .as_deref()
+            .map(|folder| t3::login_folder(&self.home, folder));
         let saved = match row {
             Some(location) => location.starts_with("saved:"),
             None => {
@@ -267,7 +270,9 @@ impl SignIn {
         let mut renewed = None;
         if let Some(folder) = &folder {
             replace_token(folder, &account.email, staged)?;
-            account.remember(&self.home);
+            if let Some(place) = &chosen {
+                account.remember(&self.home, place);
+            }
             renewed = Some("t3:");
         } else if saved {
             renew_saved(&self.ccs, &account.identity, identity, credential)?;
@@ -276,8 +281,12 @@ impl SignIn {
         let mut agy_left = false;
         if native == Ok(true) {
             match replace_token(&self.home.join(NATIVE_FOLDER), &account.email, staged) {
-                Ok(()) if row == Some("native") => renewed = Some("native"),
-                Ok(()) => {}
+                Ok(()) => {
+                    account.remember(&self.home, t3::NATIVE_PLACE);
+                    if row == Some("native") {
+                        renewed = Some("native");
+                    }
+                }
                 Err(code) if renewed.is_none() => return Err(code),
                 Err(_) => agy_left = true,
             }

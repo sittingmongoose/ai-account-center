@@ -18,6 +18,7 @@ use std::{
 };
 
 const HOMES: &str = ".t3/userdata/providers/antigravity";
+pub(crate) const NATIVE_PLACE: &str = "native";
 const TOKEN: &str = "antigravity-acp/antigravity-oauth-token";
 const PROOFS: &str = "antigravity-t3-identities.json";
 const PROOFS_LOCK: &str = "antigravity-t3-identities.lock";
@@ -72,9 +73,13 @@ impl IdentityTransport for GoogleUserinfo {
 }
 
 struct Login {
-    folder: Option<String>,
+    place: String,
     raw: Vec<u8>,
     value: Value,
+}
+
+fn key_for(place: &str, grant: &str) -> String {
+    sha256_hex(format!("antigravity-t3:{place}:{grant}"))
 }
 
 fn access_digest(access: &str) -> String {
@@ -86,14 +91,13 @@ impl Login {
         agy_native(&self.value).filter(|credential| !credential.refresh.is_empty())
     }
 
-    fn place(&self) -> &str {
-        self.folder.as_deref().unwrap_or("native")
+    fn t3_folder(&self) -> Option<&str> {
+        (self.place != NATIVE_PLACE).then_some(self.place.as_str())
     }
 
     fn key(&self) -> Option<String> {
-        let place = self.place();
         self.credential()
-            .map(|credential| sha256_hex(format!("antigravity-t3:{place}:{}", credential.refresh)))
+            .map(|credential| key_for(&self.place, &credential.refresh))
     }
 
     fn email(&self) -> Option<String> {
@@ -174,7 +178,7 @@ fn logins(home: &Path, tracker: &mut ReadTracker) -> Vec<Login> {
             }
             Ok(raw) => match decode_strict_json_object(&raw) {
                 Some(value) => found.push(Login {
-                    folder: Some(folder),
+                    place: folder,
                     raw,
                     value,
                 }),
@@ -189,7 +193,7 @@ fn logins(home: &Path, tracker: &mut ReadTracker) -> Vec<Login> {
         && let Some(value) = decode_strict_json_object(&raw)
     {
         found.push(Login {
-            folder: None,
+            place: NATIVE_PLACE.to_owned(),
             raw,
             value,
         });
@@ -200,7 +204,7 @@ fn logins(home: &Path, tracker: &mut ReadTracker) -> Vec<Login> {
 pub(crate) fn native_confirmed(home: &Path, now_ms: f64) -> Option<(String, String, String)> {
     let raw = strict_read(home, Path::new(AGY_NATIVE), 16_384).ok()?;
     let login = Login {
-        folder: None,
+        place: NATIVE_PLACE.to_owned(),
         value: decode_strict_json_object(&raw)?,
         raw,
     };
@@ -243,7 +247,7 @@ pub(crate) fn native_login(home: &Path, env: &SpecialEnv<'_>) -> NativeLogin {
         return NativeLogin::NotALogin;
     };
     let login = Login {
-        folder: None,
+        place: NATIVE_PLACE.to_owned(),
         value,
         raw: raw.clone(),
     };
@@ -617,26 +621,31 @@ pub(crate) struct Account {
     pub(crate) subject: String,
     pub(crate) identity: String,
     pub(crate) verified_at: String,
-    proof: (String, Proof),
+    grant: String,
+    proof: Proof,
 }
 
 impl Account {
-    pub(crate) fn remember(&self, home: &Path) {
+    /// Keeps the answer this sign-in took for one place its login was written to: T3's folder by
+    /// its name, agy's own login as [`NATIVE_PLACE`].
+    pub(crate) fn remember(&self, home: &Path, place: &str) {
         let at_ms = now_unix_secs(None) * 1000.0;
-        merge_answers(home, vec![self.proof.clone()], Vec::new(), at_ms);
+        let verified = vec![(key_for(place, &self.grant), self.proof.clone())];
+        merge_answers(home, verified, Vec::new(), at_ms);
     }
 }
 
 pub(crate) async fn account_of(home: &Path, env: &SpecialEnv<'_>, raw: &[u8]) -> Option<Account> {
     let login = Login {
-        folder: None,
+        place: NATIVE_PLACE.to_owned(),
         raw: raw.to_vec(),
         value: decode_strict_json_object(raw)?,
     };
     let now_ms = now_unix_secs(env.now_secs) * 1000.0;
     let proofs = read_proofs(home).unwrap_or_default();
-    let (key, proof) = match login.proof(&proofs, now_ms) {
-        Some(proof) => (login.key()?, proof.clone()),
+    let grant = login.credential()?.refresh.clone();
+    let proof = match login.proof(&proofs, now_ms) {
+        Some(proof) => proof.clone(),
         None => {
             let google = GoogleUserinfo;
             let transport: &dyn IdentityTransport = env.identity.unwrap_or(&google);
@@ -648,7 +657,7 @@ pub(crate) async fn account_of(home: &Path, env: &SpecialEnv<'_>, raw: &[u8]) ->
             .await
             .ok()?;
             match verdict {
-                Verdict::Proved(key, proof) => (key, proof),
+                Verdict::Proved(_, proof) => proof,
                 _ => return None,
             }
         }
@@ -659,7 +668,8 @@ pub(crate) async fn account_of(home: &Path, env: &SpecialEnv<'_>, raw: &[u8]) ->
         subject: proof.subject.clone(),
         identity,
         verified_at: proof.verified_at.clone(),
-        proof: (key, proof),
+        grant,
+        proof,
     })
 }
 
@@ -671,12 +681,12 @@ pub(crate) fn login_folder(home: &Path, folder: &str) -> PathBuf {
     home.join(HOMES).join(folder).join("antigravity-acp")
 }
 
-pub(crate) fn unconfirmed_folder_of(home: &Path, email: &str, identity: &str) -> Option<PathBuf> {
+pub(crate) fn unconfirmed_folder_of(home: &Path, email: &str, identity: &str) -> Option<String> {
     let proofs = read_proofs(home).ok()?;
     logins(home, &mut ReadTracker::default())
         .into_iter()
         .filter(|login| {
-            login.folder.is_some()
+            login.t3_folder().is_some()
                 && login.credential().is_some()
                 && login.email().as_deref() == Some(email)
         })
@@ -687,14 +697,14 @@ pub(crate) fn unconfirmed_folder_of(home: &Path, email: &str, identity: &str) ->
                 .and_then(|proof| {
                     agy_identity(Some(&json!(proof.email)), Some(&json!(proof.subject)))
                 });
-            let folder = login.folder?;
+            let folder = login.t3_folder()?.to_owned();
             match confirmed_as {
                 Some((_, key)) if key != identity => None,
                 confirmed => Some(((confirmed.is_none(), locator(&folder)), folder)),
             }
         })
         .min()
-        .map(|(_, folder)| login_folder(home, &folder))
+        .map(|(_, folder)| folder)
 }
 
 pub(super) fn candidates(
@@ -713,7 +723,7 @@ pub(super) fn candidates(
     let now_ms = now_unix_secs(env.now_secs) * 1000.0;
     let mut out = Vec::new();
     for login in found {
-        let Some(folder) = login.folder.clone() else {
+        let Some(folder) = login.t3_folder().map(str::to_owned) else {
             continue;
         };
         let (Some(mut credential), Some(proof)) =
