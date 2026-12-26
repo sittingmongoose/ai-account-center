@@ -1425,10 +1425,18 @@ private struct TrayTable: Decodable {
   let usage: [UsageCase]
 
   static func read() throws -> TrayTable {
+    return try JSONDecoder().decode(TrayTable.self, from: try data())
+  }
+
+  static func data() throws -> Data {
     let root = URL(fileURLWithPath: #filePath)
       .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-    return try JSONDecoder().decode(TrayTable.self,
-      from: Data(contentsOf: root.appendingPathComponent("tests/fixtures/tray-shared-rows.json")))
+    return try Data(contentsOf: root.appendingPathComponent("tests/fixtures/tray-shared-rows.json"))
+  }
+
+  static func object(_ name: String) throws -> [String: Any] {
+    let raw = try JSONSerialization.jsonObject(with: try data()) as? [String: Any]
+    return ((raw?["rows"] as? [String: Any])?[name] as? [String: Any]) ?? [:]
   }
 }
 
@@ -1507,6 +1515,22 @@ private func checkSharedTrayTable() throws {
   }
   for line in different { print("DIFF \(line)") }
   try expect(different.isEmpty, "The tray differs from the shared table:\n" + different.joined(separator: "\n"))
+
+  func groupWord(_ row: [String: Any]) throws -> String {
+    let datum = try JSONSerialization.data(withJSONObject: [
+      "schemaVersion": 1, "updatedAt": table.now, "accounts": [row],
+    ])
+    return try JSONDecoder().decode(AccountDashboard.self, from: datum).providerGroups.first?.statusLabel ?? ""
+  }
+  var refusedKey = try TrayTable.object("muse-signed-out")
+  refusedKey["badge"] = "New key needed"
+  let refusedWord = try groupWord(refusedKey)
+  try expect(refusedWord == "New key needed", "a refused key's group shows \(refusedWord)")
+  var realSignIn = try TrayTable.object("muse-signed-out")
+  realSignIn["badge"] = NSNull()
+  let signInWord = try groupWord(realSignIn)
+  try expect(signInWord == "Sign-in needed", "a real sign-in's group shows \(signInWord)")
+  print("mac tray badges: a refused key reads New key needed, a real sign-in Sign-in needed")
 }
 
 private func checkCompactList() throws {
