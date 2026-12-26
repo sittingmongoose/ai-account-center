@@ -1160,7 +1160,7 @@ mod tests {
             identity: Some(google),
             ..SpecialEnv::default()
         };
-        crate::failover_special::prepare("antigravity", &world.home, &env).await;
+        crate::failover_special::prepare("antigravity", &world.home, &world.ccs, &env).await;
         let found = inventory_with("antigravity", &world.home, "ubuntu", Some(&world.ccs), &env);
         antigravity_logins_of(&found.candidates, &identity()).len()
     }

@@ -56,6 +56,20 @@ impl Entry {
     pub(crate) fn has_relay(&self) -> bool {
         self.relay != self.cli
     }
+
+    /// Which program holds this job's place, as far as this computer can say: the front door's
+    /// while the login is being installed, the owner's otherwise, and nothing when a record
+    /// that says it installs names no front door. One answer for the reader that leaves a
+    /// record alone, the reader that counts the jobs that surely run and the cancel that ends
+    /// one.
+    pub fn holder(&self) -> Whereabouts {
+        let owner = if self.install_pending {
+            self.front_door.as_ref()
+        } else {
+            Some(&self.owner)
+        };
+        owner.map_or(Whereabouts::NotTheProgram, ProcessMark::whereabouts)
+    }
 }
 
 #[derive(Deserialize)]
@@ -249,7 +263,7 @@ impl Journal {
         self.recover(now_ms);
         self.entries()
             .into_iter()
-            .filter(|entry| !entry.finished())
+            .filter(|entry| !entry.finished() && entry.holder() == Whereabouts::TheProgram)
             .collect()
     }
 
@@ -261,12 +275,7 @@ impl Journal {
             if entry.finished() {
                 continue;
             }
-            let owner = if entry.install_pending {
-                entry.front_door.as_ref()
-            } else {
-                Some(&entry.owner)
-            };
-            if owner.is_some_and(|owner| owner.whereabouts() != Whereabouts::NotTheProgram) {
+            if entry.holder() != Whereabouts::NotTheProgram {
                 continue;
             }
             kill_stray(&self.root, &entry);
@@ -285,6 +294,24 @@ impl Journal {
             entry.install_pending = false;
             let _ = self.record(&entry);
         }
+    }
+
+    /// Close a record this computer cannot tell apart from another program, so the page stops
+    /// saying it waits. No program is signalled and the job says so.
+    pub fn close_unended(&self, entry: &Entry, now_ms: i64) -> Result<Value, Failure> {
+        let mut entry = entry.clone();
+        entry.job["state"] = json!(State::Cancelled.word());
+        entry.job["verification"] = Value::Null;
+        entry.job["error"] = json!({
+            "code": ErrorCode::EndUnconfirmed.word(),
+            "message": ErrorCode::EndUnconfirmed.message(),
+        });
+        entry.job["updatedAt"] = json!(crate::signin_session::jobs::iso(now_ms));
+        entry.finished_at = Some(now_ms);
+        entry.install_pending = false;
+        entry.cancel_requested = true;
+        self.record(&entry)?;
+        Ok(json!({ "job": entry.job }))
     }
 
     /// Prune finished entries past the retention (the runner's ten minutes).

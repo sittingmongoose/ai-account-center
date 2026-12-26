@@ -419,6 +419,10 @@ fn cancel(journal: &Journal, job_id: &str) -> Result<Value, Failure> {
     if entry.finished() {
         return Ok(json!({"cancelled": false, "job": entry.job}));
     }
+    if entry.holder() == Whereabouts::CannotTell {
+        let closed = journal.close_unended(&entry, now_ms())?;
+        return Ok(json!({"cancelled": true, "job": closed["job"].clone()}));
+    }
     #[cfg(unix)]
     {
         kill_and_verify(journal, &entry);
@@ -501,12 +505,7 @@ fn linux_children(_pid: u32) -> Vec<u32> {
 }
 
 fn holds_the_provider(entry: &Entry) -> bool {
-    entry
-        .front_door
-        .as_ref()
-        .filter(|_| entry.install_pending)
-        .or(Some(&entry.owner))
-        .is_some_and(|owner| owner.whereabouts() == Whereabouts::TheProgram)
+    entry.holder() == Whereabouts::TheProgram
 }
 
 /// Run one interactive session, journaling every state change and forwarding each job
@@ -996,6 +995,164 @@ mod tests {
                 );
             }
         });
+    }
+
+    #[cfg(target_os = "linux")]
+    fn a_record_that_names_no_start_time() -> aac_files::profile_writes::ProcessMark {
+        aac_files::profile_writes::ProcessMark {
+            process_start: None,
+            ..aac_files::profile_writes::ProcessMark::of(std::process::id())
+        }
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn records_that_cannot_be_told_apart_refuse_no_sign_in() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let dir = private_dir();
+            let journal = Journal::open(dir.path()).unwrap();
+            for id in [
+                "job_0000000000000001",
+                "job_0000000000000002",
+                "job_0000000000000003",
+            ] {
+                record(&journal, id, a_record_that_names_no_start_time());
+            }
+            assert_eq!(
+                journal.running(now_ms()).len(),
+                0,
+                "a record nobody can tell apart is no job that runs"
+            );
+            let (_stop, mut controls) = tokio::sync::mpsc::unbounded_channel();
+            let (progress, _events) = tokio::sync::mpsc::unbounded_channel();
+            let answer = run_session(
+                spec(),
+                dir.path().to_path_buf(),
+                None,
+                None,
+                &mut controls,
+                progress,
+            )
+            .await
+            .unwrap();
+            assert_ne!(
+                answer.0["conflict"]["code"], "too_many_jobs",
+                "three records nobody can tell apart refuse no sign-in: {:?}",
+                answer.0
+            );
+        });
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn sign_ins_that_surely_run_refuse_the_fourth() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let dir = private_dir();
+            let journal = Journal::open(dir.path()).unwrap();
+            let running = aac_files::profile_writes::ProcessMark::of(std::process::id());
+            for id in [
+                "job_0000000000000001",
+                "job_0000000000000002",
+                "job_0000000000000003",
+            ] {
+                record(&journal, id, running.clone());
+            }
+            assert_eq!(
+                journal.running(now_ms()).len(),
+                3,
+                "three records that surely run are three jobs"
+            );
+            let (_stop, mut controls) = tokio::sync::mpsc::unbounded_channel();
+            let (progress, _events) = tokio::sync::mpsc::unbounded_channel();
+            let answer = run_session(
+                spec(),
+                dir.path().to_path_buf(),
+                None,
+                None,
+                &mut controls,
+                progress,
+            )
+            .await
+            .unwrap();
+            assert_eq!(
+                answer.0["conflict"]["code"], "too_many_jobs",
+                "three sign-ins that surely run refuse the fourth: {:?}",
+                answer.0
+            );
+        });
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn cancel_closes_a_record_it_cannot_tell_apart_and_ends_no_program() {
+        let dir = private_dir();
+        let journal = Journal::open(dir.path()).unwrap();
+        record(
+            &journal,
+            "job_0000000000000001",
+            a_record_that_names_no_start_time(),
+        );
+
+        let answer = one_shot(Action::Cancel {
+            job_id: "job_0000000000000001".into(),
+            ccs: dir.path().to_path_buf(),
+        })
+        .unwrap();
+
+        assert_eq!(answer["cancelled"], true, "{answer}");
+        assert_eq!(answer["job"]["state"], "cancelled", "{answer}");
+        assert_eq!(
+            answer["job"]["error"]["code"], "end_unconfirmed",
+            "{answer}"
+        );
+        assert_eq!(
+            answer["job"]["error"]["message"],
+            "AAC can't tell whether it still runs; it was not ended.",
+            "{answer}"
+        );
+        let listed = journal.list(now_ms());
+        assert!(
+            listed["jobs"].as_array().is_some_and(Vec::is_empty),
+            "the page stops saying it waits: {listed}"
+        );
+        assert_eq!(
+            listed["ended"].as_array().map(Vec::len),
+            Some(1),
+            "the record is closed: {listed}"
+        );
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn cancel_leaves_a_record_that_surely_runs_to_its_owner() {
+        let dir = private_dir();
+        let journal = Journal::open(dir.path()).unwrap();
+        record(
+            &journal,
+            "job_0000000000000001",
+            aac_files::profile_writes::ProcessMark::of(std::process::id()),
+        );
+
+        let answer = one_shot(Action::Cancel {
+            job_id: "job_0000000000000001".into(),
+            ccs: dir.path().to_path_buf(),
+        })
+        .unwrap();
+
+        assert_eq!(answer["cancelled"], true, "{answer}");
+        assert_eq!(
+            answer["job"]["state"], "waiting",
+            "a record that surely runs is ended by the owner that holds it: {answer}"
+        );
+        assert_eq!(answer["job"]["error"], Value::Null, "{answer}");
     }
 
     #[test]

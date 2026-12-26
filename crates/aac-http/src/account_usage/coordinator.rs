@@ -5525,5 +5525,33 @@ mod tests {
                 "{field}: another account's row is untouched: {other_row}"
             );
         }
+
+        let mut beside_a_login = confirmed.clone();
+        beside_a_login["unconfirmedSelectors"] = json!(["discover"]);
+        {
+            let mut s = state.lock().unwrap_or_else(|e| e.into_inner());
+            s.now += 15.0 * 60_000.0;
+            s.inventories
+                .insert("antigravity".to_owned(), beside_a_login);
+        }
+        let unconfirmed_row = coordinator.collect(&target, &template).await;
+        assert!(
+            unconfirmed_row["windows"]
+                .as_array()
+                .is_none_or(|windows| windows.is_empty()),
+            "a login the tool found but did not confirm leaves no numbers in the row: {unconfirmed_row}"
+        );
+        {
+            let mut s = state.lock().unwrap_or_else(|e| e.into_inner());
+            s.now += 15.0 * 60_000.0;
+            s.inventories
+                .insert("antigravity".to_owned(), confirmed.clone());
+        }
+        let confirmed_row = coordinator.collect(&target, &template).await;
+        assert_eq!(
+            confirmed_row["windows"][0]["usedPercent"], 25.0,
+            "the same login, confirmed, fills the row: the row differs with and without \
+             unconfirmedSelectors: {confirmed_row}"
+        );
     }
 }
