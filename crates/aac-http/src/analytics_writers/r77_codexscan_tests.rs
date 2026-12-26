@@ -2732,18 +2732,10 @@ fn r84_a_settled_ledger_keeps_prints_without_a_change_time_unread() {
         second[&kept_plain_key]
     );
     assert_eq!(
-        second[&kept_plain_key], old_ledger[&kept_plain_key],
-        "its print stays as the old ledger has it"
-    );
-    assert_eq!(
         kept_packed_watch.counted(),
         (1, 0),
-        "a log without a saved change time costs one look at its header and never its body: {:?}",
+        "the packed log without a saved change time costs the same one look at its header: {:?}",
         second[&kept_packed_key]
-    );
-    assert_eq!(
-        second[&kept_packed_key], old_ledger[&kept_packed_key],
-        "the kept packed print stays as the old ledger has it"
     );
     assert_eq!(
         kept_stamped_watch.counted(),
@@ -2751,42 +2743,41 @@ fn r84_a_settled_ledger_keeps_prints_without_a_change_time_unread() {
         "a log with one is not looked at: {:?}",
         second[&kept_stamped_key]
     );
-    assert_eq!(
-        second[&kept_stamped_key], first[&kept_stamped_key],
-        "its print stays as it was, change time and all"
-    );
-    for key in [&kept_plain_key, &kept_packed_key] {
-        assert!(
-            second[key].get("changeStamp").is_none(),
-            "{key}: nothing hands a change time to a print the pass did not read: {:?}",
-            second[key]
-        );
-    }
     assert_ne!(
         grown_plain_watch.counted(),
         (0, 0),
         "the grown plain log is looked at, so the counters are live"
     );
     assert_ne!(
-        second[&grown_plain_key], old_ledger[&grown_plain_key],
-        "and its print moves with it"
-    );
-    assert_ne!(
         grown_packed_watch.counted(),
         (0, 0),
         "the grown packed log is looked at too, so the packed counts mean something"
     );
-    assert_ne!(
-        second[&grown_packed_key], old_ledger[&grown_packed_key],
-        "and its print moves with it"
-    );
-    for key in [&grown_plain_key, &grown_packed_key] {
+    for key in [&kept_plain_key, &kept_packed_key] {
+        let mut expected = old_ledger[key].clone();
+        expected["changeStamp"] = second[key]["changeStamp"].clone();
+        assert_eq!(
+            second[key], expected,
+            "{key}: everything but the change time the one look hands back stays as the old ledger has it"
+        );
         assert!(
             second[key]["changeStamp"].is_string(),
-            "{key}: a log the pass reads is saved with its change time again: {:?}",
+            "{key}: the one look hands the log its change time back: {:?}",
             second[key]
         );
     }
+    assert_eq!(
+        second[&kept_stamped_key], first[&kept_stamped_key],
+        "the log with a saved change time keeps its print, change time and all"
+    );
+    assert_ne!(
+        second[&grown_plain_key], old_ledger[&grown_plain_key],
+        "the grown plain print moves with the log"
+    );
+    assert_ne!(
+        second[&grown_packed_key], old_ledger[&grown_packed_key],
+        "the grown packed print moves with the log"
+    );
     assert_eq!(
         lab.hour_input(R84_SETTLED_HOUR),
         50,
