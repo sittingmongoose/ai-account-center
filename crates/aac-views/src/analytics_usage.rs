@@ -1626,8 +1626,6 @@ pub type ByProvider<T> = HashMap<String, T>;
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-
     fn priced() -> Rate {
         Rate {
             input: 4.0,

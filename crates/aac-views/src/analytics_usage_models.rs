@@ -1578,7 +1578,7 @@ mod card_tests {
 
     #[test]
     fn the_order_of_the_parts_does_not_change_the_price_or_the_words() {
-        let rows = vec![
+        let rows = [
             row_of(at("2026-11-28T12:00:00Z"), 0, Some(0), TOKENS, Some(4.0)),
             row_of(at("2026-12-10T12:00:00Z"), 0, Some(1), TOKENS, Some(8.0)),
             row_of(at("2026-12-11T12:00:00Z"), 1, Some(0), TOKENS, Some(8.0)),
