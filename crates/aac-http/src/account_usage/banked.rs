@@ -130,7 +130,7 @@ pub(crate) fn carried(record: Option<&Value>) -> Option<Value> {
 
 fn iso(ms: i64) -> Option<String> {
     chrono::DateTime::from_timestamp_millis(ms)
-        .map(|at| at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
+        .map(|at| at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true))
 }
 
 /// The record of one account that has never been saved, so a list can be kept before its usage is.
@@ -420,7 +420,7 @@ mod tests {
         assert_eq!(windows[1]["label"], "Weekly reset");
         assert_eq!(windows[1]["clears"], json!(["weekly"]));
         assert_eq!(windows[1]["claimable"], true);
-        assert_eq!(windows[1]["expiresAt"], "2027-01-22T08:00:00Z");
+        assert_eq!(windows[1]["expiresAt"], "2027-01-22T08:00:00.000Z");
         assert_eq!(windows[1]["sampledAt"], iso(READ_AT).expect("iso").as_str());
         assert_eq!(windows[2]["key"], "banked_resets_2");
         assert_eq!(windows[2]["reason"], "usage-below-threshold");
