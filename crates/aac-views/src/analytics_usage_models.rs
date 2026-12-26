@@ -1628,7 +1628,13 @@ mod card_tests {
 
     #[test]
     fn a_model_on_the_stand_in_alone_keeps_its_stand_in_price() {
-        let rows = [row_of(at("2026-12-10T12:00:00Z"), 0, None, TOKENS, None)];
+        let rows = [row_of(
+            at("2026-12-10T12:00:00Z"),
+            0,
+            None,
+            TOKENS,
+            Some(8.0),
+        )];
         let (card, text) = card_of(&["antigravity"], &[], &rows, facts_on_the_stand_in());
         assert!(card.rate.is_none(), "{text}");
         assert!(
@@ -1661,6 +1667,31 @@ mod card_tests {
             "{text}"
         );
         assert!(!text.contains("no logged cost"), "{text}");
+    }
+
+    #[test]
+    fn a_stand_in_tool_beside_a_listed_one_says_the_price_was_logged() {
+        let rows = [
+            row_of(at("2026-12-10T12:00:00Z"), 0, None, TOKENS, Some(8.0)),
+            row_of(at("2026-12-11T12:00:00Z"), 1, Some(0), TOKENS, Some(4.0)),
+        ];
+        let (card, text) = card_of(
+            &["antigravity", "omp"],
+            &["vivgrid"],
+            &rows,
+            facts_of(&[("vivgrid", 1.0, "fallback")]),
+        );
+        assert_eq!(
+            card.rate.as_ref().expect("the listed price").input,
+            4.0,
+            "{text}"
+        );
+        assert!(
+            text.contains(
+                "Some of its usage has no listed price; that cost was logged with the usage."
+            ),
+            "{text}"
+        );
     }
 
     fn saved_model(
@@ -1727,7 +1758,7 @@ mod card_tests {
     fn a_part_with_no_listed_price_and_no_logged_cost_says_it_is_not_logged() {
         let (card, text) = card_of_saved(vec![
             saved_model("antigravity", saved_rates(), Some(8.0)),
-            saved_model("omp", ::serde_json::Value::Null, None),
+            saved_model("claude", ::serde_json::Value::Null, None),
         ]);
         assert_eq!(card.rate.as_ref().expect("the listed price").input, 4.0);
         assert!(
@@ -1737,22 +1768,6 @@ mod card_tests {
             "{text}"
         );
         assert!(!text.contains("that cost was logged"), "{text}");
-    }
-
-    #[test]
-    fn a_second_hour_with_no_listed_price_and_no_logged_cost_says_it_is_not_logged() {
-        let (card, text) = card_of_saved(vec![
-            saved_model("antigravity", saved_rates(), Some(8.0)),
-            saved_model("antigravity", ::serde_json::Value::Null, None),
-            saved_model("omp", saved_rates(), Some(8.0)),
-        ]);
-        assert_eq!(card.rate.as_ref().expect("the listed price").input, 4.0);
-        assert!(
-            text.contains(
-                "Some of its usage has no listed price and no logged cost, so it is not logged."
-            ),
-            "{text}"
-        );
     }
 
     #[test]
