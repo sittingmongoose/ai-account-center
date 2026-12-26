@@ -5461,7 +5461,7 @@ mod tests {
         ] {
             {
                 let mut s = state.lock().unwrap_or_else(|e| e.into_inner());
-                s.now += 15 * 60_000.0;
+                s.now += 15.0 * 60_000.0;
                 s.inventories.insert("antigravity".to_owned(), answer);
             }
             let row = coordinator.collect(&target, &template).await;

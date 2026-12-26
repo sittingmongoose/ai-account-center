@@ -580,11 +580,16 @@ impl ProcessMark {
         }
     }
 
-    /// Which program holds this mark's number now, as far as this computer can say. A record too
-    /// old to name the program is `CannotTell`, never the program: ending a group is decided on
-    /// `TheProgram` alone, waiting and holding a job on everything but `NotTheProgram`.
+    /// Which program holds this mark's number now, as far as this computer can say. A record that
+    /// carries neither a start time nor a boot is one an earlier version wrote about a program
+    /// that has since gone: it names nothing, so it is never the program and never holds a job.
+    /// A record of this version whose start time could not be read is `CannotTell`: it may be the
+    /// program, and ending a group is decided on `TheProgram` alone.
     pub fn whereabouts(&self) -> Whereabouts {
-        if !i32::try_from(self.pid).is_ok_and(|pid| pid > 0) || crate::process::is_dead(self.pid) {
+        if !i32::try_from(self.pid).is_ok_and(|pid| pid > 0)
+            || crate::process::is_dead(self.pid)
+            || (self.process_start.is_none() && self.boot_id.is_none())
+        {
             return Whereabouts::NotTheProgram;
         }
         let now = Self::of(self.pid);
@@ -1945,10 +1950,19 @@ mod tests {
         );
         let mut older = mark.clone();
         older.process_start = None;
+        older.boot_id = None;
         assert_eq!(
             older.whereabouts(),
+            Whereabouts::NotTheProgram,
+            "a record from before marks carried start times names nothing, so it ends nothing"
+        );
+        let mut unread = mark.clone();
+        unread.process_start = None;
+        unread.boot_id = Some("00000000-0000-0000-0000-000000000000".to_owned());
+        assert_eq!(
+            unread.whereabouts(),
             Whereabouts::CannotTell,
-            "a mark from before the update cannot say which program holds the number"
+            "a mark of this version whose start time could not be read may still be the program"
         );
         let _ = child.kill();
         let _ = child.wait();

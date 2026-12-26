@@ -1199,23 +1199,53 @@ mod tests {
             aac_files::profile_staging::SignInTool::Antigravity,
         )
         .join(format!("alpha-{job}"));
-        let member = a_group_whose_first_program_ended(dir.path(), Some(&home));
+        let (group, mut leader) = a_group_whose_first_program_runs(dir.path(), &home);
         let mut stray = entry(job, "waiting", std::process::id(), None);
         stray.job["provider"] = json!("antigravity");
-        stray.relay = Some(a_mark_with_no_start_time(member.pid));
+        stray.relay = Some(a_mark_with_no_start_time(group));
         kill_stray(dir.path(), &stray);
 
-        let left_running = alive_after(member.pid, std::time::Duration::from_secs(5));
-        if left_running {
-            crate::signin_session::process::signal_group(
-                member.group,
-                nix::sys::signal::Signal::SIGKILL,
-            );
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while crate::signin_session::process::group_alive(group)
+            && std::time::Instant::now() < deadline
+        {
+            std::thread::sleep(std::time::Duration::from_millis(20));
         }
+        let left_running = crate::signin_session::process::group_alive(group);
+        if left_running {
+            crate::signin_session::process::signal_group(group, nix::sys::signal::Signal::SIGKILL);
+        }
+        let _ = leader.wait();
         assert!(
             !left_running,
-            "a mark that names no start time is ended when its group names this job's home: {} still runs",
-            member.pid
+            "a mark that names no start time is ended when its group names this job's home: {group} still runs"
         );
+    }
+
+    #[cfg(target_os = "linux")]
+    fn a_group_whose_first_program_runs(root: &Path, staged: &Path) -> (u32, std::process::Child) {
+        use std::fs;
+        use std::os::unix::process::CommandExt;
+        let pid_file = root.join("running-member");
+        fs::create_dir_all(staged).expect("the staged folder");
+        let mut leader = std::process::Command::new("/bin/sh");
+        leader
+            .env("HOME", staged)
+            .arg("-c")
+            .arg("sleep 120 & echo $! > \"$1\"; sleep 120")
+            .arg("sh")
+            .arg(&pid_file)
+            .process_group(0);
+        let running = leader.spawn().expect("the recorded program");
+        let group = running.id();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !pid_file.exists() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(
+            pid_file.exists(),
+            "the recorded program\'s group still holds a program"
+        );
+        (group, running)
     }
 }
