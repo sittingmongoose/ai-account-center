@@ -3830,3 +3830,478 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod rev1_cases {
+    #![allow(clippy::unwrap_used)]
+    use super::storage::{NewSession, sha};
+    use super::{policy::Connection, policy::Network, *};
+    use aac_test_support::tempfile;
+
+    struct Bench {
+        home: tempfile::TempDir,
+        auth: DashboardAuth,
+        connection: Connection,
+    }
+
+    fn bench() -> Bench {
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path().canonicalize().unwrap();
+        let auth = DashboardAuth::open_with(root, Overrides::default(), 4, false).unwrap();
+        let connection =
+            Network::default().connection(&HeaderMap::new(), "127.0.0.1".parse().unwrap(), false);
+        Bench {
+            home,
+            auth,
+            connection,
+        }
+    }
+
+    impl Bench {
+        fn sign_in(&self, remember: bool, days: i64, at: i64) -> String {
+            let mut runtime = self.auth.0.runtime.lock().unwrap();
+            let AuthRuntime {
+                files, sessions, ..
+            } = &mut *runtime;
+            let (id, _) = sessions
+                .start(
+                    files,
+                    NewSession {
+                        prior: None,
+                        username: "fixture-admin",
+                        remember: Some(remember),
+                        connection: &self.connection,
+                        days,
+                        at,
+                    },
+                )
+                .unwrap();
+            sha(&id)
+        }
+
+        fn present(&self, key: &str, at: i64) -> bool {
+            self.auth
+                .0
+                .runtime
+                .lock()
+                .unwrap()
+                .sessions
+                .read_record(key, &self.connection, at)
+                .is_some()
+        }
+    }
+
+    fn clock_case(set_back: i64) -> (bool, bool) {
+        let b = bench();
+        let t = now();
+        let remembered = b.sign_in(true, 7, t - 2 * 3_600_000);
+        for i in 0..499 {
+            b.sign_in(false, 7, t - 1000 + i);
+        }
+        let signer = b.sign_in(false, 7, t - set_back);
+        (b.present(&remembered, t), b.present(&signer, t))
+    }
+
+    #[test]
+    fn rev1_clock_set_back_one_hour_keeps_the_remembered() {
+        let (remembered, signer) = clock_case(3_600_000);
+        assert!(
+            remembered,
+            "remembered browser dropped while 499 not-remembered are there"
+        );
+        assert!(signer, "signer dropped");
+    }
+
+    #[test]
+    fn rev1_clock_right_keeps_the_remembered() {
+        let (remembered, signer) = clock_case(0);
+        assert!(remembered, "remembered browser dropped");
+        assert!(signer, "signer dropped");
+    }
+
+    fn signer_case(set_back: i64) -> bool {
+        let b = bench();
+        let t = now();
+        for i in 0..500 {
+            b.sign_in(true, 7, t - 1000 + i);
+        }
+        let signer = b.sign_in(false, 7, t - set_back);
+        b.present(&signer, t - set_back)
+    }
+
+    #[test]
+    fn rev1_clock_set_back_keeps_the_signer() {
+        assert!(
+            signer_case(3_600_000),
+            "the browser signing in was thrown out"
+        );
+    }
+
+    #[test]
+    fn rev1_clock_right_keeps_the_signer() {
+        assert!(signer_case(0), "the browser signing in was thrown out");
+    }
+
+    #[test]
+    fn rev1_lifetime_shortened_the_recently_used_short_one_stays() {
+        let b = bench();
+        let t = now();
+        let oldest_long = b.sign_in(true, 30, t - 10 * 3_600_000);
+        for i in 0..498 {
+            b.sign_in(true, 30, t - 9 * 3_600_000 + i);
+        }
+        let recent_short = b.sign_in(true, 1, t - 3_600_000);
+        b.sign_in(true, 30, t);
+        assert!(
+            b.present(&recent_short, t),
+            "the last used browser was dropped for ending first"
+        );
+        assert!(
+            !b.present(&oldest_long, t),
+            "the longest unused was not the one dropped"
+        );
+    }
+
+    #[test]
+    fn rev1_lifetime_shortened_the_long_unused_long_one_goes() {
+        let b = bench();
+        let t = now();
+        let longest_unused = b.sign_in(true, 30, t - 10 * 3_600_000);
+        let next = b.sign_in(true, 1, t - 9 * 3_600_000);
+        for i in 0..498 {
+            b.sign_in(true, 1, t - 8 * 3_600_000 + i);
+        }
+        b.sign_in(true, 1, t);
+        assert!(
+            !b.present(&longest_unused, t),
+            "the longest unused stayed because it ends last"
+        );
+        assert!(b.present(&next, t), "a later used browser went");
+    }
+
+    fn record(key: &str, epoch: i64, remember: bool, idle_field: bool, last: i64) -> Value {
+        let mut data = json!({
+            "cookie": {"originalMaxAge": remember.then_some(7 * DAY), "expires": null,
+                "secure": false, "httpOnly": true, "path": "/", "sameSite": "strict"},
+            "authenticated": true, "username": "fixture-admin", "epoch": epoch,
+            "signedInOver": "plain"
+        });
+        if !remember && idle_field {
+            data["idleLifetimeMs"] = json!(7 * DAY);
+        }
+        json!({"key": sha(key), "data": data.to_string(), "expires": last + 7 * DAY})
+    }
+
+    fn open_file(b: &Bench, entries: Vec<Value>) -> Sessions {
+        let runtime = b.auth.0.runtime.lock().unwrap();
+        runtime
+            .files
+            .write_json(
+                "auth/sessions.json",
+                &json!({"version":1,"sessions":entries}),
+            )
+            .unwrap();
+        Sessions::open(&runtime.files, "0".repeat(64))
+    }
+
+    fn used_a_moment_ago(idle_field: bool) -> bool {
+        let b = bench();
+        let t = now();
+        let epoch = b
+            .auth
+            .0
+            .runtime
+            .lock()
+            .unwrap()
+            .files
+            .ensure_epoch()
+            .unwrap();
+        let mut entries = vec![record("old-tab", epoch, false, idle_field, t - 3 * DAY)];
+        for i in 0..499 {
+            entries.push(record(
+                &format!("n{i}"),
+                epoch,
+                false,
+                true,
+                t - 3_600_000 - i,
+            ));
+        }
+        let mut sessions = open_file(&b, entries);
+        let runtime = b.auth.0.runtime.lock().unwrap();
+        let mut session = sessions
+            .read_record(&sha("old-tab"), &b.connection, t)
+            .unwrap();
+        assert!(sessions.touch(&runtime.files, "old-tab", &mut session, t, 7 * DAY));
+        sessions
+            .start(
+                &runtime.files,
+                NewSession {
+                    prior: None,
+                    username: "fixture-admin",
+                    remember: Some(false),
+                    connection: &b.connection,
+                    days: 7,
+                    at: t + 1,
+                },
+            )
+            .unwrap();
+        sessions
+            .read_record(&sha("old-tab"), &b.connection, t + 1)
+            .is_some()
+    }
+
+    #[test]
+    fn rev1_record_without_lifetime_used_a_moment_ago_stays() {
+        assert!(
+            used_a_moment_ago(false),
+            "used a moment ago and still the one that went"
+        );
+    }
+
+    #[test]
+    fn rev1_record_with_lifetime_used_a_moment_ago_stays() {
+        assert!(
+            used_a_moment_ago(true),
+            "used a moment ago and still the one that went"
+        );
+    }
+
+    #[test]
+    fn rev1_live_like_mix_keeps_every_remembered() {
+        let b = bench();
+        let t = now();
+        let remembered: Vec<String> = (0..32)
+            .map(|i| b.sign_in(true, 7, t - 100_000 + i))
+            .collect();
+        for i in 0..468 {
+            b.sign_in(false, 7, t - 50_000 + i);
+        }
+        for i in 0..40 {
+            b.sign_in(false, 7, t - 1000 + i);
+        }
+        let lost = remembered.iter().filter(|key| !b.present(key, t)).count();
+        assert_eq!(lost, 0, "remembered browsers lost");
+    }
+
+    #[test]
+    fn rev1_unreadable_record_goes_first() {
+        let b = bench();
+        let t = now();
+        let epoch = b
+            .auth
+            .0
+            .runtime
+            .lock()
+            .unwrap()
+            .files
+            .ensure_epoch()
+            .unwrap();
+        let mut entries =
+            vec![json!({"key": sha("broken"), "data": "not json", "expires": t + 30 * DAY})];
+        for i in 0..500 {
+            entries.push(record(
+                &format!("n{i}"),
+                epoch,
+                false,
+                true,
+                t - 3_600_000 - i,
+            ));
+        }
+        let sessions = open_file(&b, entries);
+        assert_eq!(
+            sessions.count_others(None, Ok(epoch), t),
+            500,
+            "a readable browser was dropped"
+        );
+    }
+
+    fn median(mut times: Vec<u128>) -> u128 {
+        times.sort();
+        times[times.len() / 2]
+    }
+
+    fn issue<'a>(
+        connection: &'a Connection,
+        prior: Option<&'a (String, super::storage::Session)>,
+        at: i64,
+    ) -> NewSession<'a> {
+        NewSession {
+            prior,
+            username: "fixture-admin",
+            remember: Some(false),
+            connection,
+            days: 7,
+            at,
+        }
+    }
+
+    #[test]
+    fn rev1_cost() {
+        if std::env::var("REV1_COST").is_err() {
+            return;
+        }
+        let tag = std::env::var("REV1_COST").unwrap();
+        for (size, watching) in [(498, 0), (498, 400), (500, 0), (500, 400)] {
+            let b = bench();
+            let t = now();
+            let epoch = b
+                .auth
+                .0
+                .runtime
+                .lock()
+                .unwrap()
+                .files
+                .ensure_epoch()
+                .unwrap();
+            let entries: Vec<Value> = (0..size)
+                .map(|i| record(&format!("n{i}"), epoch, i < 32, true, t - 3_600_000 - i))
+                .collect();
+            let mut sessions = open_file(&b, entries);
+            let runtime = b.auth.0.runtime.lock().unwrap();
+            let held: Vec<_> = (0..watching)
+                .map(|i| sessions.watch(&format!("n{}", i + 40), epoch))
+                .collect();
+            let mut at = t;
+            let mut session = sessions.read_record(&sha("n0"), &b.connection, t).unwrap();
+            let rolled: Vec<u128> = (0..200)
+                .map(|_| {
+                    at += 61_000;
+                    let start = std::time::Instant::now();
+                    sessions.touch(&runtime.files, "n0", &mut session, at, 7 * DAY);
+                    start.elapsed().as_micros()
+                })
+                .collect();
+            println!(
+                "REV1-COST {tag} touch_save size={size} watching={watching} us={}",
+                median(rolled)
+            );
+            if size == 498 {
+                let mut current = sessions
+                    .start(&runtime.files, issue(&b.connection, None, at))
+                    .unwrap();
+                let replaced: Vec<u128> = (0..200)
+                    .map(|_| {
+                        at += 1;
+                        let start = std::time::Instant::now();
+                        current = sessions
+                            .start(&runtime.files, issue(&b.connection, Some(&current), at))
+                            .unwrap();
+                        start.elapsed().as_micros()
+                    })
+                    .collect();
+                println!(
+                    "REV1-COST {tag} sign_in_below_cap size=499 watching={watching} us={}",
+                    median(replaced)
+                );
+            } else {
+                let full: Vec<u128> = (0..200)
+                    .map(|_| {
+                        at += 1;
+                        let start = std::time::Instant::now();
+                        sessions
+                            .start(&runtime.files, issue(&b.connection, None, at))
+                            .unwrap();
+                        start.elapsed().as_micros()
+                    })
+                    .collect();
+                println!(
+                    "REV1-COST {tag} sign_in_full_list size=501 watching={watching} us={}",
+                    median(full)
+                );
+                let opened: Vec<u128> = (0..100)
+                    .map(|_| {
+                        let start = std::time::Instant::now();
+                        let fresh = Sessions::open(&runtime.files, "0".repeat(64));
+                        let spent = start.elapsed().as_micros();
+                        drop(fresh);
+                        spent
+                    })
+                    .collect();
+                println!(
+                    "REV1-COST {tag} open_file size=500 watching={watching} us={}",
+                    median(opened)
+                );
+            }
+            drop(held);
+        }
+    }
+
+    #[test]
+    fn rev1_xver() {
+        let Ok(dir) = std::env::var("REV1_XVER") else {
+            return;
+        };
+        let dir = std::path::PathBuf::from(dir);
+        let mode = std::env::var("REV1_MODE").unwrap();
+        let tag = std::env::var("REV1_TAG").unwrap();
+        let b = bench();
+        let t = now();
+        let epoch = b
+            .auth
+            .0
+            .runtime
+            .lock()
+            .unwrap()
+            .files
+            .ensure_epoch()
+            .unwrap();
+        if mode == "write" {
+            for i in 0..32 {
+                b.sign_in(true, 7, t - 100_000 + i);
+            }
+            for i in 0..470 {
+                b.sign_in(false, 7, t - 50_000 + i);
+            }
+            std::fs::copy(
+                b.home.path().join("auth/sessions.json"),
+                dir.join(format!("{tag}.json")),
+            )
+            .unwrap();
+            let mut entries = Vec::new();
+            for i in 0..100 {
+                entries.push(record(&format!("r{i}"), 7, true, true, t - 5_000_000 - i));
+            }
+            for i in 0..500 {
+                entries.push(record(&format!("n{i}"), 7, false, true, t - 1000 - i));
+            }
+            entries.sort_by_key(|e| std::cmp::Reverse(e["expires"].as_i64()));
+            std::fs::write(
+                dir.join("wide.json"),
+                json!({"version":1,"sessions":entries}).to_string(),
+            )
+            .unwrap();
+        } else {
+            for name in ["head", "base", "wide"] {
+                let Ok(text) = std::fs::read_to_string(dir.join(format!("{name}.json"))) else {
+                    continue;
+                };
+                let doc: Value = serde_json::from_str(&text).unwrap();
+                let entries = doc["sessions"].as_array().unwrap().clone();
+                let data: Value =
+                    serde_json::from_str(entries[0]["data"].as_str().unwrap()).unwrap();
+                let file_epoch = data["epoch"].as_i64().unwrap();
+                let total = entries.len();
+                let remembered: Vec<String> = entries
+                    .iter()
+                    .filter(|e| {
+                        !e["data"]
+                            .as_str()
+                            .unwrap()
+                            .contains("\"originalMaxAge\":null")
+                    })
+                    .map(|e| e["key"].as_str().unwrap().to_owned())
+                    .collect();
+                let sessions = open_file(&b, entries);
+                let kept_remembered = remembered
+                    .iter()
+                    .filter(|key| sessions.read_record(key, &b.connection, t).is_some())
+                    .count();
+                println!(
+                    "REV1-XVER reader={tag} file={name} in_file={total} read={} remembered_in_file={} remembered_read={kept_remembered}",
+                    sessions.count_others(None, Ok(file_epoch), t),
+                    remembered.len()
+                );
+            }
+        }
+    }
+}
