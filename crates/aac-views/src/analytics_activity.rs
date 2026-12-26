@@ -13,6 +13,7 @@
 //! named [`Decline`], and the TS computation answers.
 use crate::analytics_usage_tokens::CacheSavings;
 use crate::decline::Decline;
+use crate::pricing::resolver::{Price, Rates};
 use aac_num::{civil, ecma, intl};
 use serde_json::{Map, Value, json};
 use std::borrow::Cow;
@@ -2023,6 +2024,7 @@ fn project(
                     ));
                 bucket.2.add(&values, hour.get("requestCount"));
                 usage_events += finite(hour.get("requestCount"));
+                let at_ms = time(epoch)?;
                 for model in &priced.models {
                     add_day_model(
                         &mut day_models,
