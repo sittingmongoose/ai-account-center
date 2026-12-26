@@ -976,3 +976,165 @@ pub fn donut_json(
     value["note"] = json!(note);
     Ok(value)
 }
+
+#[cfg(test)]
+mod card_tests {
+    use super::*;
+    use crate::analytics_activity::{LiveState, store_activity_answer};
+    use crate::analytics_usage::activity_data;
+    use serde_json::json;
+
+    const HOUR: i64 = 3_600_000;
+
+    fn at(text: &str) -> i64 {
+        aac_num::ecma::parse_instant(text).expect("an instant")
+    }
+
+    fn facts() -> ::serde_json::Value {
+        let root = tempfile::tempdir().expect("tempdir");
+        let mut resolver = crate::pricing::Resolver::over(root.path().join("no-cache.json"));
+        let table = resolver.facts_table(
+            &["gemini-4-argon".to_owned(), "gemini-3.8-flash".to_owned()],
+            &[],
+        );
+        ::serde_json::Value::Object(table)
+    }
+
+    fn hour_row(hour: i64, model: &str, tokens: [i64; 4]) -> ::serde_json::Value {
+        json!([
+            hour,
+            0,
+            "devin",
+            ::serde_json::Value::Null,
+            model,
+            tokens[0],
+            tokens[1],
+            tokens[2],
+            tokens[3],
+            ::serde_json::Value::Null,
+            ::serde_json::Value::Null,
+            0,
+            1,
+            0
+        ])
+    }
+
+    fn answer(hours: &[::serde_json::Value], from: i64, to: i64) -> ::serde_json::Value {
+        let range = json!({
+            "tools": ["devin"],
+            "routes": [],
+            "models": ["gemini-4-argon", "gemini-3.8-flash"],
+            "rows": hours,
+            "sessions": {"sample": [], "signatures": [], "total": 0, "truncated": false},
+            "quality": []
+        });
+        let live = LiveState {
+            tz: "UTC".into(),
+            sources: json!([]),
+            refreshing: false,
+            refreshing_remote: json!([]),
+        };
+        let zone = intl::Zone::utc();
+        let pricing = crate::analytics_activity::Pricing::decode(Some(&facts()))
+            .expect("the filed facts decode");
+        let now = to;
+        let answer = store_activity_answer(
+            range,
+            &json!({"computers": [], "sources": []}),
+            json!({"provider": "all", "account": "all"})
+                .as_object()
+                .expect("query"),
+            from as f64,
+            now as f64,
+            &live,
+            Some(&zone),
+            &pricing,
+            Some(now as f64),
+        )
+        .expect("the activity answer");
+        json!({
+            "range": {"from": aac_num::ecma::to_iso_string(from as f64), "to": aac_num::ecma::to_iso_string(to as f64), "tz": "UTC"},
+            "activity": answer.activity
+        })
+    }
+
+    fn page() -> PageState {
+        PageState {
+            range: "30d".into(),
+            from: None,
+            to: None,
+            prov: "all".into(),
+            heat: "cost".into(),
+            donut: "tokens".into(),
+            cbm_sort: "cost".into(),
+            donut_open: Vec::new(),
+            split: false,
+            cache: false,
+        }
+    }
+
+    fn argon_hours() -> Vec<::serde_json::Value> {
+        let tokens = [1_000_000, 100_000, 0, 10_000_000];
+        vec![
+            hour_row(at("2026-11-28T12:00:00Z"), "gemini-4-argon", tokens),
+            hour_row(at("2026-12-10T12:00:00Z"), "gemini-4-argon", tokens),
+        ]
+    }
+
+    #[test]
+    fn a_model_whose_price_changed_inside_the_range_shows_the_price_and_an_exact_split() {
+        let read = at("2026-12-26T00:00:00Z");
+        let from = read - 30 * 24 * HOUR;
+        let payload = answer(&argon_hours(), from, read);
+        let data = activity_data(&payload, read).expect("activity");
+        let state = page();
+        let zone = intl::Zone::utc();
+        let models = models_shown(&data, &state);
+        let argon = models
+            .iter()
+            .find(|m| m.model == "gemini-4-argon")
+            .expect("argon is shown");
+        let cost = argon.cost;
+        assert_eq!((cost.input, cost.output, cost.cache_read), (6.0, 3.0, 3.0));
+        assert_eq!(argon.mode, "rates");
+        let rate = argon.rate.as_ref().expect("a listed rate");
+        assert_eq!((rate.input, rate.output, rate.cache_read), (4.0, 20.0, 0.2));
+        assert_eq!(rate.changed, vec![at("2026-12-01T08:00:00Z")]);
+        let text = rate_text(argon, &zone);
+        assert!(
+            text.contains(
+                "The price changed on Dec 1. Each hour is counted at the price it had then."
+            ),
+            "{text}"
+        );
+        assert!(text.contains("The four parts add up"), "{text}");
+    }
+
+    #[test]
+    fn a_model_whose_hours_hold_one_price_shows_that_price_and_no_change() {
+        let read = at("2026-12-26T00:00:00Z");
+        let from = read - 30 * 24 * HOUR;
+        let tokens = [1_000_000, 100_000, 0, 10_000_000];
+        let hours = vec![
+            hour_row(at("2026-12-10T12:00:00Z"), "gemini-4-argon", tokens),
+            hour_row(at("2026-12-11T12:00:00Z"), "gemini-4-argon", tokens),
+        ];
+        let payload = answer(&hours, from, read);
+        let data = activity_data(&payload, read).expect("activity");
+        let state = page();
+        let zone = intl::Zone::utc();
+        let models = models_shown(&data, &state);
+        let argon = models
+            .iter()
+            .find(|m| m.model == "gemini-4-argon")
+            .expect("argon is shown");
+        let cost = argon.cost;
+        assert_eq!((cost.input, cost.output, cost.cache_read), (8.0, 4.0, 4.0));
+        let rate = argon.rate.as_ref().expect("a listed rate");
+        assert!(rate.changed.is_empty(), "one price held for every hour");
+        assert_eq!((rate.input, rate.output, rate.cache_read), (4.0, 20.0, 0.2));
+        let text = rate_text(argon, &zone);
+        assert!(!text.contains("The price changed"), "{text}");
+        assert!(text.contains("The four parts add up"), "{text}");
+    }
+}
