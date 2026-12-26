@@ -1024,22 +1024,20 @@ mod tests {
         }
     }
 
-    static REMOVAL_LOG: std::sync::OnceLock<std::sync::Arc<std::sync::Mutex<Vec<u8>>>> =
-        std::sync::OnceLock::new();
+    type LogBuffer = std::sync::Arc<std::sync::Mutex<Vec<u8>>>;
 
-    fn removal_log() -> std::sync::Arc<std::sync::Mutex<Vec<u8>>> {
-        REMOVAL_LOG
-            .get_or_init(|| {
-                let buffer = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-                let subscriber = tracing_subscriber::fmt()
-                    .with_writer(Capture(buffer.clone()))
-                    .with_ansi(false)
-                    .with_max_level(tracing::Level::WARN)
-                    .finish();
-                let _ = tracing::subscriber::set_global_default(subscriber);
-                buffer
-            })
-            .clone()
+    fn removal_log() -> (tracing::subscriber::DefaultGuard, LogBuffer) {
+        let buffer = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(Capture(buffer.clone()))
+            .with_ansi(false)
+            .with_max_level(tracing::Level::WARN)
+            .finish();
+        (tracing::subscriber::set_default(subscriber), buffer)
+    }
+
+    fn logged_here(buffer: &LogBuffer) -> String {
+        String::from_utf8_lossy(&buffer.lock().expect("removal log")).to_string()
     }
 
     #[tokio::test]
@@ -1055,16 +1053,12 @@ mod tests {
         ready_root(&root, &native).await;
         let held = hold_key_folder(&root, &native.owners, "opencode-go-00000000.json");
 
-        let log = removal_log();
-        let before = log.lock().expect("removal log").len();
+        let (_own, log) = removal_log();
         let answer = remove(&native, &named_key("ubuntu", None)).await;
         drop(held);
         assert!(matches!(answer, Err(Refusal::Failed)));
 
-        let text = {
-            let bytes = log.lock().expect("removal log");
-            String::from_utf8_lossy(&bytes[before..]).to_string()
-        };
+        let text = logged_here(&log);
         assert!(
             text.contains("a removed account's stored key was left in place"),
             "{text}"
@@ -1100,21 +1094,26 @@ mod tests {
             )
             .unwrap();
 
-        let log = removal_log();
-        let before = log.lock().expect("removal log").len();
+        let (_own, log) = removal_log();
         let started = std::time::Instant::now();
         let answer = remove(&native, &named_key("ubuntu", None)).await;
         let waited = started.elapsed();
         drop(held);
-        let text = {
-            let bytes = log.lock().expect("removal log");
-            String::from_utf8_lossy(&bytes[before..]).to_string()
-        };
+        let text = logged_here(&log);
         println!("R1 account list held: waited {waited:?}, answer {answer:?}, log {text:?}");
         assert!(matches!(answer, Err(Refusal::Failed)));
+        let of_the_removal: Vec<&str> = text
+            .lines()
+            .filter(|line| line.contains("the removal failed"))
+            .collect();
+        assert_eq!(
+            of_the_removal.len(),
+            1,
+            "exactly one line of the removal, in its own window: {text:?}"
+        );
         assert!(
-            text.contains("Busy"),
-            "the failed removal left no reason in the log: {text:?}"
+            of_the_removal[0].contains("Busy"),
+            "the line names the cause: {text:?}"
         );
         jobs.stop().await;
     }
@@ -1140,8 +1139,7 @@ mod tests {
             )
             .unwrap();
 
-        let log = removal_log();
-        let before = log.lock().expect("removal log").len();
+        let (_own, log) = removal_log();
         tracing::warn!(
             provider = "ubuntu",
             cause = ?aac_core::Cause::Busy,
@@ -1149,18 +1147,24 @@ mod tests {
         );
         let answer = remove(&native, &named_key("ubuntu", None)).await;
         drop(held);
-        let text = {
-            let bytes = log.lock().expect("removal log");
-            String::from_utf8_lossy(&bytes[before..]).to_string()
-        };
+        let text = logged_here(&log);
         assert!(matches!(answer, Err(Refusal::Failed)));
         assert!(
             text.contains("the stored key folder could not be claimed"),
             "the neighbour's line stands in the same window, {text}"
         );
+        let of_the_removal: Vec<&str> = text
+            .lines()
+            .filter(|line| line.contains("the removal failed"))
+            .collect();
+        assert_eq!(
+            of_the_removal.len(),
+            1,
+            "only the removal writes this line, and it writes it once: {text}"
+        );
         assert!(
-            text.contains("the removal failed"),
-            "only the removal writes this line, and it is missing: {text}"
+            of_the_removal[0].contains("Busy"),
+            "and it names the cause: {text}"
         );
         jobs.stop().await;
     }
