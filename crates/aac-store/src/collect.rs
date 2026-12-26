@@ -114,14 +114,6 @@ impl Price {
         Price { first, later }
     }
 
-    pub fn first(&self) -> Rates {
-        self.first
-    }
-
-    pub fn later(&self) -> &[(i64, Rates)] {
-        &self.later
-    }
-
     pub fn at(&self, at: i64) -> Rates {
         self.later
             .iter()

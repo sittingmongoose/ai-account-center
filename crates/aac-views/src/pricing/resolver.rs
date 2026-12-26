@@ -61,10 +61,6 @@ impl Price {
         self.first
     }
 
-    pub(crate) fn later(&self) -> &[(i64, Rates)] {
-        &self.later
-    }
-
     pub(crate) fn at(&self, at_ms: i64) -> Rates {
         self.later
             .iter()

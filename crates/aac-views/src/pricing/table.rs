@@ -232,14 +232,15 @@ mod tests {
                 .and_then(Value::as_array)
                 .cloned()
                 .unwrap_or_default();
-            assert_eq!(row.price.later().len(), entries.len(), "{key}");
+            let marks: Vec<(Option<i64>, Rates)> = row.price.marks().collect();
+            assert_eq!(marks.len(), entries.len() + 1, "{key}");
             for (index, entry) in entries.iter().enumerate() {
                 let from = entry["from"]
                     .as_str()
                     .and_then(aac_num::ecma::parse_instant)
                     .expect("a stated moment");
-                assert_eq!(row.price.later()[index].0, from, "{key}");
-                assert_eq!(row.price.later()[index].1, stated_rates(entry), "{key}");
+                assert_eq!(marks[index + 1].0, Some(from), "{key}");
+                assert_eq!(marks[index + 1].1, stated_rates(entry), "{key}");
                 dated += 1;
             }
         }
@@ -249,14 +250,14 @@ mod tests {
     #[test]
     fn the_dated_rows_carry_their_moments_in_order() {
         let flash = Table::get().direct("gemini-3.8-flash").expect("row");
-        let later = flash.price.later();
-        assert_eq!(later.len(), 1);
-        assert_eq!(later[0].0, FLASH_DAY);
-        assert_eq!(later[0].1.input_per_million, 1.5);
-        assert_eq!(later[0].1.cache_read_per_million, 0.15);
-        assert_eq!(flash.price.first().input_per_million, 0.75);
+        let marks: Vec<(Option<i64>, Rates)> = flash.price.marks().collect();
+        assert_eq!(marks.len(), 2);
+        assert_eq!(marks[0].0, None);
+        assert_eq!(marks[0].1.input_per_million, 0.75);
+        assert_eq!(marks[1].0, Some(FLASH_DAY));
+        assert_eq!(marks[1].1.input_per_million, 1.5);
+        assert_eq!(marks[1].1.cache_read_per_million, 0.15);
         let plain = Table::get().direct("claude-sonnet-4-6").expect("row");
-        assert!(plain.price.later().is_empty());
         assert!(!plain.price.changed());
     }
 }
