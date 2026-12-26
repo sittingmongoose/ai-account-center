@@ -511,7 +511,14 @@ async fn remove(native: &NativeOwners, source: &Source) -> Result<(), Refusal> {
                 }
                 Effect::Discard => {
                     if let Some(key) = key {
-                        store.delete(key).await.map_err(|_| Refusal::Failed)?;
+                        store.delete(key).await.map_err(|failure| {
+                            tracing::warn!(
+                                provider = %source.provider,
+                                cause = ?failure.cause,
+                                "a removed account's stored key was left in place"
+                            );
+                            Refusal::Failed
+                        })?;
                     }
                 }
                 Effect::Publish => save_registry(writer, entries).map_err(|_| Refusal::Failed)?,
@@ -846,6 +853,167 @@ mod tests {
         remove(&native, &reviewed).await.unwrap();
         assert!(!listed(&root, account));
         assert!(!wallet_kept(&root, account));
+        jobs.stop().await;
+    }
+
+    fn key_file(root: &Path) -> std::path::PathBuf {
+        root.join("account-usage/keys/opencode-go-52f3251b.json")
+    }
+
+    fn hold_key_folder(
+        root: &Path,
+        owners: &aac_files::registry::Owners,
+        name: &str,
+    ) -> aac_files::OwnedStore {
+        owners
+            .claim(
+                aac_files::registry::rows().unwrap(),
+                "account-keys",
+                root,
+                Some(name),
+            )
+            .unwrap()
+    }
+
+    fn save_key(root: &Path, owners: &aac_files::registry::Owners) {
+        hold_key_folder(root, owners, "opencode-go-52f3251b.json")
+            .replace_settings(
+                br#"{"version":1,"provider":"opencode-go","keyId":"52f3251b","secret":"sk-fixture-0000","fingerprint":"fixture","last4":"0000","createdAt":"2026-11-20T00:00:00Z"}"#,
+            )
+            .unwrap();
+    }
+
+    async fn ready_root(root: &Path, native: &NativeOwners) {
+        let account = "opencode-go:acct:52f3251b";
+        let reviewed = named_key("ubuntu", None);
+        let (writer, _) = super::claim_registry_async(root, &native.owners)
+            .await
+            .unwrap();
+        super::save_registry(&writer, std::slice::from_ref(&reviewed)).unwrap();
+        drop(writer);
+        save_wallet(native, root, account);
+        save_key(root, &native.owners);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_removal_waits_for_a_busy_key_folder_and_goes_through() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let (native, jobs) = start_native(&root).await;
+        let account = "opencode-go:acct:52f3251b";
+        ready_root(&root, &native).await;
+        assert!(key_file(&root).exists(), "the key is stored first");
+
+        let held = hold_key_folder(&root, &native.owners, "opencode-go-00000000.json");
+        let releaser = tokio::task::spawn_blocking(move || {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            drop(held);
+        });
+        remove(&native, &named_key("ubuntu", None)).await.unwrap();
+        releaser.await.unwrap();
+
+        assert!(!listed(&root, account), "the account is gone");
+        assert!(!key_file(&root).exists(), "and its key");
+        assert!(!wallet_kept(&root, account), "and its wallet session");
+        jobs.stop().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_removal_held_past_the_wait_fails_and_changes_nothing() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let (native, jobs) = start_native(&root).await;
+        let account = "opencode-go:acct:52f3251b";
+        ready_root(&root, &native).await;
+
+        let held = hold_key_folder(&root, &native.owners, "opencode-go-00000000.json");
+        let started = std::time::Instant::now();
+        let answer = remove(&native, &named_key("ubuntu", None)).await;
+        let waited = started.elapsed();
+        drop(held);
+
+        assert!(matches!(answer, Err(Refusal::Failed)), "{answer:?}");
+        assert!(
+            waited >= aac_files::WITHIN,
+            "the removal waited the whole limit, {waited:?}"
+        );
+        assert!(listed(&root, account), "the account stays in the list");
+        assert!(key_file(&root).exists(), "and its key");
+        assert!(wallet_kept(&root, account), "and its wallet session");
+        jobs.stop().await;
+    }
+
+    #[derive(Clone)]
+    struct Capture(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+    struct CaptureWriter(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl std::io::Write for CaptureWriter {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().expect("removal log").extend_from_slice(buf);
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Capture {
+        type Writer = CaptureWriter;
+
+        fn make_writer(&'a self) -> Self::Writer {
+            CaptureWriter(self.0.clone())
+        }
+    }
+
+    #[tokio::test]
+    async fn a_failed_removal_names_its_reason_in_the_log_and_no_key() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let (native, jobs) = start_native(&root).await;
+        ready_root(&root, &native).await;
+        let held = hold_key_folder(&root, &native.owners, "opencode-go-00000000.json");
+
+        let bytes = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(Capture(bytes.clone()))
+            .with_ansi(false)
+            .with_max_level(tracing::Level::WARN)
+            .finish();
+        let guard = tracing::subscriber::set_default(subscriber);
+        let answer = remove(&native, &named_key("ubuntu", None)).await;
+        drop(guard);
+        drop(held);
+        assert!(matches!(answer, Err(Refusal::Failed)));
+
+        let text =
+            String::from_utf8(bytes.lock().expect("removal log").clone()).expect("removal log");
+        assert!(
+            text.contains("a removed account's stored key was left in place"),
+            "{text}"
+        );
+        assert!(text.contains("busy"), "the reason is named, {text}");
+        assert!(!text.contains("52f3251b"), "no key in the log, {text}");
+        assert!(
+            !text.contains("opencode-go:acct"),
+            "no account in the log, {text}"
+        );
         jobs.stop().await;
     }
 

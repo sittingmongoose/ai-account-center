@@ -10,7 +10,6 @@ use sha2::{Digest, Sha256};
 use std::fs;
 use std::io::{self, Read as _, Write};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
 
 pub const FILE_NAME: &str = "settings.json";
 pub const SIGNIN_FILE_NAME: &str = ".credentials.json";
@@ -346,17 +345,7 @@ fn lock_profile(ccs_root: &Path, key: &str) -> Result<FileLease, Failure> {
     let locks_dir = ccs_root.join(STORAGE_FOLDER).join(LOCKS_FOLDER);
     ensure_directory(&locks_dir)?;
     let lock_path = locks_dir.join(format!("{key}.lock"));
-    let start = Instant::now();
-    loop {
-        match try_lock_file(&lock_path) {
-            Err(error)
-                if error.cause == Cause::Busy && start.elapsed() < Duration::from_secs(2) =>
-            {
-                std::thread::sleep(Duration::from_millis(10));
-            }
-            other => return other,
-        }
-    }
+    crate::wait_while_busy(crate::WITHIN, || try_lock_file(&lock_path))
 }
 
 #[cfg(windows)]

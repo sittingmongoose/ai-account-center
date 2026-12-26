@@ -128,18 +128,9 @@ fn claim(
     provider: &str,
     login_id: &str,
 ) -> Result<CredentialFile, Failure> {
-    let start = std::time::Instant::now();
-    loop {
-        match CredentialFile::claim_as_agent(root, provider, login_id) {
-            Err(e)
-                if e.cause == Cause::Busy
-                    && start.elapsed() < std::time::Duration::from_secs(2) =>
-            {
-                std::thread::sleep(std::time::Duration::from_millis(10));
-            }
-            other => return other,
-        }
-    }
+    aac_files::wait_while_busy(aac_files::WITHIN, || {
+        CredentialFile::claim_as_agent(root, provider, login_id)
+    })
 }
 
 fn os() -> &'static str {

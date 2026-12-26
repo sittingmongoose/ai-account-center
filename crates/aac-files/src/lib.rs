@@ -10,6 +10,7 @@ use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 #[cfg(windows)]
 pub mod windows_acl;
@@ -330,6 +331,25 @@ impl Drop for ConfigLock {
     }
 }
 
+pub const WITHIN: Duration = Duration::from_secs(2);
+
+const BUSY_STEP: Duration = Duration::from_millis(10);
+
+pub fn wait_while_busy<T>(
+    maximum: Duration,
+    mut attempt: impl FnMut() -> Result<T, Failure>,
+) -> Result<T, Failure> {
+    let start = Instant::now();
+    loop {
+        match attempt() {
+            Err(error) if error.cause == Cause::Busy && start.elapsed() < maximum => {
+                std::thread::sleep(BUSY_STEP);
+            }
+            result => return result,
+        }
+    }
+}
+
 /// Cross-process lease shared with the TypeScript writer for short filesystem operations.
 #[derive(Debug)]
 pub struct WriterLease {
@@ -341,16 +361,8 @@ pub struct WriterLease {
 
 impl WriterLease {
     /// Wait briefly for another writer, without retrying filesystem or policy errors.
-    pub fn take(path: &Path, wait: std::time::Duration) -> Result<Self, Failure> {
-        let start = std::time::Instant::now();
-        loop {
-            match Self::try_take(path) {
-                Err(error) if error.cause == Cause::Busy && start.elapsed() < wait => {
-                    std::thread::sleep(std::time::Duration::from_millis(5));
-                }
-                result => return result,
-            }
-        }
+    pub fn take(path: &Path, wait: Duration) -> Result<Self, Failure> {
+        wait_while_busy(wait, || Self::try_take(path))
     }
 
     /// Acquire the lease without blocking. The parent must already exist.
