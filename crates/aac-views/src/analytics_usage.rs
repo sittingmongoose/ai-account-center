@@ -1628,6 +1628,55 @@ pub type ByProvider<T> = HashMap<String, T>;
 mod tests {
     use super::*;
 
+    fn priced() -> Rate {
+        Rate {
+            input: 4.0,
+            output: 20.0,
+            cache_write: 0.0,
+            cache_read: 0.2,
+            source: "builtin".to_owned(),
+            changed: vec![1_798_790_400_000],
+            other_prices: false,
+            used: 1_798_800_000_000,
+            unlisted: false,
+        }
+    }
+
+    #[test]
+    fn a_part_without_a_listed_price_keeps_the_others_price_and_sets_the_flag() {
+        let joined = Rate::join(Some(priced()), None).expect("the listed price");
+        assert_eq!(
+            (joined.input, joined.output, joined.cache_read),
+            (4.0, 20.0, 0.2)
+        );
+        assert!(joined.unlisted);
+        assert!(!joined.other_prices);
+        assert_eq!(joined.changed, vec![1_798_790_400_000]);
+        assert_eq!(
+            Rate::join(None, Some(priced())).expect("the same price from either side"),
+            joined
+        );
+        assert!(Rate::join(None, None).is_none());
+    }
+
+    #[test]
+    fn the_join_keeps_the_later_hour_and_the_dearest_at_one_hour_in_either_order() {
+        let mut earlier = priced();
+        earlier.used = 1_798_000_000_000;
+        earlier.input = 6.0;
+        let later = priced();
+        let one = Rate::join(Some(earlier.clone()), Some(later.clone())).expect("a price");
+        let other = Rate::join(Some(later.clone()), Some(earlier.clone())).expect("a price");
+        assert_eq!(one, other);
+        assert_eq!(one.input, 4.0, "the later hour holds the shown price");
+        assert!(one.other_prices, "the two prices differ");
+        let mut same = later.clone();
+        same.input = 6.0;
+        let tie = Rate::join(Some(same.clone()), Some(later.clone())).expect("a price");
+        assert_eq!(tie.input, 6.0, "at one hour the larger input wins");
+    }
+    use super::*;
+
     #[test]
     fn chart_bucket_names_the_unread_tool_when_another_tool_has_coverage() {
         let now = parse(Some(&json!("2026-12-03T00:00:00Z"))).expect("fixture instant");

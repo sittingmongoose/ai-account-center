@@ -305,7 +305,7 @@ mod tests {
     }
 
     #[test]
-    fn the_page_names_the_price_that_holds_now() {
+    fn the_rates_name_the_price_that_holds_at_each_moment() {
         let november = 1_795_910_400_000;
         let january = 1_798_790_400_000;
         let february = 1_801_468_800_000;

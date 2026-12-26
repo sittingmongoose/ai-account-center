@@ -1129,7 +1129,7 @@ mod card_tests {
         let text = rate_text(argon, &zone);
         assert!(
             text.contains(
-                "The price changed on Dec 1. Each hour is counted at the price it had then."
+                "The price changed on Dec 1. Each hour is counted at its own price at that time, or at the price it was saved with."
             ),
             "{text}"
         );
@@ -1614,41 +1614,5 @@ mod card_tests {
                 }
             }
         }
-    }
-
-    fn facts_with_no_listing(route: &str) -> ::serde_json::Value {
-        let mut table = facts_of(&[("google", 1.0, "builtin")]);
-        table.as_object_mut().expect("table").insert(
-            format!("gemini-4-argon\0{route}"),
-            ::serde_json::Value::Null,
-        );
-        table
-    }
-
-    #[test]
-    fn a_part_with_no_listed_price_keeps_the_others_price_and_says_so() {
-        let rows = [
-            row_of(at("2026-12-10T12:00:00Z"), 0, None, TOKENS, None),
-            row_of(at("2026-12-11T12:00:00Z"), 1, Some(0), TOKENS, None),
-        ];
-        let (card, text) = card_of(
-            &["antigravity", "omp"],
-            &["vivgrid"],
-            &rows,
-            facts_with_no_listing("vivgrid"),
-        );
-        let rate = card.rate.as_ref().expect("the price that was listed");
-        assert_eq!(rate.input, 4.0, "{text}");
-        assert!(rate.unlisted, "{text}");
-        assert!(
-            text.contains(
-                "Some of its usage has no listed price; that cost was logged with the usage."
-            ),
-            "{text}"
-        );
-        assert!(
-            !text.contains("CCS lists no rate for this model"),
-            "one part was listed: {text}"
-        );
     }
 }

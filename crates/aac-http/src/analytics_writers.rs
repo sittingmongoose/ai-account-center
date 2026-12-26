@@ -2,7 +2,7 @@ use crate::store_host::StoreHost;
 use crate::usage_findings::{Judged, UsageFindings};
 use aac_status::usage_findings::FindingKind;
 use aac_store::activity;
-use aac_store::collect::{self, Price, Pricing, PricingResolution, Rates};
+use aac_store::collect::{self, Pricing, PricingResolution};
 use aac_store::report::{self, Ingestor, OwnedReportArgs};
 use aac_store::sampler::{self, BackfillSource};
 use scan_answer::Answer;
@@ -2264,13 +2264,14 @@ fn report_writer_failure(name: &'static str, error: &tokio::task::JoinError) {
 #[cfg(test)]
 mod tests {
     mod grok_ownership_tests;
+    use aac_store::collect::{Price, Rates};
 
     #[test]
     fn the_price_the_server_files_keeps_every_moment_it_holds_from() {
         let root = tempfile::tempdir().expect("tempdir");
         let mut resolver = aac_views::pricing::Resolver::over(root.path().join("no-cache.json"));
         let resolution = resolver.get_model_pricing_with_source("gemini-3.8-flash", None, None);
-        let price = super::price_of(&resolution.pricing);
+        let price = aac_store::collect::price_of(&resolution.pricing.holdings_of_four());
         let december = aac_num::ecma::parse_instant("2026-12-01T00:00:00Z").expect("an instant");
         let january = aac_num::ecma::parse_instant("2027-01-02T00:00:00Z").expect("an instant");
         assert_eq!(
