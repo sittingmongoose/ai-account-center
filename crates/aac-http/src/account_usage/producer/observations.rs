@@ -156,13 +156,13 @@ impl Producer {
         .ok()
         .flatten();
         let newest = match (held, saved) {
-            (Some(held), Some(saved)) => {
+            (Some(held), Some(saved)) => Some(
                 if order(&saved).unwrap_or(i64::MIN) > order(&held).unwrap_or(i64::MIN) {
                     saved
                 } else {
                     held
-                }
-            }
+                },
+            ),
             (held, saved) => held.or(saved),
         };
         let mut record = newest.unwrap_or_else(|| crate::account_usage::banked::record(&key, &identity));
