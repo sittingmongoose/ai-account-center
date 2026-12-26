@@ -867,7 +867,7 @@ mod tests {
     ) -> aac_files::OwnedStore {
         let rows = aac_files::registry::rows().unwrap();
         aac_files::wait_while_busy(std::time::Duration::from_secs(30), || {
-            owners.claim(&rows, "account-keys", root, Some(name))
+            owners.claim(rows, "account-keys", root, Some(name))
         })
         .unwrap()
     }
