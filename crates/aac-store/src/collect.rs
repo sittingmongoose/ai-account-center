@@ -1021,6 +1021,33 @@ mod tests {
     }
 
     #[test]
+    fn a_message_is_filed_at_its_own_hour_and_not_at_the_latest_one() {
+        let messages: Vec<ScanMessage> = [CHANGE - 2 * HOUR, CHANGE + 2 * HOUR]
+            .iter()
+            .enumerate()
+            .map(|(index, at)| ScanMessage {
+                kind: Arc::from("agy"),
+                file: Arc::from("a".repeat(64)),
+                key: Arc::from(format!("{index:016x}")),
+                at: Some(*at),
+                session: Some(Arc::from("0123456789abcdef")),
+                model: Arc::from("a-model-whose-price-changed"),
+                provider: Some(Arc::from("google")),
+                tokens: [1_000_000, 0, 0, 0],
+                cost: 0.0,
+            })
+            .collect();
+        let refs: Vec<&ScanMessage> = messages.iter().collect();
+        let pricing = StepChange { from: CHANGE };
+        let (filled, _) = report_messages(&refs, CHANGE + 30 * HOUR, &pricing);
+        let costs: Vec<f64> = filled
+            .iter()
+            .map(|message| message["costUsd"].as_f64().expect("a cost"))
+            .collect();
+        assert_eq!(costs, vec![1.0, 2.0], "each message keeps the price of its hour");
+    }
+
+    #[test]
     fn one_lookup_prices_every_message_of_a_model_and_route() {
         let messages: Vec<ScanMessage> = (0..200)
             .map(|index| ScanMessage {

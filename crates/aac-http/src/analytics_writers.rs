@@ -2274,6 +2274,26 @@ fn report_writer_failure(name: &'static str, error: &tokio::task::JoinError) {
 mod tests {
     mod grok_ownership_tests;
 
+    #[test]
+    fn the_price_the_server_files_keeps_every_moment_it_holds_from() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let mut resolver = aac_views::pricing::Resolver::over(root.path().join("no-cache.json"));
+        let resolution = resolver.get_model_pricing_with_source("gemini-3.8-flash", None, None);
+        let price = super::price_of(&resolution.pricing);
+        let december = aac_num::ecma::parse_instant("2026-12-01T00:00:00Z").expect("an instant");
+        let january = aac_num::ecma::parse_instant("2027-01-02T00:00:00Z").expect("an instant");
+        assert_eq!(
+            price.at(december).input,
+            0.75,
+            "December keeps the December price"
+        );
+        assert_eq!(
+            price.at(january).input,
+            1.5,
+            "January keeps the January price"
+        );
+    }
+
     use aac_store::scan_row::ScanRow;
 
     fn scanned_kind(
