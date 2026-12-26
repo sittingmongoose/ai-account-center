@@ -26,7 +26,10 @@ def run_cargo(args, tail, wait):
             os.killpg(started.pid, signal.SIGKILL)
         except OSError:
             pass
-        out, err = started.communicate()
+        try:
+            out, err = started.communicate(timeout=30)
+        except subprocess.TimeoutExpired as left:
+            out, err = left.output or '', left.stderr or ''
         return None, out, err
     return started.returncode, out, err
 
@@ -36,6 +39,10 @@ def main():
     whole = float(sys.argv[2])
     step = sys.argv[3]
     rest = sys.argv[4:]
+    if rest[:2] != ['cargo', 'test']:
+        print('usage: test-limit.py <each> <whole> <step> cargo test [args] [-- filters]')
+        return 2
+    rest = rest[2:]
     if '--' in rest:
         at = rest.index('--')
         args, filters = rest[:at], rest[at + 1:]
