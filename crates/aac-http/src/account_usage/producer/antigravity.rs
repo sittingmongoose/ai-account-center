@@ -783,7 +783,7 @@ pub(super) mod tests {
         assert_eq!(shown["windows"][1]["remaining"], 2);
         assert_eq!(
             shown["windows"][1]["sampledAt"],
-            iso(read_at).expect("iso"),
+            iso(read_at),
             "the row carries the list's own time"
         );
 
@@ -822,7 +822,7 @@ pub(super) mod tests {
         );
         assert_eq!(
             failed["windows"][1]["sampledAt"],
-            iso(read_at).expect("iso"),
+            iso(read_at),
             "a failed read moved the list's time"
         );
     }
