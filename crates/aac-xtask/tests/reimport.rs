@@ -548,6 +548,7 @@ impl aac_store::collect::Pricing for TestPricing {
         let price = resolution
             .pricing
             .holdings()
+            .clone()
             .map(|rates| aac_store::collect::Rates {
                 input: rates.input_per_million,
                 output: rates.output_per_million,

@@ -90,7 +90,7 @@ impl ResolverPricing {
 }
 
 fn price_of(pricing: &aac_views::pricing::Pricing) -> Price {
-    pricing.holdings().map(|rates| Rates {
+    pricing.holdings().clone().map(|rates| Rates {
         input: rates.input_per_million,
         output: rates.output_per_million,
         cache_creation: rates.cache_creation_per_million,
