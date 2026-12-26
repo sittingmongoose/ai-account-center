@@ -329,8 +329,8 @@ impl Files {
     }
 
     pub(super) fn bump_epoch(&self) -> Result<i64, StoreError> {
-        match self.epoch()? {
-            epoch if epoch < MAX_EPOCH => self.save_epoch(epoch + 1),
+        match self.epoch() {
+            Ok(epoch) if epoch < MAX_EPOCH => self.save_epoch(epoch + 1),
             _ => self.save_epoch((now() / 1000).max(1)),
         }
     }

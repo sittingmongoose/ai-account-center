@@ -4253,14 +4253,17 @@ mod tests {
             entries.push(record(&format!("n{i}"), epoch, false, true, t - 500 + i));
         }
         if !readable_epoch {
-            b.auth
-                .0
-                .runtime
-                .lock()
-                .unwrap()
-                .files
-                .write_json("auth/state.json", &json!({"version": 2}))
-                .unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let path = b
+                    ._home
+                    .path()
+                    .canonicalize()
+                    .unwrap()
+                    .join("auth/state.json");
+                std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o000)).unwrap();
+            }
         }
         let sessions = open_file(&b, entries);
         (
@@ -4276,6 +4279,7 @@ mod tests {
         )
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_full_list_that_cannot_read_the_epoch_ends_nobody() {
         let (ended, remembered, longest_unused) = full_file_opens_with(false);
