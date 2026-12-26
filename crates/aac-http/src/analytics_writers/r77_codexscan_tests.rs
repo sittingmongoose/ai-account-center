@@ -2690,7 +2690,7 @@ fn r84_a_settled_ledger_keeps_prints_without_a_change_time_unread() {
     );
 
     let mut old_ledger = first.clone();
-    change_time_drop(&mut old_ledger, &keys);
+    change_time_drop(old_ledger.as_object_mut().expect("prints object"), &keys);
 
     let kept_plain_watch = ChangeTimeWatch::of(&kept_plain);
     let kept_packed_watch = ChangeTimeWatch::of(&kept_packed);
