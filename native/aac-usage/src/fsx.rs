@@ -474,7 +474,7 @@ pub fn link_inside(path: &Path, start: &Path) -> Option<PathBuf> {
         text = rest.to_string();
     }
     let target = normpath(&path.parent().unwrap_or(Path::new("")).join(text));
-    if !same_or_inside(&target, &[start.to_path_buf()]) || avoided(&target) {
+    if avoided(&target) {
         return None;
     }
     let real = realpath(path);
