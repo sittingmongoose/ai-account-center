@@ -450,7 +450,6 @@ pub(crate) fn tag_of(auth: &Path) -> String {
     tag[..32].to_owned()
 }
 
-/// A login the reading has seen in a home: who it was, and where that home is.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct SeenHome {
     pub(crate) folder: PathBuf,
@@ -460,7 +459,6 @@ pub(crate) struct SeenHome {
 
 const SEEN_HOMES: &str = "codex-homes.json";
 
-/// The homes of this computer the reading has seen a login in, by home tag.
 pub(crate) fn seen_homes(data: &Path) -> std::collections::BTreeMap<String, SeenHome> {
     let aac_files::read::Read::Bytes(bytes, _) =
         aac_files::read::private_store(&data.join(SEEN_HOMES), MAX_STATE_BYTES)
@@ -488,8 +486,6 @@ pub(crate) fn seen_homes(data: &Path) -> std::collections::BTreeMap<String, Seen
         .collect()
 }
 
-/// Writes what the reading sees now, and only when it is not what the file says: a home that is
-/// gone from disk drops out, and a write that fails is no reading's failure.
 pub(crate) fn remember_seen_homes(data: &Path, homes: &[SeenHome]) -> bool {
     let data = &state_root(data);
     let mut picture: std::collections::BTreeMap<String, SeenHome> = seen_homes(data)
@@ -720,14 +716,6 @@ pub fn handle_at(
     if !read.email.eq_ignore_ascii_case(email) {
         return failed("identity-changed");
     }
-    remember_seen_homes(
-        &ccs,
-        &[SeenHome {
-            folder: read.folder.clone(),
-            identity: read.identity.clone(),
-            address: read.email.to_lowercase(),
-        }],
-    );
     let state_dir = state_root(&ccs);
     let overall = Instant::now() + limit;
     let logins = {

@@ -198,6 +198,15 @@ impl Fixture {
         bytes
     }
 
+    fn write_beside(&self, name: &str, bytes: &str) {
+        let folder = self.home.join(".codex-t3").join(name);
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let login = folder.join("auth.json");
+        std::fs::write(&login, bytes).unwrap();
+        std::fs::set_permissions(&login, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+
     fn install(&self, mode: &str, ends_at: i64, refreshed: &str) {
         std::fs::write(&self.mode, mode).unwrap();
         aac_test_support::write_executable(
@@ -424,6 +433,62 @@ fn a_refused_reading_is_renewed_although_days_are_left() {
     let asked = fixture.ask(&request, NOW);
     assert_eq!(asked["outcome"], "renewed", "{asked}");
     assert_eq!(fixture.launched(), 1);
+}
+
+#[test]
+fn a_login_beside_tokens_without_an_account_is_still_renewed() {
+    let fixture = Fixture::new();
+    fixture.write_login(ACCOUNT, NOW + DAY_MS, NOW - 9 * DAY_MS, "chatgpt");
+    fixture.write_beside(
+        "spare",
+        r#"{"auth_mode":"chatgpt","tokens":{"refresh_token":"theirs"}}"#,
+    );
+    fixture.install("renew", NOW + 10 * DAY_MS, &stamp(NOW));
+
+    let answer = fixture.ask(&fixture.request(), NOW);
+
+    assert_eq!(answer["outcome"], "renewed", "{answer}");
+    assert_eq!(fixture.launched(), 1);
+}
+
+#[test]
+fn a_login_beside_an_empty_object_is_still_renewed() {
+    let fixture = Fixture::new();
+    fixture.write_login(ACCOUNT, NOW + DAY_MS, NOW - 9 * DAY_MS, "chatgpt");
+    fixture.write_beside("spare", "{}");
+    fixture.install("renew", NOW + 10 * DAY_MS, &stamp(NOW));
+
+    let answer = fixture.ask(&fixture.request(), NOW);
+
+    assert_eq!(answer["outcome"], "renewed", "{answer}");
+    assert_eq!(fixture.launched(), 1);
+}
+
+#[test]
+fn a_login_beside_a_cut_off_login_is_not_renewed() {
+    let fixture = Fixture::new();
+    let before = fixture.write_login(ACCOUNT, NOW + DAY_MS, NOW - 9 * DAY_MS, "chatgpt");
+    fixture.write_beside("spare", "{\"tokens\":");
+    fixture.install("renew", NOW + 10 * DAY_MS, &stamp(NOW));
+
+    let answer = fixture.ask(&fixture.request(), NOW);
+
+    assert_eq!(answer["outcome"], "failed", "{answer}");
+    assert_eq!(answer["reason"], "not-listed", "{answer}");
+    assert_eq!(fixture.launched(), 0);
+    assert_eq!(std::fs::read_to_string(fixture.login()).unwrap(), before);
+}
+
+#[test]
+fn the_claims_lookup_beside_a_cut_off_login_is_not_listed() {
+    let fixture = Fixture::new();
+    fixture.write_login(ACCOUNT, NOW + 9 * DAY_MS, NOW - DAY_MS, "chatgpt");
+    fixture.write_beside("spare", "{\"tokens\":");
+    let ccs = fixture.home.join(".ccs");
+
+    let found = aac_agent::codex_tool_login(&fixture.home, &ccs, &identity(ACCOUNT));
+
+    assert_eq!(found, aac_agent::ToolLogin::NotListed);
 }
 
 #[test]

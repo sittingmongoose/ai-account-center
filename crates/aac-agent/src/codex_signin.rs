@@ -43,8 +43,6 @@ struct Args {
     home_key: Option<String>,
     home_dir: Option<PathBuf>,
     ccs_dir: Option<PathBuf>,
-    /// Set only when another Codex account of this computer has the same address: a name then
-    /// cannot tell the two apart.
     shares_the_address: Option<bool>,
 }
 
@@ -199,11 +197,9 @@ impl SignIn {
             if !aac_may_write_here(&holds, Some(&self.identity)) {
                 return None;
             }
-            match (current, &holds) {
-                (Some(current), WhatAHomeHolds::Held(_)) => {
-                    with_saved_accounts(staged.clone(), current)
-                }
-                _ => Some(staged.clone()),
+            match current {
+                Some(current) => Some(with_saved_accounts(staged.clone(), current)),
+                None => Some(staged.clone()),
             }
         });
         match replaced {
@@ -214,16 +210,21 @@ impl SignIn {
     }
 }
 
-fn with_saved_accounts(staged: Vec<u8>, current: &[u8]) -> Option<Vec<u8>> {
-    let current: Value = serde_json::from_slice(current).ok()?;
-    let Some(others) = current.get("other_sessions") else {
-        return Some(staged);
+fn with_saved_accounts(staged: Vec<u8>, current: &[u8]) -> Vec<u8> {
+    let Some(saved) = serde_json::from_slice::<Value>(current)
+        .ok()
+        .and_then(|current| current.get("other_sessions").cloned())
+    else {
+        return staged;
     };
-    let mut login: Value = serde_json::from_slice(&staged).ok()?;
-    login
-        .as_object_mut()?
-        .insert("other_sessions".into(), others.clone());
-    serde_json::to_vec_pretty(&login).ok()
+    let Some(mut login) = serde_json::from_slice::<Value>(&staged).ok() else {
+        return staged;
+    };
+    let Some(object) = login.as_object_mut() else {
+        return staged;
+    };
+    object.insert("other_sessions".into(), saved);
+    serde_json::to_vec_pretty(&login).unwrap_or(staged)
 }
 
 #[cfg(all(test, unix))]

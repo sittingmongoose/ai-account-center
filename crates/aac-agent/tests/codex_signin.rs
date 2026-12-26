@@ -1438,28 +1438,21 @@ fn owner_unchanged_neighbour_installs() {
     assert_eq!(held, Some(login("work", "new")));
 }
 
-/// The reading has seen a login in this file, and then the login went: the memory of it stays.
 fn the_reading_saw_it_then_it_went(computer: &Computer, path: &Path, who: &str) {
     file(path, &login_still_good(who));
     computer.inventory();
     std::fs::remove_file(path).unwrap();
 }
 
-fn the_round_has_read_it(computer: &Computer, who: &str) {
-    let answer = computer.agent(
-        "codex-renew",
-        json!({"pinIdentity": computer.pin(who), "pinEmail": format!("{who}@example.test")}),
-    );
-    assert_eq!(answer["outcome"], "not-due", "{answer}");
-}
-
 #[test]
 fn the_memory_names_a_home_whose_name_holds_no_address() {
     let computer = Computer::new();
     computer.name_instances(&[("spare", "Work laptop")]);
-    computer.sign_in_instance("spare", &login_still_good("work"));
-    the_round_has_read_it(&computer, "work");
-    std::fs::remove_file(computer.instance("spare").join("auth.json")).unwrap();
+    the_reading_saw_it_then_it_went(
+        &computer,
+        &computer.instance("spare").join("auth.json"),
+        "work",
+    );
 
     let offered = computer.offered("work");
 
@@ -1471,9 +1464,11 @@ fn the_memory_names_a_home_whose_name_holds_no_address() {
 fn neighbour_a_name_with_another_address_does_not_silence_the_memory() {
     let computer = Computer::new();
     computer.name_instances(&[("spare", "team@example.test")]);
-    computer.sign_in_instance("spare", &login_still_good("work"));
-    the_round_has_read_it(&computer, "work");
-    std::fs::remove_file(computer.instance("spare").join("auth.json")).unwrap();
+    the_reading_saw_it_then_it_went(
+        &computer,
+        &computer.instance("spare").join("auth.json"),
+        "work",
+    );
 
     let offered = computer.offered("work");
 
@@ -1485,9 +1480,11 @@ fn neighbour_a_name_with_another_address_does_not_silence_the_memory() {
 fn neighbour_a_name_holding_the_remembered_address_still_counts() {
     let computer = Computer::new();
     computer.name_instances(&[("spare", "work@example.test")]);
-    computer.sign_in_instance("spare", &login_still_good("work"));
-    the_round_has_read_it(&computer, "work");
-    std::fs::remove_file(computer.instance("spare").join("auth.json")).unwrap();
+    the_reading_saw_it_then_it_went(
+        &computer,
+        &computer.instance("spare").join("auth.json"),
+        "work",
+    );
 
     let offered = computer.offered("work");
 
@@ -1748,16 +1745,15 @@ fn a_bedrock_key_beside_tokens_is_what_codex_uses() {
 fn team_held_the_home_last(the_round_saw_team: bool) -> Computer {
     let computer = Computer::new();
     computer.name_instances(&[("spare", "Work laptop")]);
-    computer.sign_in_instance("spare", &login_still_good("work"));
-    the_round_has_read_it(&computer, "work");
-    computer.sign_in_instance("spare", &login_still_good("team"));
+    let spare = computer.instance("spare").join("auth.json");
+    the_reading_saw_it_then_it_went(&computer, &spare, "work");
     if the_round_saw_team {
-        // the reading is what writes the memory, so the case has the reading the order names
-        the_round_has_read_it(&computer, "team");
+        the_reading_saw_it_then_it_went(&computer, &spare, "team");
     } else {
+        file(&spare, &login_still_good("team"));
         computer.inventory();
+        std::fs::remove_file(&spare).unwrap();
     }
-    std::fs::remove_file(computer.instance("spare").join("auth.json")).unwrap();
     file(&computer.default_login(), &login_still_good("work"));
     computer
 }
@@ -1785,9 +1781,11 @@ fn a_home_the_round_saw_team_in_is_not_offered_to_work() {
 fn neighbour_a_home_the_round_saw_work_in_last_is_offered_to_work() {
     let computer = Computer::new();
     computer.name_instances(&[("spare", "Work laptop")]);
-    computer.sign_in_instance("spare", &login_still_good("work"));
-    the_round_has_read_it(&computer, "work");
-    std::fs::remove_file(computer.instance("spare").join("auth.json")).unwrap();
+    the_reading_saw_it_then_it_went(
+        &computer,
+        &computer.instance("spare").join("auth.json"),
+        "work",
+    );
 
     let offered = computer.offered("work");
 
@@ -1803,10 +1801,7 @@ fn a_started_sign_in_can_finish(text: Option<&str>) {
     }
     file(&computer.home.join("issued.json"), &login("work", "new"));
     let reply = computer.step("prepare", "work", JOB);
-    if reply["status"] != "ok" {
-        println!("honest refusal before any code: {reply}");
-        return;
-    }
+    assert_eq!(reply["status"], "ok", "{reply}");
     let argv: Vec<String> = serde_json::from_value(reply["argv"].clone()).unwrap();
     assert!(computer.run_cli(argv));
     let installed = computer.step("install", "work", JOB);
@@ -1814,6 +1809,49 @@ fn a_started_sign_in_can_finish(text: Option<&str>) {
         installed["status"], "ok",
         "prepare said ok, install: {installed}"
     );
+}
+
+fn the_saved_accounts_survive_a_new_login(held: &str) {
+    let computer = Computer::new();
+    computer.name_instances(&[("work", "work@example.test")]);
+    computer.sign_in_instance("work", held);
+    let kept = json!([{"account_id": "account-other", "refresh_token": "theirs"}]);
+    file(&computer.home.join("issued.json"), &login("work", "new"));
+
+    let reply = computer.step("prepare", "work", JOB);
+    assert_eq!(reply["status"], "ok", "{reply}");
+    let argv: Vec<String> = serde_json::from_value(reply["argv"].clone()).unwrap();
+    assert!(computer.run_cli(argv));
+    let installed = computer.step("install", "work", JOB);
+    assert_eq!(installed["status"], "ok", "{installed}");
+
+    let after: Value = serde_json::from_str(&computer.read_instance("work").unwrap()).unwrap();
+    assert_eq!(after["other_sessions"], kept, "{after}");
+    assert_eq!(after["tokens"]["refresh_token"], "new", "{after}");
+}
+
+#[test]
+fn a_signed_out_file_keeps_the_other_accounts_codex_saved() {
+    the_saved_accounts_survive_a_new_login(
+        r#"{"auth_mode":"chatgpt","tokens":null,"other_sessions":[{"account_id":"account-other","refresh_token":"theirs"}]}"#,
+    );
+}
+
+#[test]
+fn a_file_without_an_account_keeps_the_other_accounts_codex_saved() {
+    the_saved_accounts_survive_a_new_login(
+        r#"{"auth_mode":"chatgpt","tokens":{"refresh_token":"theirs"},"other_sessions":[{"account_id":"account-other","refresh_token":"theirs"}]}"#,
+    );
+}
+
+#[test]
+fn neighbour_the_own_login_keeps_the_other_accounts_codex_saved() {
+    let own = json!({
+        "auth_mode": "chatgpt",
+        "tokens": serde_json::from_str::<Value>(&login("work", "own")).unwrap()["tokens"].clone(),
+        "other_sessions": [{"account_id": "account-other", "refresh_token": "theirs"}],
+    });
+    the_saved_accounts_survive_a_new_login(&own.to_string());
 }
 
 fn no_email_login() -> String {
@@ -2004,9 +2042,11 @@ fn neighbour_with_a_shadow_the_leftover_comes_first() {
 fn memory_under_data_folder(data_folder: &str) -> usize {
     let computer = Computer::new();
     computer.name_instances(&[("spare", "Work laptop")]);
-    computer.sign_in_instance("spare", &login_still_good("work"));
-    the_round_has_read_it(&computer, "work");
-    std::fs::remove_file(computer.instance("spare").join("auth.json")).unwrap();
+    the_reading_saw_it_then_it_went(
+        &computer,
+        &computer.instance("spare").join("auth.json"),
+        "work",
+    );
     folder(&computer.home.join(data_folder));
     let answered = computer.agent(
         "failover-inventory",
@@ -2101,8 +2141,6 @@ fn two_instances_of_one_account_one_logged_out_is_offered() {
 fn neighbour_two_instances_the_second_name_without_address() {
     let computer = Computer::new();
     computer.name_instances(&[("first", "gmail"), ("second", "work@example.test")]);
-    computer.sign_in_instance("first", &login_still_good("work"));
-    the_round_has_read_it(&computer, "work");
     the_reading_saw_it_then_it_went(
         &computer,
         &computer.instance("first").join("auth.json"),
@@ -2186,12 +2224,14 @@ fn neighbour_a_workspace_home_the_round_saw_the_account_in_is_offered_to_it() {
 fn remembered_folder_then_signed_out(still_an_instance: bool) -> Vec<Value> {
     let computer = Computer::new();
     computer.name_instances(&[("old", "Work laptop")]);
-    computer.sign_in_instance("old", &login_still_good("work"));
-    the_round_has_read_it(&computer, "work");
+    the_reading_saw_it_then_it_went(
+        &computer,
+        &computer.instance("old").join("auth.json"),
+        "work",
+    );
     if !still_an_instance {
         computer.settings(json!({}));
     }
-    std::fs::remove_file(computer.instance("old").join("auth.json")).unwrap();
     file(&computer.default_login(), &login_still_good("work"));
     computer.offered("work")
 }
@@ -2214,9 +2254,11 @@ fn neighbour_the_same_folder_still_in_use_is_offered() {
 fn a_memory_that_cannot_be_read_is_no_failure_of_the_reading() {
     let computer = Computer::new();
     computer.name_instances(&[("spare", "Work laptop")]);
-    computer.sign_in_instance("spare", &login_still_good("work"));
-    the_round_has_read_it(&computer, "work");
-    std::fs::remove_file(computer.instance("spare").join("auth.json")).unwrap();
+    the_reading_saw_it_then_it_went(
+        &computer,
+        &computer.instance("spare").join("auth.json"),
+        "work",
+    );
     file(
         &computer.home.join(".ccs/codex-homes.json"),
         "{\"version\":1,",

@@ -4460,7 +4460,8 @@ for line in sys.stdin:
     #[tokio::test]
     async fn a_note_kept_from_home_is_not_put_under_nas1s_name() {
         let row = kept_then_signed_out_at_home_then_read_on_nas1("ubuntu").await;
-        assert!(row["otherHome"].is_null() || row["host"] == "nas1", "{row}");
+        assert_eq!(row["host"], "ubuntu", "{row}");
+        assert!(row["otherHome"].is_null(), "{row}");
     }
 
     #[tokio::test]
@@ -4497,10 +4498,14 @@ for line in sys.stdin:
     async fn damage_is_still_said_when_another_computer_is_silent() {
         let row = only_login_damaged_on_the_t3_computer(true).await;
         let said = row["message"].as_str().unwrap_or_default();
-        assert!(
-            said.contains("cannot be read") || said.contains("Ubuntu"),
-            "{row}"
-        );
+        let damage = said
+            .find("A Codex login on this computer cannot be read")
+            .unwrap_or_else(|| panic!("the damage is said: {row}"));
+        let silent = said
+            .find("could not be checked on these fallback computers")
+            .unwrap_or_else(|| panic!("the silent computer is said: {row}"));
+        assert!(damage < silent, "the damage comes first: {row}");
+        assert!(said.contains("Nas1"), "{row}");
     }
 
     #[tokio::test]

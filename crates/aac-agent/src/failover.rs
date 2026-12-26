@@ -804,7 +804,6 @@ enum SignedOut {
     TheOnlyUnnamed(PathBuf),
 }
 
-/// What a name says about the address it belongs to: `None` when it names no address at all.
 fn names_address(label: &str, address: &str) -> Option<bool> {
     let mut addresses = label
         .split(|c: char| c.is_whitespace() || "()<>[],;".contains(c))
@@ -814,8 +813,6 @@ fn names_address(label: &str, address: &str) -> Option<bool> {
     Some(addresses.any(|held| held.eq_ignore_ascii_case(address)))
 }
 
-/// An instance's home AAC may sign into for `identity`: the home this account was last seen in
-/// first, then the one home named for its address, then the one instance the computer has.
 fn signed_out_t3_home(
     home: &Path,
     ccs: &Path,
@@ -969,11 +966,8 @@ pub(crate) enum WhatAHomeHolds {
     NoFolder,
     NoFile,
     Empty,
-    /// Tokens whose account cannot be read: no login, and no proof of whose home this is.
     Unaccounted,
-    Unreadable {
-        replaceable: bool,
-    },
+    Unreadable { replaceable: bool },
 }
 
 pub(crate) struct HeldHome {
@@ -1114,8 +1108,6 @@ fn read_codex_home(folder: &Path, ccs: &Path, now: Option<i64>) -> WhatAHomeHold
     holds
 }
 
-/// Writes down the login this reading saw in each home, so a later one can say whose it is; a
-/// write that fails is no reading's failure.
 fn remember_what_was_seen(home: &Path, read: &[ReadHome]) {
     let seen: Vec<codex_renew::SeenHome> = read
         .iter()
@@ -1177,12 +1169,9 @@ fn captured_codex(home: &Path, ccs: &Path, damaged: Damaged) -> Option<Vec<Captu
     let now = aac_core::UtcMs::now().ok().map(|clock| clock.get() as i64);
     let homes = read_codex_homes(home, ccs, now)?;
     if damaged == Damaged::Refuses
-        && homes.iter().any(|read| {
-            matches!(
-                read.state,
-                WhatAHomeHolds::Unreadable { replaceable: false }
-            )
-        })
+        && homes
+            .iter()
+            .any(|read| matches!(read.state, WhatAHomeHolds::Unreadable { .. }))
     {
         return None;
     }
@@ -1502,7 +1491,6 @@ pub(crate) struct CodexHomes {
     pub(crate) damaged_saved_home_selectors: Vec<String>,
 }
 
-/// Whether a home is one the page cannot read: a damaged file, or tokens without an account.
 fn unreadable_here(holds: &WhatAHomeHolds) -> bool {
     matches!(
         holds,
@@ -1510,8 +1498,6 @@ fn unreadable_here(holds: &WhatAHomeHolds) -> bool {
     )
 }
 
-/// Whether AAC may replace a home's login file: the one answer `prepare`, an offer and `install`
-/// all ask, asked of what the home holds.
 pub(crate) fn aac_may_write_here(holds: &WhatAHomeHolds, identity: Option<&str>) -> bool {
     match holds {
         WhatAHomeHolds::Held(held) => identity == Some(held.identity.as_str()),
@@ -1521,7 +1507,6 @@ pub(crate) fn aac_may_write_here(holds: &WhatAHomeHolds, identity: Option<&str>)
     }
 }
 
-/// What a login file holds, from its bytes alone: no bytes, no file.
 pub(crate) fn what_the_file_holds(bytes: Option<&[u8]>) -> WhatAHomeHolds {
     let Some(bytes) = bytes else {
         return WhatAHomeHolds::NoFile;
@@ -1532,14 +1517,12 @@ pub(crate) fn what_the_file_holds(bytes: Option<&[u8]>) -> WhatAHomeHolds {
     what_the_bytes_hold(&raw, None)
 }
 
-/// What the home at `folder` holds now, asked the way the reading asks it.
 pub(crate) fn what_a_home_holds(folder: &Path, ccs: &Path) -> WhatAHomeHolds {
     let now = aac_core::UtcMs::now().ok().map(|clock| clock.get() as i64);
     proof::scope_opt(|| read_codex_home(folder, ccs, now))
         .unwrap_or(WhatAHomeHolds::Unreadable { replaceable: false })
 }
 
-/// The homes T3's settings write, each with the name of the instance that writes it.
 fn written_homes(home: &Path, ccs: &Path) -> Vec<(PathBuf, String)> {
     t3_instances(home, ccs, "codex")
         .into_iter()
@@ -2360,8 +2343,6 @@ mod inventory_parity_tests {
             let col = run(&col_req).expect("collect");
             assert_ne!(col, proof::fallback(), "{label} collect: {col}");
             assert_eq!(col["action"], "collect", "{label}: {col}");
-            // the damaged home is named in incompleteSelectors too, so a stale candidate of it
-            // is unread rather than changed
             assert_eq!(col["failureCode"], "unavailable", "{label}: {col}");
             assert!(col["sample"].is_null(), "{label}: {col}");
         }
