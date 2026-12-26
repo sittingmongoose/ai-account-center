@@ -1588,15 +1588,6 @@ mod card_tests {
         assert!(text.contains("The price changed on Dec 1."), "{text}");
     }
 
-    fn facts_with_no_listing(route: &str) -> ::serde_json::Value {
-        let mut table = facts_of(&[("google", 1.0, "builtin")]);
-        table.as_object_mut().expect("table").insert(
-            format!("gemini-4-argon\0{route}"),
-            ::serde_json::Value::Null,
-        );
-        table
-    }
-
     #[test]
     fn a_route_on_the_stand_in_beside_a_listed_one_shows_the_listed_price() {
         for (listed_at, stand_in_at) in [
@@ -1627,7 +1618,7 @@ mod card_tests {
         if let Some(base) = table
             .as_object_mut()
             .expect("table")
-            .get_mut("gemini-4-argon")
+            .get_mut("gemini-4-argon\0")
             && let Some(source) = base.as_object_mut().and_then(|row| row.get_mut("source"))
         {
             *source = json!("fallback");
@@ -1711,7 +1702,16 @@ mod card_tests {
                 "to": aac_num::ecma::to_iso_string(now),
                 "tz": "UTC",
             },
-            "activity": {"models": models},
+            "activity": {
+                "status": "ok",
+                "totals": {
+                    "inputTokens": TOKENS[0],
+                    "outputTokens": TOKENS[1],
+                    "cacheCreationTokens": TOKENS[2],
+                    "cacheReadTokens": TOKENS[3],
+                },
+                "models": models,
+            },
         });
         let data = activity_data(&payload, now).expect("activity");
         let zone = intl::Zone::proven(0, aac_num::ecma::MAX_TIME, &[[0, 0]]).expect("UTC zone");
