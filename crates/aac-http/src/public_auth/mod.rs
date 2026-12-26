@@ -1401,9 +1401,9 @@ fn authorize(state: &mut AuthRuntime, facts: Facts, ws: bool) -> Decision {
             if bearer(&req.headers).is_some() {
                 return Decision::Reply(ws_refusal(403));
             }
-            let Some((id, session)) = session.filter(|(_, session)| {
-                epoch.as_ref().is_ok_and(|epoch| session.current(*epoch))
-            }) else {
+            let Some((id, session)) = session
+                .filter(|(_, session)| epoch.as_ref().is_ok_and(|epoch| session.current(*epoch)))
+            else {
                 return Decision::Reply(ws_refusal(if unchecked { 503 } else { 401 }));
             };
             Some(state.sessions.watch(&id, session.epoch))

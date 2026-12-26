@@ -347,7 +347,9 @@ impl Files {
         let expected = config.stamp();
         match self.present(CREDENTIAL, SMALL, true) {
             Present::Missing => (),
-            Present::Bytes(bytes) if stamp_of(&bytes) == Some(expected) => return Ok(()),
+            Present::Bytes(bytes) if stamp_of(&bytes).is_some_and(|stamp| stamp == *expected) => {
+                return Ok(());
+            }
             Present::Unread => return Err(StoreError),
             Present::Bytes(_) | Present::Damaged => {
                 self.bump_epoch()?;
@@ -426,7 +428,7 @@ fn epoch_of(bytes: &[u8]) -> Option<i64> {
     }
     state["sessionEpoch"]
         .as_i64()
-        .filter(|epoch| epoch.unsigned_abs() <= MAX_EPOCH)
+        .filter(|epoch| epoch.unsigned_abs() <= MAX_EPOCH.unsigned_abs())
 }
 
 fn stamp_of(bytes: &[u8]) -> Option<Value> {

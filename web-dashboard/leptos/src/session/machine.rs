@@ -297,7 +297,8 @@ impl Core {
                     self.publish(true, "default", Extras::default());
                 } else if status.get("accessMode").and_then(Value::as_str) == Some("setup") {
                     self.show_setup(Extras::default());
-                } else if status.get("signedOutReason").and_then(Value::as_str) == Some("unchecked") {
+                } else if status.get("signedOutReason").and_then(Value::as_str) == Some("unchecked")
+                {
                     self.publish(
                         false,
                         "default",
@@ -1177,7 +1178,9 @@ mod tests {
         assert!(!h.last().signed_in);
         assert_eq!(
             h.last().message.as_deref(),
-            Some("The dashboard could not check your sign-in just now. Reload to try again, or sign in."),
+            Some(
+                "The dashboard could not check your sign-in just now. Reload to try again, or sign in."
+            ),
             "the form says the check could not be made"
         );
     }

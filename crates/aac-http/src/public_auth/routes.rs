@@ -925,7 +925,7 @@ mod tests {
             tls,
             at: 0,
         };
-        let reply = check(config, &req, session).unwrap();
+        let reply = check(config, &req, session, false).unwrap();
         let bytes = axum::body::to_bytes(reply.into_body(), usize::MAX)
             .await
             .unwrap();
