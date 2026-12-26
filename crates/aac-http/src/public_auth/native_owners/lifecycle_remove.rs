@@ -1311,6 +1311,110 @@ mod tests {
         jobs.stop().await;
     }
 
+    async fn rev2_removal_lines(hold: &str, provider_gone: bool) -> Vec<String> {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let buffer: LogBuffer = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        tracing::subscriber::set_global_default(
+            tracing_subscriber::fmt()
+                .with_writer(Capture(buffer.clone()))
+                .with_ansi(false)
+                .with_max_level(tracing::Level::WARN)
+                .finish(),
+        )
+        .expect("this case runs alone in its process");
+        let (native, jobs) = start_native(&root).await;
+        ready_root(&root, &native).await;
+        let rows = aac_files::registry::rows().unwrap();
+        let held = match hold {
+            "keys" => Some(hold_key_folder(
+                &root,
+                &native.owners,
+                "opencode-go-00000000.json",
+            )),
+            "list" => Some(
+                native
+                    .owners
+                    .claim(rows, "account-registry", &root, None)
+                    .unwrap(),
+            ),
+            _ => None,
+        };
+        let mut reviewed = named_key("ubuntu", None);
+        if provider_gone {
+            reviewed.id = "opencode-go:acct:ffffffff".into();
+            reviewed.credential = Credential::AacKey {
+                key_id: "ffffffff".into(),
+            };
+        }
+        buffer.lock().unwrap().clear();
+        let answer = remove(&native, &reviewed).await;
+        let text = logged_here(&buffer);
+        drop(held);
+        jobs.stop().await;
+        println!("REV2 hold {hold} answer {answer:?} log {text}");
+        text.lines().map(str::to_owned).collect()
+    }
+
+    #[tokio::test]
+    async fn rev2_a_removal_stopped_by_a_busy_key_folder_writes_one_line() {
+        let lines = rev2_removal_lines("keys", false).await;
+        assert_eq!(lines.len(), 1, "one failed removal, one line: {lines:#?}");
+    }
+
+    #[tokio::test]
+    async fn rev2_a_removal_stopped_by_a_busy_key_folder_names_busy() {
+        let lines = rev2_removal_lines("keys", false).await;
+        let own = lines
+            .iter()
+            .find(|line| line.contains("the removal failed"))
+            .unwrap();
+        assert!(
+            own.contains("Busy"),
+            "the removal's own line names its cause: {own}"
+        );
+    }
+
+    #[tokio::test]
+    async fn rev2_a_removal_stopped_by_a_busy_account_list_writes_one_line() {
+        let lines = rev2_removal_lines("list", false).await;
+        assert_eq!(lines.len(), 1, "one failed removal, one line: {lines:#?}");
+        assert!(lines[0].contains("Busy"), "{lines:?}");
+    }
+
+    #[tokio::test]
+    async fn rev2_a_removal_of_a_changed_account_writes_no_line() {
+        let lines = rev2_removal_lines("none", true).await;
+        assert!(
+            lines.is_empty(),
+            "an answer that is not failed writes none: {lines:#?}"
+        );
+    }
+
+    #[test]
+    fn rev2_a_review_that_failed_does_not_say_it_was_deleting() {
+        let (_own, log) = removal_log();
+        let _ = super::saved_error(super::codex::RemoveError::Failed, false, "codex");
+        let text = logged_here(&log);
+        println!("REV2 review: {text}");
+        assert!(
+            !text.contains("deleting"),
+            "the first click only reviews, the line names another step: {text}"
+        );
+    }
+
+    #[test]
+    fn rev2_a_deletion_that_failed_says_it_was_deleting() {
+        let (_own, log) = removal_log();
+        let _ = super::saved_error(super::codex::RemoveError::Failed, true, "codex");
+        assert!(logged_here(&log).contains("deleting"));
+    }
+
     #[test]
     fn a_saved_login_whose_removal_failed_names_its_step() {
         let (_own, log) = removal_log();

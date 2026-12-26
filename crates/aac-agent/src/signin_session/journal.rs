@@ -775,6 +775,155 @@ mod tests {
         );
     }
 
+    fn rev2_held(root: &std::path::Path, id: &str) -> aac_files::OwnedStore {
+        aac_files::registry::claim_as_agent("signin-jobs", root, Some(&format!("{id}.json")))
+            .unwrap()
+    }
+
+    #[test]
+    fn rev2_a_cancel_that_meets_a_held_job_waits_for_it() {
+        let dir = private_dir();
+        let journal = Journal::open(dir.path()).unwrap();
+        let id = "job_0123456789abcdef";
+        journal
+            .record(&entry(id, "waiting", std::process::id(), None))
+            .unwrap();
+        let held = rev2_held(dir.path(), id);
+        let releaser = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(1500));
+            drop(held);
+        });
+        let started = std::time::Instant::now();
+        let answer = journal.request_cancel(id).map(|entry| entry.is_some());
+        let waited = started.elapsed();
+        releaser.join().unwrap();
+        let flag = journal.read(id).unwrap().cancel_requested;
+        println!("REV2 held first: waited {waited:?} answer {answer:?} flag {flag}");
+        assert!(
+            matches!(answer, Ok(true)) && flag,
+            "a cancel that meets a held job waits up to five seconds for it: waited {waited:?}, answer {answer:?}, flag recorded {flag}"
+        );
+    }
+
+    #[test]
+    fn rev2_a_cancel_of_a_free_job_is_recorded_and_an_unknown_job_is_none() {
+        let dir = private_dir();
+        let journal = Journal::open(dir.path()).unwrap();
+        let id = "job_0123456789abcdef";
+        journal
+            .record(&entry(id, "waiting", std::process::id(), None))
+            .unwrap();
+        assert!(matches!(journal.request_cancel(id), Ok(Some(_))));
+        assert!(journal.read(id).unwrap().cancel_requested);
+        assert!(matches!(
+            journal.request_cancel("job_ffffffffffffffff"),
+            Ok(None)
+        ));
+    }
+
+    fn rev2_cancel_while_the_job_writes(write: impl FnOnce(&mut Entry) + 'static) -> Entry {
+        let dir = private_dir();
+        let journal = Journal::open(dir.path()).unwrap();
+        let id = "job_0123456789abcdef";
+        journal
+            .record(&entry(id, "waiting", std::process::id(), None))
+            .unwrap();
+        let root = dir.path().to_path_buf();
+        BETWEEN_READ_AND_WRITE.with(|slot| {
+            *slot.borrow_mut() = Some(Box::new(move || {
+                let held = rev2_held(&root, "job_0123456789abcdef");
+                let mut written =
+                    entry("job_0123456789abcdef", "waiting", std::process::id(), None);
+                write(&mut written);
+                held.write(&serde_json::to_vec(&written).unwrap()).unwrap();
+                std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_millis(150));
+                    drop(held);
+                });
+            }));
+        });
+        let answer = journal.request_cancel(id).map(|entry| entry.is_some());
+        let after = journal.read(id).unwrap();
+        println!(
+            "REV2 written while it waited: answer {answer:?} state {} finished {:?} installing {} relay {:?} flag {}",
+            after.job["state"],
+            after.finished_at,
+            after.install_pending,
+            after.relay,
+            after.cancel_requested
+        );
+        after
+    }
+
+    #[test]
+    fn rev2_a_cancel_keeps_the_end_the_job_wrote_while_it_waited() {
+        let after = rev2_cancel_while_the_job_writes(|entry| {
+            entry.job["state"] = json!("succeeded");
+            entry.finished_at = Some(1_763_424_000_000);
+        });
+        assert_eq!(
+            (after.job["state"].as_str(), after.finished_at),
+            (Some("succeeded"), Some(1_763_424_000_000)),
+            "the end the job wrote while the cancel waited is written over"
+        );
+    }
+
+    #[test]
+    fn rev2_a_cancel_keeps_the_install_the_job_announced_while_it_waited() {
+        let after = rev2_cancel_while_the_job_writes(|entry| {
+            entry.job["state"] = json!("verifying");
+            entry.install_pending = true;
+        });
+        assert!(
+            after.install_pending,
+            "the install the job announced while the cancel waited is written over"
+        );
+    }
+
+    #[test]
+    fn rev2_a_cancel_keeps_the_relay_the_job_recorded_while_it_waited() {
+        let after = rev2_cancel_while_the_job_writes(|entry| {
+            entry.relay = Some(ProcessMark::of(std::process::id()));
+        });
+        assert!(after.relay.is_some() && after.cancel_requested);
+    }
+
+    fn rev2_job_writes_around_a_cancel(cancel_inside: bool) -> bool {
+        let dir = private_dir();
+        let journal = Journal::open(dir.path()).unwrap();
+        let id = "job_0123456789abcdef";
+        let running = entry(id, "waiting", std::process::id(), None);
+        journal.record(&running).unwrap();
+        let root = dir.path().to_path_buf();
+        let cancel = move || {
+            let second = Journal::open(&root).unwrap();
+            assert!(matches!(
+                second.request_cancel("job_0123456789abcdef"),
+                Ok(Some(_))
+            ));
+        };
+        if cancel_inside {
+            BETWEEN_READ_AND_WRITE.with(|slot| *slot.borrow_mut() = Some(Box::new(cancel)));
+        } else {
+            cancel();
+        }
+        journal.record(&running).unwrap();
+        journal.read(id).unwrap().cancel_requested
+    }
+
+    #[test]
+    fn rev2_a_job_write_keeps_the_cancel_set_between_its_read_and_its_write() {
+        assert!(
+            rev2_job_writes_around_a_cancel(true),
+            "the recorded cancel is written over by the job's own write"
+        );
+    }
+
+    #[test]
+    fn rev2_a_job_write_keeps_the_cancel_set_before_it() {
+        assert!(rev2_job_writes_around_a_cancel(false));
+    }
+
     #[test]
     fn cancel_flag_is_recorded() {
         isolated(

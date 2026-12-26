@@ -595,6 +595,69 @@ fn an_in_home_link_under_a_symlinked_ancestor_is_still_a_home() {
     assert!(claude.is_empty());
 }
 
+#[cfg(unix)]
+fn rev2_alias_home() -> (tempfile::TempDir, tempfile::TempDir, PathBuf, PathBuf) {
+    let real = tempfile::tempdir().unwrap();
+    let alias = tempfile::tempdir().unwrap();
+    let true_home = fs::canonicalize(real.path()).unwrap();
+    std::os::unix::fs::symlink(&true_home, alias.path().join("home")).unwrap();
+    let h = alias.path().join("home");
+    write(&h.join("nest/codex-ish/config.toml"), "");
+    write(
+        &h.join("nest/codex-ish/sessions/rollout-2026-10-01T15-00-00-44444444-0000-0000-0000-000000000004.jsonl"),
+        &codex_rollout("alias-codex", 175),
+    );
+    (real, alias, h, true_home)
+}
+
+#[cfg(unix)]
+#[test]
+fn rev2_a_link_written_by_the_real_name_of_the_home_is_inside_it() {
+    let (_real, _alias, h, true_home) = rev2_alias_home();
+    std::os::unix::fs::symlink(true_home.join("nest/codex-ish"), h.join("linked-codex")).unwrap();
+    let (codex, _, _) = discover::signature_homes(&h);
+    println!("REV2 real spelling: {codex:?}");
+    assert_eq!(codex, vec![h.join("linked-codex")], "a link inside the home is inside the home");
+}
+
+#[cfg(unix)]
+#[test]
+fn rev2_a_link_written_by_the_other_name_is_inside_a_home_given_by_its_real_name() {
+    let (_real, _alias, h, true_home) = rev2_alias_home();
+    std::os::unix::fs::symlink(h.join("nest/codex-ish"), h.join("linked-codex")).unwrap();
+    let found = aac_usage::fsx::link_inside(&true_home.join("linked-codex"), &true_home);
+    println!("REV2 other spelling: {found:?}");
+    assert_eq!(found, Some(true_home.join("nest/codex-ish")));
+}
+
+#[cfg(unix)]
+#[test]
+fn rev2_a_relative_link_is_inside_a_home_behind_a_link_and_counts_once() {
+    let (_real, _alias, h, true_home) = rev2_alias_home();
+    std::os::unix::fs::symlink("nest/codex-ish", h.join("linked-codex")).unwrap();
+    std::os::unix::fs::symlink(h.join("nest/codex-ish"), h.join("linked-again")).unwrap();
+    let answer = protocol::scan(&request(&["codex"]), &h, &env(&h));
+    println!("REV2 counted {} for {true_home:?}", events(&answer, "codex"));
+    assert_eq!(events(&answer, "codex"), 1, "{answer}");
+}
+
+#[cfg(unix)]
+#[test]
+fn rev2_a_link_that_leaves_a_home_behind_a_link_is_not_read() {
+    let (_real, alias, h, _true_home) = rev2_alias_home();
+    let outside = alias.path().join("home-beside");
+    write(&outside.join("config.toml"), "");
+    write(
+        &outside.join("sessions/rollout-2026-10-01T15-00-00-55555555-0000-0000-0000-000000000005.jsonl"),
+        &codex_rollout("outside-codex", 99),
+    );
+    std::os::unix::fs::symlink(&outside, h.join("leaves-codex")).unwrap();
+    std::os::unix::fs::symlink(&outside, h.join("nest/hop")).unwrap();
+    std::os::unix::fs::symlink(h.join("nest/hop"), h.join("leaves-by-a-hop")).unwrap();
+    let (codex, _, _) = discover::signature_homes(&h);
+    assert!(codex.is_empty(), "{codex:?}");
+}
+
 #[test]
 fn more_than_512_folders_still_hit_the_signature_limit() {
     let home = tempfile::tempdir().unwrap();
