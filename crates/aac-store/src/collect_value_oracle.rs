@@ -260,9 +260,23 @@ struct SessionBucket {
 
 #[derive(Default)]
 struct OracleHours {
-    weight: f64,
+    weights: [f64; 4],
     rates: [f64; 4],
     last_at: i64,
+}
+
+fn weighted_rates(hours: &OracleHours, last: Rates) -> Rates {
+    let last = [last.input, last.output, last.cache_creation, last.cache_read];
+    let mut out = [0.0; 4];
+    for (((out, sum), weight), last) in out.iter_mut().zip(hours.rates).zip(hours.weights).zip(last) {
+        *out = if weight > 0.0 { sum / weight } else { last };
+    }
+    Rates {
+        input: out[0],
+        output: out[1],
+        cache_creation: out[2],
+        cache_read: out[3],
+    }
 }
 
 fn unlogged_by_hour(hourly: &[Value], pricing: &dyn Pricing, into: &mut HashMap<(String, String), OracleHours>) {
@@ -288,17 +302,17 @@ fn unlogged_by_hour(hourly: &[Value], pricing: &dyn Pricing, into: &mut HashMap<
             count(&entry["cacheReadTokens"]) as f64,
         ];
         let resolution = pricing.resolve(&model_name, provider.as_deref(), at);
-        let rates = resolution.rates;
-        let weight: f64 = tokens.iter().sum();
+        let rates = [rates.input, rates.output, rates.cache_creation, rates.cache_read];
         let priced = into.entry((session.to_string(), model_key)).or_default();
-        priced.weight += weight;
-        for (sum, rate) in
-            priced
-                .rates
-                .iter_mut()
-                .zip([rates.input, rates.output, rates.cache_creation, rates.cache_read])
+        for (((weight, sum), tokens), rate) in priced
+            .weights
+            .iter_mut()
+            .zip(priced.rates.iter_mut())
+            .zip(tokens)
+            .zip(rates)
         {
-            *sum += weight * rate;
+            *weight += tokens;
+            *sum += tokens * rate;
         }
         priced.last_at = priced.last_at.max(at);
     }
@@ -406,14 +420,9 @@ pub fn aggregate_sessions(rows: &[Value], hourly: &[Value], pricing: &dyn Pricin
                 .entry((model_key.clone(), at))
                 .or_insert_with(|| pricing.resolve(&model_name, provider, at))
                 .clone();
-            let rates = match hours.filter(|hours| hours.weight > 0.0) {
+            let rates = match hours {
                 None => resolved.rates,
-                Some(hours) => Rates {
-                    input: hours.rates[0] / hours.weight,
-                    output: hours.rates[1] / hours.weight,
-                    cache_creation: hours.rates[2] / hours.weight,
-                    cache_read: hours.rates[3] / hours.weight,
-                },
+                Some(hours) => weighted_rates(hours, resolved.rates),
             };
             let [input, output, write, read] = bucket.unlogged.get(&model_key).copied().unwrap_or([0.0; 4]);
             let listed = (input / 1_000_000.0) * rates.input

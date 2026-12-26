@@ -394,9 +394,23 @@ struct ModelSlot {
 
 #[derive(Default)]
 struct PricedHours {
-    weight: f64,
+    weights: [f64; 4],
     rates: [f64; 4],
     last_at: i64,
+}
+
+fn weighted_rates(hours: &PricedHours, last: Rates) -> Rates {
+    let last = [last.input, last.output, last.cache_creation, last.cache_read];
+    let mut out = [0.0; 4];
+    for (((out, sum), weight), last) in out.iter_mut().zip(hours.rates).zip(hours.weights).zip(last) {
+        *out = if weight > 0.0 { sum / weight } else { last };
+    }
+    Rates {
+        input: out[0],
+        output: out[1],
+        cache_creation: out[2],
+        cache_read: out[3],
+    }
 }
 
 fn unlogged_by_hour(
@@ -447,17 +461,17 @@ fn unlogged_by_hour(
             .or_insert_with(|| pricing.resolve(&row.model, key.0.as_deref(), at))
             .clone();
         let tokens = entry_tokens(row).map(|value| value as f64);
-        let weight: f64 = tokens.iter().sum();
-        let rates = resolution.rates;
+        let rates = [rates.input, rates.output, rates.cache_creation, rates.cache_read];
         let priced = by_hour.entry((session.to_owned(), key)).or_default();
-        priced.weight += weight;
-        for (sum, rate) in
-            priced
-                .rates
-                .iter_mut()
-                .zip([rates.input, rates.output, rates.cache_creation, rates.cache_read])
+        for (((weight, sum), tokens), rate) in priced
+            .weights
+            .iter_mut()
+            .zip(priced.rates.iter_mut())
+            .zip(tokens)
+            .zip(rates)
         {
-            *sum += weight * rate;
+            *weight += tokens;
+            *sum += tokens * rate;
         }
         priced.last_at = priced.last_at.max(at);
     }
@@ -557,14 +571,9 @@ fn each_session(rows: &[&ScanRow], srows: &[&ScanRow], pricing: &dyn Pricing, mu
             let resolution = resolved
                 .entry((model.key.clone(), at))
                 .or_insert_with(|| pricing.resolve(name, provider.as_deref(), at));
-            let rates = match hours.filter(|hours| hours.weight > 0.0) {
+            let rates = match hours {
                 None => resolution.rates,
-                Some(hours) => Rates {
-                    input: hours.rates[0] / hours.weight,
-                    output: hours.rates[1] / hours.weight,
-                    cache_creation: hours.rates[2] / hours.weight,
-                    cache_read: hours.rates[3] / hours.weight,
-                },
+                Some(hours) => weighted_rates(hours, resolution.rates),
             };
             let listed = listed(model.unlogged, rates);
             let cost = model.logged + listed;
@@ -809,20 +818,42 @@ mod tests {
         }
     }
 
+    struct InputOnlyStep {
+        from: i64,
+    }
+
+    impl Pricing for InputOnlyStep {
+        fn resolve(&self, _model: &str, _provider: Option<&str>, at: i64) -> PricingResolution {
+            PricingResolution {
+                rates: Rates {
+                    input: if at < self.from { 1.0 } else { 2.0 },
+                    output: 5.0,
+                    cache_creation: 0.0,
+                    cache_read: 0.0,
+                },
+                source: "builtin".to_owned(),
+            }
+        }
+    }
+
     const CHANGE: i64 = 1_798_790_400_000;
 
-    fn changed_hour(at: i64) -> ScanRow {
+    fn hour_row(at: i64, tokens: [u64; 4]) -> ScanRow {
         let label = iso(at.div_euclid(HOUR) * HOUR)[..16].replace('T', " ");
         ScanRow {
             kind: Arc::from("agy"),
             model: Arc::from("a-model-whose-price-changed"),
             file: Arc::from("a".repeat(64)),
             session: Some(Arc::from("0123456789abcdef")),
-            tokens: [1_000_000, 0, 0, 0],
+            tokens,
             events: 1,
             hour: Some(label.into()),
             ..ScanRow::default()
         }
+    }
+
+    fn changed_hour(at: i64) -> ScanRow {
+        hour_row(at, [1_000_000, 0, 0, 0])
     }
 
     #[test]
@@ -877,6 +908,31 @@ mod tests {
         let breakdown = &worker["session"][0]["modelBreakdowns"][0];
         assert_eq!(breakdown["inputTokens"], 2_000_000);
         assert_eq!(breakdown["cost"], 3.0);
+    }
+
+    #[test]
+    fn a_change_in_one_token_type_leaves_the_other_types_alone() {
+        let rows = [
+            hour_row(CHANGE - HOUR, [4_000_000, 0, 0, 0]),
+            hour_row(CHANGE, [0, 1_000_000, 0, 0]),
+        ];
+        let refs: Vec<&ScanRow> = rows.iter().collect();
+        let session = ScanRow {
+            first: Some(CHANGE - HOUR),
+            last: Some(CHANGE + 60_000),
+            hour: None,
+            tokens: [4_000_000, 1_000_000, 0, 0],
+            ..changed_hour(CHANGE)
+        };
+        let worker = worker_from_rows(
+            &refs,
+            &[&session],
+            "ubuntu",
+            CHANGE + 30 * HOUR,
+            &InputOnlyStep { from: CHANGE },
+        );
+        let breakdown = &worker["session"][0]["modelBreakdowns"][0];
+        assert_eq!(breakdown["cost"], 9.0);
     }
 
     #[test]
