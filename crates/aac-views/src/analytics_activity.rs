@@ -1306,6 +1306,15 @@ fn coverage_of(sources_state: &Value) -> R<Value> {
     }))
 }
 
+fn logged_and_unlogged(values: &[f64; 6]) -> (bool, bool) {
+    let est = values[4];
+    let covered = nano_dollars(values[5]).min(est).max(0.0);
+    (
+        est - covered > crate::analytics_stats::TINY,
+        covered > crate::analytics_stats::TINY,
+    )
+}
+
 fn totals(row: &Object) -> [f64; 6] {
     let cost = match row.get("totalCost") {
         None | Some(Value::Null) => finite(row.get("cost")),
@@ -1334,14 +1343,6 @@ impl Accumulator {
             parts: [0.0; 4],
             parts_known: true,
         }
-    }
-    fn logged_and_unlogged(&self) -> (bool, bool) {
-        let est = self.values[4];
-        let covered = nano_dollars(self.values[5]).min(est).max(0.0);
-        (
-            est - covered > crate::analytics_stats::TINY,
-            covered > crate::analytics_stats::TINY,
-        )
     }
     fn add_values(&mut self, values: &[f64; 6]) {
         for (index, field) in FIELDS.iter().enumerate() {
@@ -1975,6 +1976,8 @@ fn project(
         source: String,
         first_at: i64,
         last_at: i64,
+        logged: bool,
+        unlogged: bool,
     }
     let mut model_buckets: OrderedMap<ModelBucket> = OrderedMap::new();
     let mut day_models: OrderedMap<DayModelRow> = OrderedMap::new();
@@ -2109,9 +2112,12 @@ fn project(
                             .as_ref()
                             .map(|rates| rates.source.clone())
                             .unwrap_or_else(|| "builtin".to_owned());
+                        let (logged, unlogged) = logged_and_unlogged(&model.values);
                         match bucket.prices.iter_mut().find(|held| &held.price == price) {
                             Some(held) => {
                                 held.first_at = held.first_at.min(at_ms);
+                                held.logged |= logged;
+                                held.unlogged |= unlogged;
                                 if at_ms >= held.last_at {
                                     held.last_at = at_ms;
                                     held.source = source;
@@ -2122,6 +2128,8 @@ fn project(
                                 source,
                                 first_at: at_ms,
                                 last_at: at_ms,
+                                logged,
+                                unlogged,
                             }),
                         }
                     }
@@ -2559,7 +2567,6 @@ fn project(
             }
             if let Some(target) = out.as_object_mut() {
                 let listed = row.prices.iter().any(|held| held.source != "fallback");
-                let (logged, unlogged) = row.totals.logged_and_unlogged();
                 let parts: Vec<Part> = row
                     .prices
                     .iter()
@@ -2579,8 +2586,8 @@ fn project(
                                 unlogged: false,
                             }
                         }),
-                        logged,
-                        unlogged,
+                        logged: held.logged,
+                        unlogged: held.unlogged,
                     })
                     .collect();
                 let rate = crate::analytics_usage::join(parts);

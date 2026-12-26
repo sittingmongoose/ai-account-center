@@ -1820,7 +1820,7 @@ mod card_tests {
             ),
             (
                 "no price, some of each",
-                saved_row("omp", ::serde_json::Value::Null, Some(8.0), Some(3.0)),
+                saved_row("codex", ::serde_json::Value::Null, Some(8.0), Some(3.0)),
             ),
         ]
     }
@@ -2005,22 +2005,30 @@ mod card_tests {
 
     #[test]
     fn every_part_on_the_stand_in_keeps_the_words_of_a_model_without_a_listed_price() {
-        let (card, text) = card_of(
-            &["omp"],
-            &["vivgrid"],
-            &[
+        for rows in [
+            vec![row_of(
+                at("2026-12-10T12:00:00Z"),
+                0,
+                Some(0),
+                TOKENS,
+                Some(8.0),
+            )],
+            vec![
                 row_of(at("2026-12-10T12:00:00Z"), 0, Some(0), TOKENS, Some(8.0)),
                 row_of(at("2026-12-11T12:00:00Z"), 0, Some(0), TOKENS, None),
             ],
-            facts_of(&[("vivgrid", 0.5, "fallback")]),
-        );
-        assert!(card.rate.is_none(), "{text}");
-        assert!(
-            text.contains("CCS lists no rate for this model"),
-            "the stand-in is no listed rate: {text}"
-        );
-        assert!(!text.contains(UNLISTED), "{text}");
-        assert!(!text.contains(UNLOGGED), "{text}");
+        ] {
+            let (card, text) = card_of(
+                &["omp"],
+                &["vivgrid"],
+                &rows,
+                facts_of(&[("vivgrid", 0.5, "fallback")]),
+            );
+            assert!(card.rate.is_none(), "{text}");
+            assert!(text.contains("no listed"), "no listed rate said: {text}");
+            assert!(!text.contains(UNLISTED), "{text}");
+            assert!(!text.contains(UNLOGGED), "{text}");
+        }
     }
 
     #[test]
