@@ -221,6 +221,32 @@ mod tests {
         assert!(!states_a_dated_price(plain, rates(3.0, 15.0)));
     }
 
+    fn rates_with_cache(input: f64, output: f64, cache_write: f64, cache_read: f64) -> Rates {
+        Rates {
+            input_per_million: input,
+            output_per_million: output,
+            cache_creation_per_million: cache_write,
+            cache_read_per_million: cache_read,
+        }
+    }
+
+    #[test]
+    fn an_outside_row_is_the_makers_only_when_every_rate_it_states_agrees_with_one_price() {
+        let flash = Table::get().direct("gemini-3.8-flash").expect("row");
+        assert!(
+            states_a_dated_price(flash, rates_with_cache(1.5, 7.5, 0.0, 0.15)),
+            "google's row states January's price in input, output and cache read"
+        );
+        assert!(
+            !states_a_dated_price(flash, rates_with_cache(0.75, 3.75, 0.0, 0.15)),
+            "vivgrid states December's input and output beside January's cache read, so it is a reseller's"
+        );
+        assert!(
+            states_a_dated_price(flash, rates(1.5, 7.5)),
+            "a row that leaves the cache rates out is decided by what it states"
+        );
+    }
+
     #[test]
     fn every_dated_entry_in_the_file_is_in_its_row() {
         let data: Value = serde_json::from_str(DATA).expect("the generated file parses");

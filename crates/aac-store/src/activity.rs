@@ -3219,6 +3219,8 @@ pub struct RangeQuery {
     pub by_computer: bool,
     #[serde(default)]
     pub session_sample: Option<usize>,
+    #[serde(default)]
+    pub dense_days: Vec<u64>,
 }
 
 fn names_list(map: &mut BTreeMap<String, usize>, list: &mut Vec<String>, text: String) -> usize {
@@ -3315,13 +3317,15 @@ pub fn range(engine: &Engine, q: &RangeQuery) -> Result<Json> {
                 } else {
                     at
                 };
+                let dense = day_res && q.dense_days.contains(&bucket);
                 let key = (
-                    bucket,
+                    if dense { at } else { bucket },
                     if q.by_computer { c } else { 0 },
                     t,
                     cell.route,
                     cell.model,
                     cell.quality,
+                    if day_res && !dense { 1u8 } else { 0u8 },
                 );
                 sums.entry(key).or_default().add(&cell);
                 if cell.quality != 0 {
@@ -3335,7 +3339,7 @@ pub fn range(engine: &Engine, q: &RangeQuery) -> Result<Json> {
             }
         }
         let mut rows = Vec::with_capacity(sums.len());
-        for ((bucket, c, t, r, m, quality), s) in sums {
+        for ((bucket, c, t, r, m, quality, day_row), s) in sums {
             let ci = if q.by_computer {
                 json!(names_list(&mut comps_m, &mut comps, names.get(K_COMPUTER, c)?))
             } else {
@@ -3358,7 +3362,8 @@ pub fn range(engine: &Engine, q: &RangeQuery) -> Result<Json> {
                 Sum::known(s.cost, s.cost_missing),
                 Sum::known(s.fallback, s.fallback_missing),
                 Sum::known(s.events, s.events_missing),
-                quality
+                quality,
+                day_row
             ]));
         }
         let mut quality_out = Vec::with_capacity(flagged.len());

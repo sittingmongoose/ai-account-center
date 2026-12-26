@@ -576,6 +576,13 @@ impl Pricing {
         Ok(Self { rows })
     }
 
+    pub(crate) fn changes_within(&self, from_ms: i64, to_ms: i64) -> bool {
+        self.rows
+            .values()
+            .flatten()
+            .any(|row| row.price.changes_within(from_ms, to_ms))
+    }
+
     fn lookup(&self, model: &str, provider: Option<&str>) -> R<Option<&Row>> {
         let key = format!("{model}\0{}", provider.unwrap_or(""));
         self.rows
@@ -644,10 +651,14 @@ fn range_to_sources(
     let mut known_counts: HashMap<String, bool> = HashMap::new();
     for row in rows {
         let row = arr(Some(&row))?;
-        if row.len() != 14 {
+        if row.len() != 14 && row.len() != 15 {
             return Err(Decline::Shape);
         }
         let bucket = num(row.first())?;
+        let row_daily = match row.get(14) {
+            Some(value) => value.as_u64() == Some(1),
+            None => daily,
+        };
         let tool = word(tools, row.get(2))?;
         let route = match row.get(3) {
             None | Some(Value::Null) => String::new(),
@@ -679,7 +690,7 @@ fn range_to_sources(
             }
             Some(cost) => (cost / 1e9, fallback_nano.unwrap_or(0.0) / 1e9),
         };
-        let at = if daily {
+        let at = if row_daily {
             (bucket / HOUR_MS).ceil() * HOUR_MS
         } else {
             bucket

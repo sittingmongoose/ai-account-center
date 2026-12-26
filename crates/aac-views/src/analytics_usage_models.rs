@@ -1019,6 +1019,32 @@ mod card_tests {
         ])
     }
 
+    fn day_row(day: i64, tokens: [i64; 4], cost: Option<f64>) -> ::serde_json::Value {
+        json!([
+            day,
+            0,
+            0,
+            ::serde_json::Value::Null,
+            0,
+            tokens[0],
+            tokens[1],
+            tokens[2],
+            tokens[3],
+            ::serde_json::Value::Null,
+            cost.map(|usd| usd * 1e9),
+            0,
+            1,
+            0,
+            1
+        ])
+    }
+
+    fn hour_of_a_dense_day(hour: i64, tokens: [i64; 4]) -> ::serde_json::Value {
+        let mut row = hour_row(hour, tokens);
+        row.as_array_mut().expect("a row").push(json!(0));
+        row
+    }
+
     fn answer(hours: &[::serde_json::Value], from: i64, to: i64) -> ::serde_json::Value {
         let range = json!({
             "tools": ["devin"],
@@ -1108,6 +1134,46 @@ mod card_tests {
             "{text}"
         );
         assert!(text.contains("The four parts add up"), "{text}");
+    }
+
+    #[test]
+    fn a_day_whose_price_changed_is_priced_from_its_hours() {
+        let read = at("2026-12-26T00:00:00Z");
+        let from = read - 300 * 24 * HOUR;
+        let tokens = [2_000_000, 0, 0, 0];
+        let rows = vec![
+            hour_of_a_dense_day(at("2026-12-01T10:00:00Z"), tokens),
+            day_row(at("2026-12-02T00:00:00Z"), tokens, None),
+        ];
+        let payload = answer(&rows, from, read);
+        let data = activity_data(&payload, read).expect("activity");
+        let state = page();
+        let models = models_shown(&data, &state);
+        let argon = models
+            .iter()
+            .find(|m| m.model == "gemini-4-argon")
+            .expect("argon is shown");
+        assert_eq!(
+            argon.cost.input, 16.0,
+            "Dec 1 counts its 10:00Z hour at 4 a million and Dec 2 its day at 4 a million"
+        );
+    }
+
+    #[test]
+    fn a_day_whose_price_did_not_change_is_priced_as_one_day() {
+        let read = at("2026-12-26T00:00:00Z");
+        let from = read - 300 * 24 * HOUR;
+        let tokens = [2_000_000, 0, 0, 0];
+        let rows = vec![day_row(at("2026-12-02T00:00:00Z"), tokens, None)];
+        let payload = answer(&rows, from, read);
+        let data = activity_data(&payload, read).expect("activity");
+        let state = page();
+        let models = models_shown(&data, &state);
+        let argon = models
+            .iter()
+            .find(|m| m.model == "gemini-4-argon")
+            .expect("argon is shown");
+        assert_eq!(argon.cost.input, 8.0, "Dec 2 is one day at 4 a million");
     }
 
     #[test]
