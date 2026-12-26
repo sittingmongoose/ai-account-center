@@ -1063,8 +1063,19 @@ mod tests {
             text.contains("a removed account's stored key was left in place"),
             "{text}"
         );
-        assert!(text.contains("the removal failed"), "{text}");
-        assert!(text.contains("Busy"), "the reason is named, {text}");
+        let of_the_removal: Vec<&str> = text
+            .lines()
+            .filter(|line| line.contains("the removal failed"))
+            .collect();
+        assert_eq!(
+            of_the_removal.len(),
+            1,
+            "exactly one line of the removal, in its own window: {text}"
+        );
+        assert!(
+            of_the_removal[0].contains("KeyStore"),
+            "the line names the reason of this road, {text}"
+        );
         assert!(!text.contains("52f3251b"), "no key in the log, {text}");
         assert!(
             !text.contains("opencode-go:acct"),
