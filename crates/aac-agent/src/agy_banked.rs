@@ -13,8 +13,8 @@ use aac_core::{Cause, Failure};
 use aac_files::antigravity_store::parse_credential;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde_json::{Map, Value, json};
+use fs2::FileExt;
 use std::{
-    fs2::FileExt,
     io::Read,
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
@@ -121,7 +121,10 @@ fn one_reset(raw: &Value, read_at_ms: i64) -> Result<Option<Value>, ()> {
         .or_else(|| row.get("reset_id"))
         .and_then(reset_id)
         .ok_or(())?;
-    let expires_at_ms = millis(row.get("expireTime").or_else(|| row.get("expire_time"))?);
+    let expires_at_ms = row
+        .get("expireTime")
+        .or_else(|| row.get("expire_time"))
+        .and_then(millis);
     if expires_at_ms.is_some_and(|at| at <= read_at_ms) {
         return Ok(None);
     }
@@ -372,10 +375,11 @@ async fn ask(port: u16, csrf: &str, budget: Duration) -> Result<Value, BankedOut
     if !answer.status().is_success() {
         return Err(BankedOutcome::Failed { code: "status" });
     }
-    answer
-        .json::<Value>()
+    let body = answer
+        .text()
         .await
-        .map_err(|_| BankedOutcome::Failed { code: "shape" })
+        .map_err(|_| BankedOutcome::Failed { code: "call" })?;
+    serde_json::from_str::<Value>(&body).map_err(|_| BankedOutcome::Failed { code: "shape" })
 }
 
 /// One read of the account's banked resets: one server, one call, one stop.

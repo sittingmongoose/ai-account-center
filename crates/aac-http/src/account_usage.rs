@@ -1,5 +1,6 @@
 //! Dashboard snapshot publication shared by Accounts, Home, the usage hub and store sampling.
 pub(crate) mod api_credits;
+pub(crate) mod banked;
 pub(crate) mod contract;
 pub mod coordinator;
 pub(crate) mod cursor;
