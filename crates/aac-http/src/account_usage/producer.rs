@@ -2838,6 +2838,11 @@ for line in sys.stdin:
     }
 
     const AGY_NOW: f64 = 1_796_220_000_000.0;
+    const AGY_EMAIL: &str = "alpha@example.test";
+    const AGY_SUBJECT: &str = "104729";
+    const AGY_OTHER_EMAIL: &str = "beta@example.test";
+    const AGY_OTHER_SUBJECT: &str = "104730";
+    const AGY_COPY: &str = "work";
 
     struct AgyAsks {
         inventory: Value,
@@ -2893,32 +2898,16 @@ for line in sys.stdin:
         }
     }
 
-    fn antigravity_source(id: &str, profile: Option<&str>) -> sources::Source {
-        sources::Source {
-            id: id.to_owned(),
-            provider: "antigravity".into(),
-            platform: "ubuntu".into(),
-            ssh_host: None,
-            label: None,
-            email: None,
-            credential: match profile {
-                Some(profile) => sources::Credential::AntigravityProfile {
-                    profile_id: profile.to_owned(),
-                },
-                None => sources::Credential::Discover,
-            },
-            created_at: None,
-            created_by: Some("migration".into()),
-            discovered_key: None,
-        }
+    fn agy_key(email: &str, subject: &str) -> String {
+        aac_core::sha256_hex(json!(["antigravity", email, subject]).to_string())
     }
 
-    fn agy_account(key: &str, email: &str, selectors: &[&str]) -> Value {
+    fn agy_account(email: &str, subject: &str, selectors: &[&str]) -> Value {
         json!({
-            "locator": "3".repeat(64),
+            "locator": aac_core::sha256_hex(format!("{email}:{selectors:?}").as_bytes()),
             "selectors": selectors,
             "revision": "4".repeat(64),
-            "identity": {"kind": "antigravity-subject", "key": key.repeat(64)},
+            "identity": {"kind": "antigravity-subject", "key": agy_key(email, subject)},
             "email": email
         })
     }
@@ -2960,356 +2949,302 @@ for line in sys.stdin:
             .with_failover(Arc::new(coordinator))
     }
 
-    async fn agy_pass(
-        dir: &Path,
-        asks: &Arc<std::sync::Mutex<AgyAsks>>,
-        sources: Vec<sources::Source>,
-        now: i64,
-    ) -> Vec<Value> {
-        agy_producer(dir, asks, now)
-            .additional(sources, false, None, false, now, true)
-            .await
-    }
-
     fn agy_says(asks: &Arc<std::sync::Mutex<AgyAsks>>, inventory: Value, collect: Value) {
         *asks.lock().unwrap_or_else(|e| e.into_inner()) = AgyAsks { inventory, collect };
     }
 
-    async fn antigravity_rows(candidates: Vec<Value>, sources: Vec<sources::Source>) -> Vec<Value> {
-        let dir = one_this_computer();
-        let asks = agy_asks(
-            agy_inventory(candidates, &[]),
-            agy_reading("t3@example.test"),
-        );
-        agy_pass(dir.path(), &asks, sources, AGY_NOW as i64).await
-    }
-
-    fn one_this_computer() -> tempfile::TempDir {
+    fn agy_root(copies: &[(&str, &str, &str)]) -> tempfile::TempDir {
         let dir = tempfile::tempdir().expect("fixture root");
+        let root = fs::canonicalize(dir.path()).expect("canonical root");
+        set_mode(&root, 0o700);
         private_bytes(
-            &dir.path().join("computers.json"),
+            &root.join("account-usage-accounts.json"),
+            &serde_json::to_vec(&json!({
+                "version": 2,
+                "accounts": [{
+                    "id": "antigravity:usage",
+                    "provider": "antigravity",
+                    "platform": "ubuntu",
+                    "sshHost": null,
+                    "label": null,
+                    "credential": {"kind": "discover"},
+                    "createdAt": null,
+                    "createdBy": "migration"
+                }]
+            }))
+            .expect("registry"),
+        );
+        private_bytes(
+            &root.join("computers.json"),
             br#"{"ubuntu": {"label":"This computer", "os":"linux"}}"#,
+        );
+        let profiles: Vec<Value> = copies
+            .iter()
+            .map(|(profile, email, subject)| {
+                let credential = format!("fixture credential of {profile}");
+                json!({
+                    "id": profile,
+                    "email": email,
+                    "identityKey": agy_key(email, subject),
+                    "credential": {
+                        "fingerprint": aac_core::sha256_hex(credential.as_bytes()),
+                        "format": "antigravity-oauth",
+                        "identity": {
+                            "email": email,
+                            "subject": subject,
+                            "verifiedAt": "2026-12-01T00:00:00.000Z",
+                            "source": "provider-userinfo"
+                        },
+                        "savedAt": "2026-12-01T00:00:00.000Z"
+                    }
+                })
+            })
+            .collect();
+        private_bytes(
+            &root.join("antigravity-profiles/registry-000000000001.json"),
+            &serde_json::to_vec(&json!({
+                "version": 1, "revision": 1, "active": null, "transaction": null,
+                "profiles": profiles
+            }))
+            .expect("profiles"),
         );
         dir
     }
 
-    fn discovered_rows(rows: &[Value]) -> Vec<&Value> {
+    fn agy_copy_row(profile: &str, email: &str) -> Value {
+        json!({
+            "id": format!("antigravity:profile:{profile}"),
+            "provider": "antigravity",
+            "providerLabel": "Antigravity",
+            "label": email,
+            "email": email,
+            "platform": "ubuntu",
+            "source": "Antigravity saved login on Ubuntu",
+            "status": "needs_sign_in",
+            "message": "This Antigravity profile needs a verified sign-in.",
+            "fetchedAt": Value::Null,
+            "sampledAt": Value::Null,
+            "isActive": false,
+            "windows": [],
+            "capabilities": {
+                "codexProfile": Value::Null,
+                "claudeProfileId": Value::Null,
+                "claudePlatforms": [],
+                "antigravityProfileId": profile,
+                "antigravityHostIds": ["ubuntu"]
+            }
+        })
+    }
+
+    struct AgyPage {
+        root: PathBuf,
+        asks: Arc<std::sync::Mutex<AgyAsks>>,
+        copies: Vec<Value>,
+    }
+
+    impl AgyPage {
+        fn new(
+            copies: &[(&str, &str, &str)],
+            candidates: Vec<Value>,
+            unread: &[&str],
+            reading: &str,
+        ) -> (Self, tempfile::TempDir) {
+            let kept = agy_root(copies);
+            let page = Self {
+                root: fs::canonicalize(kept.path()).expect("canonical root"),
+                asks: agy_asks(agy_inventory(candidates, unread), agy_reading(reading)),
+                copies: copies
+                    .iter()
+                    .map(|(profile, email, _)| agy_copy_row(profile, email))
+                    .collect(),
+            };
+            (page, kept)
+        }
+
+        fn says(&self, inventory: Value, reading: &str) {
+            agy_says(&self.asks, inventory, agy_reading(reading));
+        }
+
+        fn off(&self) {
+            agy_says(&self.asks, Value::Null, Value::Null);
+        }
+
+        async fn rows(&self) -> Vec<Value> {
+            self.rows_at(AGY_NOW as i64).await
+        }
+
+        async fn rows_at(&self, now: i64) -> Vec<Value> {
+            let producer = agy_producer(&self.root, &self.asks, now);
+            let companions = CompanionInputs {
+                antigravity: Some(self.copies.clone()),
+                ..CompanionInputs::default()
+            };
+            producer
+                .collect(companions)
+                .await
+                .expect("collect")
+                .remove(0)
+                .dashboard["accounts"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default()
+        }
+    }
+
+    fn antigravity_ids(rows: &[Value]) -> Vec<String> {
         rows.iter()
-            .filter(|row| {
-                row["id"]
-                    .as_str()
-                    .is_some_and(|id| id.starts_with("antigravity:usage"))
-            })
+            .filter(|row| row["provider"] == "antigravity")
+            .filter_map(|row| row["id"].as_str().map(str::to_owned))
             .collect()
     }
 
-    #[tokio::test]
-    async fn an_account_only_the_tool_lists_is_read_under_a_selector_it_was_listed_under() {
-        let rows = antigravity_rows(
-            vec![agy_account("a", "t3@example.test", &["t3"])],
-            vec![antigravity_source("antigravity:usage", None)],
-        )
-        .await;
+    fn sorted(mut ids: Vec<String>) -> Vec<String> {
+        ids.sort();
+        ids
+    }
 
-        let found = discovered_rows(&rows);
-        assert_eq!(found.len(), 1);
-        assert_eq!(found[0]["email"], "t3@example.test");
-        assert_eq!(found[0]["status"], "ok");
-        assert_eq!(found[0]["windows"][0]["remainingPercent"], 75.0);
-        assert_eq!(found[0]["label"], "t3@example.test");
+    fn antigravity_row<'a>(rows: &'a [Value], id: &str) -> &'a Value {
+        rows.iter()
+            .find(|row| row["id"] == id)
+            .unwrap_or_else(|| panic!("row {id} is missing: {:?}", antigravity_ids(rows)))
+    }
+
+    fn digest_id(email: &str, subject: &str) -> String {
+        format!("antigravity:usage:{}", &agy_key(email, subject)[..8])
     }
 
     #[tokio::test]
-    async fn a_proven_account_beside_a_saved_copy_still_gets_its_row() {
-        let rows = antigravity_rows(
-            vec![
-                agy_account("a", "saved@example.test", &["antigravity-profile:work"]),
-                agy_account("b", "t3@example.test", &["t3"]),
-            ],
-            vec![
-                antigravity_source("antigravity:usage", None),
-                antigravity_source("antigravity:profile:work", Some("work")),
-            ],
-        )
-        .await;
+    async fn one_saved_copy_and_the_same_account_in_t3_are_one_row() {
+        let (page, _kept) = AgyPage::new(
+            &[(AGY_COPY, AGY_EMAIL, AGY_SUBJECT)],
+            vec![agy_account(AGY_EMAIL, AGY_SUBJECT, &["discover", "t3"])],
+            &[],
+            AGY_EMAIL,
+        );
 
-        let found = discovered_rows(&rows);
-        assert_eq!(found.len(), 1, "one row for the account no copy holds");
-        assert_eq!(found[0]["email"], "t3@example.test");
-        assert_eq!(found[0]["status"], "ok");
-        assert_eq!(found[0]["windows"][0]["remainingPercent"], 75.0);
+        assert_eq!(
+            antigravity_ids(&page.rows().await),
+            [format!("antigravity:profile:{AGY_COPY}")],
+            "the copy is the one row this account gets"
+        );
     }
 
     #[tokio::test]
-    async fn an_account_with_a_saved_copy_gets_no_second_row_from_the_source() {
-        let rows = antigravity_rows(
-            vec![agy_account(
-                "a",
-                "saved@example.test",
-                &["antigravity-profile:work", "discover"],
-            )],
+    async fn a_second_account_only_in_t3_gets_a_row_of_its_own() {
+        let (page, _kept) = AgyPage::new(
+            &[(AGY_COPY, AGY_EMAIL, AGY_SUBJECT)],
             vec![
-                antigravity_source("antigravity:usage", None),
-                antigravity_source("antigravity:profile:work", Some("work")),
+                agy_account(AGY_EMAIL, AGY_SUBJECT, &["discover", "t3"]),
+                agy_account(AGY_OTHER_EMAIL, AGY_OTHER_SUBJECT, &["t3"]),
             ],
-        )
-        .await;
+            &[],
+            AGY_OTHER_EMAIL,
+        );
+        let rows = page.rows().await;
 
+        assert_eq!(
+            sorted(antigravity_ids(&rows)),
+            sorted(vec![
+                format!("antigravity:profile:{AGY_COPY}"),
+                digest_id(AGY_OTHER_EMAIL, AGY_OTHER_SUBJECT)
+            ])
+        );
+        let own = antigravity_row(&rows, &digest_id(AGY_OTHER_EMAIL, AGY_OTHER_SUBJECT));
+        assert_eq!(own["email"], AGY_OTHER_EMAIL);
+        assert_eq!(own["status"], "ok");
+        assert_eq!(own["windows"][0]["remainingPercent"], 75.0);
         assert!(
-            discovered_rows(&rows).is_empty(),
-            "the saved copy is the row this account gets"
+            own["capabilities"]["antigravityProfileId"].is_null(),
+            "no saved copy stands behind this row, so the page offers it no action: {own}"
         );
     }
 
     #[tokio::test]
-    async fn the_saved_copy_takes_the_row_over_once_the_person_adds_it() {
-        let dir = one_this_computer();
-        let asks = agy_asks(
-            agy_inventory(
-                vec![agy_account(
-                    "a",
-                    "saved@example.test",
-                    &["antigravity-profile:work", "discover"],
-                )],
-                &[],
-            ),
-            agy_reading("saved@example.test"),
+    async fn the_account_agy_holds_alone_keeps_the_row_its_source_has() {
+        let (page, _kept) = AgyPage::new(
+            &[],
+            vec![agy_account(AGY_EMAIL, AGY_SUBJECT, &["discover"])],
+            &[],
+            AGY_EMAIL,
         );
-        let sources = || {
-            vec![
-                antigravity_source("antigravity:usage", None),
-                antigravity_source("antigravity:profile:work", Some("work")),
-            ]
-        };
-        agy_says(
-            &asks,
-            agy_inventory(
-                vec![agy_account("a", "saved@example.test", &["discover"])],
-                &[],
-            ),
-            agy_reading("saved@example.test"),
-        );
-        let before = agy_pass(
-            dir.path(),
-            &asks,
-            vec![antigravity_source("antigravity:usage", None)],
-            AGY_NOW as i64,
-        )
-        .await;
-        let pinned = discovered_rows(&before);
-        assert_eq!(pinned.len(), 1, "the source carries the account alone");
-        assert_eq!(pinned[0]["status"], "ok");
+        let rows = page.rows().await;
 
-        agy_says(
-            &asks,
-            agy_inventory(
-                vec![agy_account(
-                    "a",
-                    "saved@example.test",
-                    &["antigravity-profile:work", "discover"],
-                )],
-                &[],
-            ),
-            agy_reading("saved@example.test"),
-        );
-        let after = agy_pass(dir.path(), &asks, sources(), AGY_NOW as i64 + 60_000).await;
-        assert!(
-            discovered_rows(&after).is_empty(),
-            "the copy is the row this account gets"
-        );
-        let copy = after
-            .iter()
-            .find(|row| row["id"] == "antigravity:profile:work")
-            .expect("the copy's row");
-        assert_eq!(copy["status"], "ok");
-        assert_eq!(copy["email"], "saved@example.test");
+        assert_eq!(antigravity_ids(&rows), ["antigravity:usage"]);
+        let row = antigravity_row(&rows, "antigravity:usage");
+        assert_eq!(row["email"], AGY_EMAIL);
+        assert_eq!(row["status"], "ok");
+        assert_eq!(row["windows"][0]["remainingPercent"], 75.0);
     }
 
     #[tokio::test]
-    async fn an_unread_saved_copy_keeps_the_other_accounts_row() {
-        let dir = one_this_computer();
-        let listed = || {
-            vec![
-                agy_account("a", "t3@example.test", &["discover"]),
-                agy_account("b", "saved@example.test", &["antigravity-profile:work"]),
-            ]
-        };
-        let sources = || {
-            vec![
-                antigravity_source("antigravity:usage", None),
-                antigravity_source("antigravity:profile:work", Some("work")),
-            ]
-        };
-        let asks = agy_asks(agy_inventory(listed(), &[]), agy_reading("t3@example.test"));
-        agy_pass(dir.path(), &asks, sources(), AGY_NOW as i64).await;
-
-        agy_says(
-            &asks,
-            agy_inventory(listed(), &["antigravity-profile:work"]),
-            agy_reading("t3@example.test"),
+    async fn no_agy_login_leaves_no_bare_row_beside_the_t3_account() {
+        let (page, _kept) = AgyPage::new(
+            &[],
+            vec![agy_account(AGY_OTHER_EMAIL, AGY_OTHER_SUBJECT, &["t3"])],
+            &[],
+            AGY_OTHER_EMAIL,
         );
-        let rows = agy_pass(dir.path(), &asks, sources(), AGY_NOW as i64 + 60_000).await;
+        let rows = page.rows().await;
 
-        let found = discovered_rows(&rows);
         assert_eq!(
-            found.len(),
-            1,
-            "a copy that could not be read keeps its own row, not this one"
+            antigravity_ids(&rows),
+            [digest_id(AGY_OTHER_EMAIL, AGY_OTHER_SUBJECT)],
+            "nothing is held by agy itself, so no row says it is"
         );
-        assert_eq!(found[0]["email"], "t3@example.test");
-        assert_eq!(found[0]["status"], "ok");
     }
 
     #[tokio::test]
-    async fn a_remembered_account_a_readable_copy_holds_gets_no_row_from_the_source() {
-        let dir = one_this_computer();
-        let asks = agy_asks(
-            agy_inventory(
-                vec![agy_account("a", "saved@example.test", &["discover"])],
-                &[],
-            ),
-            agy_reading("saved@example.test"),
+    async fn a_copy_that_holds_the_only_account_leaves_no_bare_row_behind() {
+        let (page, _kept) = AgyPage::new(
+            &[(AGY_COPY, AGY_EMAIL, AGY_SUBJECT)],
+            vec![agy_account(AGY_EMAIL, AGY_SUBJECT, &["discover"])],
+            &[],
+            AGY_EMAIL,
         );
-        let sources = || {
-            vec![
-                antigravity_source("antigravity:usage", None),
-                antigravity_source("antigravity:profile:work", Some("work")),
-            ]
-        };
-        agy_pass(
-            dir.path(),
-            &asks,
-            vec![antigravity_source("antigravity:usage", None)],
-            AGY_NOW as i64,
-        )
-        .await;
 
-        agy_says(
-            &asks,
-            agy_inventory(
-                vec![agy_account(
-                    "a",
-                    "saved@example.test",
-                    &["antigravity-profile:work"],
-                )],
-                &["discover"],
-            ),
-            agy_reading("saved@example.test"),
-        );
-        agy_pass(dir.path(), &asks, sources(), AGY_NOW as i64 + 60_000).await;
-
-        let expanded = agy_producer(dir.path(), &asks, AGY_NOW as i64 + 120_000)
-            .expand_discovery(sources(), false)
-            .await;
-        let ids: Vec<&str> = expanded
-            .iter()
-            .map(|(source, _)| source.id.as_str())
-            .collect();
         assert_eq!(
-            ids,
-            ["antigravity:profile:work"],
-            "the copy holds the account the record remembers"
+            antigravity_ids(&page.rows().await),
+            [format!("antigravity:profile:{AGY_COPY}")],
+            "the copy holds the account the source would name"
         );
     }
 
     #[tokio::test]
-    async fn a_pinned_row_is_labelled_and_remembered_by_the_address_the_listing_confirmed() {
-        let dir = one_this_computer();
-        let asks = agy_asks(
-            agy_inventory(
-                vec![agy_account("a", "t3@example.test", &["discover"])],
-                &[],
-            ),
-            agy_reading("t3@example.test"),
+    async fn a_remembered_account_keeps_its_row_while_the_computer_is_off() {
+        let (page, _kept) = AgyPage::new(
+            &[],
+            vec![agy_account(AGY_EMAIL, AGY_SUBJECT, &["discover"])],
+            &[],
+            AGY_EMAIL,
         );
-        let read = agy_pass(
-            dir.path(),
-            &asks,
-            vec![antigravity_source("antigravity:usage", None)],
-            AGY_NOW as i64,
-        )
-        .await;
-        let found = discovered_rows(&read);
-        assert_eq!(found.len(), 1);
-        assert_eq!(found[0]["label"], "t3@example.test");
-
-        agy_says(&asks, Value::Null, Value::Null);
-        let off = agy_pass(
-            dir.path(),
-            &asks,
-            vec![antigravity_source("antigravity:usage", None)],
-            AGY_NOW as i64 + 60_000,
-        )
-        .await;
-        let found = discovered_rows(&off);
-        assert_eq!(found.len(), 1, "the remembered account keeps its row");
-        assert_eq!(found[0]["status"], "cached");
-        assert_eq!(found[0]["label"], "t3@example.test");
-        assert_eq!(found[0]["email"], "t3@example.test");
+        let before = page.rows().await;
         assert_eq!(
-            found[0]["sampledAt"],
-            aac_num::ecma::to_iso_string(AGY_NOW as i64).expect("iso")
+            antigravity_row(&before, "antigravity:usage")["status"],
+            "ok"
         );
+
+        page.off();
+        let after = page.rows_at(AGY_NOW as i64 + 60_000).await;
+
+        let row = antigravity_row(&after, "antigravity:usage");
+        assert_eq!(row["status"], "cached", "{row}");
+        assert_eq!(row["email"], AGY_EMAIL);
+        assert_eq!(row["windows"][0]["remainingPercent"], 75.0);
     }
 
     #[tokio::test]
-    async fn a_tool_that_lists_no_account_keeps_its_source_row() {
-        let rows = antigravity_rows(
-            Vec::new(),
-            vec![antigravity_source("antigravity:usage", None)],
-        )
-        .await;
+    async fn a_computer_that_cannot_be_asked_keeps_the_source_row() {
+        let (page, _kept) = AgyPage::new(&[], Vec::new(), &[], AGY_EMAIL);
+        page.off();
 
-        let found = discovered_rows(&rows);
-        assert_eq!(found.len(), 1);
-        assert_eq!(found[0]["id"], "antigravity:usage");
-    }
-
-    #[tokio::test]
-    async fn a_copy_list_that_could_not_be_read_gives_no_source_row() {
-        let dir = one_this_computer();
-        let asks = agy_asks(Value::Null, Value::Null);
-        let rows = agy_pass(
-            dir.path(),
-            &asks,
-            vec![antigravity_source("antigravity:usage", None)],
-            AGY_NOW as i64,
-        )
-        .await;
-
-        assert!(
-            discovered_rows(&rows).is_empty(),
-            "nothing was listed and nothing remembered, so the source names no one"
-        );
-    }
-
-    #[tokio::test]
-    async fn a_saved_copy_that_holds_the_only_account_leaves_the_source_row_out() {
-        let rows = antigravity_rows(
-            vec![agy_account(
-                "b",
-                "saved@example.test",
-                &["antigravity-profile:work"],
-            )],
-            vec![
-                antigravity_source("antigravity:usage", None),
-                antigravity_source("antigravity:profile:work", Some("work")),
-            ],
-        )
-        .await;
-
-        let ids: Vec<&str> = rows
-            .iter()
-            .filter(|row| row["provider"] == "antigravity")
-            .filter_map(|row| row["id"].as_str())
-            .collect();
+        let rows = page.rows().await;
         assert_eq!(
-            ids,
-            ["antigravity:profile:work"],
-            "the copy is the only account this computer holds"
+            antigravity_ids(&rows),
+            ["antigravity:usage"],
+            "the row stays and says the account could not be read"
         );
+        assert_ne!(antigravity_row(&rows, "antigravity:usage")["status"], "ok");
     }
-
     fn fallback_inventory(listed: bool) -> Value {
         let candidates = listed
             .then(|| {
