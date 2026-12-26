@@ -124,6 +124,35 @@ impl Producer {
         self.write_pending(&mut entries).await;
     }
 
+    pub(super) async fn keep_banked(
+        &self,
+        identity_key: &str,
+        read: crate::account_usage::banked::Read,
+        now: i64,
+    ) {
+        let identity = json!({
+            "kind": crate::account_usage::banked::IDENTITY_KIND,
+            "key": identity_key
+        });
+        let key = super::identity_key(&self.root, crate::account_usage::banked::PROVIDER, &identity);
+        let mut entries = self.observations.entries.lock().await;
+        let mut record = self
+            .stored(&mut entries, &key)
+            .await
+            .unwrap_or_else(|| crate::account_usage::banked::record(&key, &identity));
+        if !crate::account_usage::banked::join(&mut record, Some(read), now) {
+            return;
+        }
+        entries.insert(
+            key,
+            Entry {
+                record: Some(record),
+                written: false,
+            },
+        );
+        self.write_pending(&mut entries).await;
+    }
+
     pub(super) async fn forget_observation(
         &self,
         key: String,

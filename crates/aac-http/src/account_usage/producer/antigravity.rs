@@ -130,9 +130,20 @@ fn no_quota_row(template: &Value, computer: Option<&FallbackComputer>) -> Value 
     answer
 }
 
-fn with_banked(mut row: Value, slot: Option<&Value>) -> Value {
-    banked::put(&mut row, slot);
+fn with_banked(mut row: Value, slot: Option<&Value>, now: i64) -> Value {
+    banked::put(&mut row, slot, now);
     row
+}
+
+fn account_of<'a>(row: &Value, accounts: &'a BTreeMap<String, Account>) -> Option<&'a Account> {
+    row["capabilities"]["antigravityProfileId"]
+        .as_str()
+        .and_then(|id| accounts.get(id))
+        .filter(|account| {
+            row["email"]
+                .as_str()
+                .is_some_and(|email| email.eq_ignore_ascii_case(&account.email))
+        })
 }
 
 fn newest(shown: impl IntoIterator<Item = Value>) -> Option<Value> {
@@ -208,14 +219,52 @@ impl Producer {
             .collect();
         let fallbacks = Self::fallback_computers(&computers, &native);
         let (accounts, computers, fallbacks) = (&accounts, &computers, fallbacks.as_deref());
-        stream::iter(shown.iter().cloned())
+        let rows: Vec<Value> = stream::iter(shown.iter().cloned())
             .map(|row| async move {
                 self.antigravity_row(row, accounts, computers, fallbacks, now)
                     .await
             })
             .buffered(2)
             .collect()
-            .await
+            .await;
+        self.start_banked_pass(&rows, accounts, now);
+        rows
+    }
+
+    fn start_banked_pass(&self, rows: &[Value], accounts: &BTreeMap<String, Account>, now: i64) {
+        let keys: Vec<String> = rows
+            .iter()
+            .filter_map(|row| account_of(row, accounts))
+            .map(|account| account.quota_key.clone())
+            .collect();
+        if keys.is_empty() {
+            return;
+        }
+        let producer = self.clone();
+        tokio::spawn(async move { producer.banked_pass(keys, now).await });
+    }
+
+    /// Ask for the lists that are due, one account after the other, and keep each in its record.
+    pub(super) async fn banked_pass(&self, keys: Vec<String>, now: i64) {
+        let root = self.root.clone();
+        let asked = tokio::task::spawn_blocking(move || {
+            let due: Vec<String> = keys
+                .into_iter()
+                .filter(|key| banked::due(&root, key, now))
+                .collect();
+            if due.is_empty() {
+                return Vec::new();
+            }
+            crate::antigravity_host::Host::shared(&root)
+                .map(|host| host.banked(&due))
+                .unwrap_or_default()
+        })
+        .await
+        .unwrap_or_default();
+        for (identity_key, answer) in asked {
+            self.keep_banked(&identity_key, banked::Read::of(&answer), now)
+                .await;
+        }
     }
 
     async fn antigravity_held(&self, row: &Value, account: &Account, key: &str, now: i64) -> bool {
@@ -285,26 +334,26 @@ impl Producer {
         fallbacks: Option<&[FallbackComputer]>,
         now: i64,
     ) -> Value {
-        let Some(account) = row["capabilities"]["antigravityProfileId"]
-            .as_str()
-            .and_then(|id| accounts.get(id))
-            .filter(|account| {
-                row["email"]
-                    .as_str()
-                    .is_some_and(|email| email.eq_ignore_ascii_case(&account.email))
-            })
-        else {
+        let Some(account) = account_of(&row, accounts) else {
             return row;
         };
-        let key = identity_key(&self.root, "antigravity", &account.identity);
-        let mut row = row;
-        let slot = match row.get(banked::SLOT).filter(|slot| slot.is_object()) {
-            Some(slot) => Some(slot.clone()),
-            None => banked::carried(self.saved_observation(&key).await.as_ref()),
-        };
-        if let Some(object) = row.as_object_mut() {
-            object.remove(banked::SLOT);
-        }
+        let key = identity_key(&self.root, banked::PROVIDER, &account.identity);
+        let row = self
+            .antigravity_usage_row(row, account, computers, fallbacks, now, &key)
+            .await;
+        let slot = banked::carried(self.saved_observation(&key).await.as_ref());
+        with_banked(row, slot.as_ref(), now)
+    }
+
+    async fn antigravity_usage_row(
+        &self,
+        row: Value,
+        account: &Account,
+        computers: &Computers,
+        fallbacks: Option<&[FallbackComputer]>,
+        now: i64,
+        key: &str,
+    ) -> Value {
         match reading::grade(Some(&row), None) {
             Grade::Fresh => {
                 let mut record = reading::saved_record(
@@ -314,27 +363,25 @@ impl Producer {
                     json!({"email": account.email}),
                     None,
                 );
-                if let Some(slot) = &slot {
-                    record["saved"][banked::SLOT] = slot.clone();
-                }
-                self.keep_observation(key, record).await;
-                return with_banked(row, slot.as_ref());
+                self.keep_observation(key.to_owned(), record).await;
+                return row;
             }
             Grade::Refused if row["status"] == "no_quota" => {
                 let seen = reading::moment(&row["sampledAt"]);
-                self.refuse_account(key, &account.identity, now, seen).await;
+                self.refuse_account(key.to_owned(), &account.identity, now, seen)
+                    .await;
                 return row;
             }
             Grade::Refused => {
-                self.forget_observation(key, &account.identity, now, Value::is_null)
+                self.forget_observation(key.to_owned(), &account.identity, now, Value::is_null)
                     .await;
                 return row;
             }
             _ => {}
         }
         let search = match fallbacks {
-            Some(fallbacks) if !self.antigravity_held(&row, account, &key, now).await => {
-                self.antigravity_search(account, &key, fallbacks, now).await
+            Some(fallbacks) if !self.antigravity_held(&row, account, key, now).await => {
+                self.antigravity_search(account, key, fallbacks, now).await
             }
             _ => None,
         };
@@ -342,30 +389,28 @@ impl Producer {
         match search {
             Some(Search::NoQuota(computer)) => {
                 let seen = reading::moment(&row["sampledAt"]);
-                self.refuse_account(key, &account.identity, now, seen).await;
+                self.refuse_account(key.to_owned(), &account.identity, now, seen)
+                    .await;
                 return no_quota_row(&row, Some(computer));
             }
             Some(Search::Reading(found)) => {
                 recovered = fallback_row(&row, &found);
                 if let Some(shown) = recovered.as_ref().filter(|_| found.grade == Grade::Fresh) {
                     let mut record = reading::saved_record(
-                        &key,
+                        key,
                         &account.identity,
                         &reading_of(shown),
                         json!({"email": account.email}),
                         Some((&found.computer.id, &found.computer.label)),
                     );
-                    if let Some(slot) = &slot {
-                        record["saved"][banked::SLOT] = slot.clone();
-                    }
-                    self.keep_observation(key.clone(), record).await;
+                    self.keep_observation(key.to_owned(), record).await;
                 }
             }
             None => {}
         }
-        let stored = self.saved_observation(&key).await;
+        let stored = self.saved_observation(key).await;
         let no_quota = reading::no_quota_through(stored.as_ref());
-        let saved = reading::saved(stored, &key, &account.identity, now)
+        let saved = reading::saved(stored, key, &account.identity, now)
             .and_then(|saved| cached_row(&row, &saved, computers));
         let after_refusal = |shown: &Value| match no_quota {
             Some(Some(through)) => {
@@ -375,7 +420,7 @@ impl Producer {
         };
         let candidates = recovered.into_iter().chain(saved).chain([row.clone()]);
         match newest(candidates.filter(after_refusal)) {
-            Some(shown) => with_banked(shown, slot.as_ref()),
+            Some(shown) => shown,
             None if no_quota.is_some() => no_quota_row(&row, None),
             None => row,
         }
@@ -686,77 +731,126 @@ pub(super) mod tests {
     }
 
     #[tokio::test]
-    async fn a_round_that_read_the_list_shows_its_rows_and_a_later_round_keeps_them() {
+    async fn the_hosts_own_answer_travels_to_the_served_row_and_holds_for_the_hour() {
         let (_dir, root) = fixture_root();
-        let computers = Computers::new(&root, down());
-        let key = super::identity_key(
-            &root,
-            crate::account_usage::banked::PROVIDER,
-            &json!({
-                "kind": crate::account_usage::banked::IDENTITY_KIND,
-                "key": identity_key(EMAIL, SUBJECT)
-            }),
-        );
+        let home = root.join("home");
+        std::fs::create_dir_all(&home).expect("fixture home");
         let read_at = now_ms();
-        let mut row = quota_row("ok", Some(&iso(read_at)), 12.0);
-        row["banked"] = json!({"readAtMs": read_at, "resets": [
-            {"resetId": "one", "remaining": 2, "claimable": true, "buckets": ["weekly"],
-             "expiresAtMs": read_at + 86_400_000},
-            {"resetId": "two", "remaining": 0}
-        ]});
-        let shown = computers.shown(row).await;
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let recorded = Arc::clone(&asked);
+        let host = crate::antigravity_host::fixture_shared(&root, &home);
+        host.stand_in(Arc::new(move |verb, _profile| {
+            recorded.lock().expect("asked").push(verb.to_owned());
+            (verb == "agy-banked").then(|| {
+                json!({
+                    "status": "ok", "readAtMs": read_at,
+                    "resets": [{"resetId": "one", "remaining": 2, "claimable": true,
+                                "buckets": ["weekly"],
+                                "expiresAtMs": read_at + 86_400_000}]
+                })
+            })
+        }));
+        let computers = Computers::new(&root, down());
+
+        let row = computers.shown(quota_row("ok", Some(&iso(read_at)), 12.0)).await;
+        assert_eq!(
+            row["windows"].as_array().unwrap().len(),
+            1,
+            "the usage row stays what main serves: {row}"
+        );
+        for _ in 0..200 {
+            if !asked.lock().expect("asked").is_empty() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert_eq!(
+            *asked.lock().expect("asked"),
+            ["agy-banked".to_owned()],
+            "the list was not asked for exactly once"
+        );
+
+        let shown = computers
+            .shown(quota_row("ok", Some(&iso(read_at + 60_000)), 14.0))
+            .await;
         let keys: Vec<&str> = shown["windows"]
             .as_array()
-            .expect("windows")
+            .unwrap()
             .iter()
             .filter_map(|window| window["key"].as_str())
             .collect();
-        assert_eq!(keys, ["gemini-5h", "banked_resets", "banked_resets_2"], "{shown}");
+        assert_eq!(keys, ["gemini-5h", "banked_resets"], "{shown}");
         assert_eq!(shown["windows"][1]["remaining"], 2);
-        assert_eq!(shown.get("banked"), None, "the slot stays out of the row: {shown}");
-
-        let saved = computers
-            .producer
-            .saved_observation(&key)
-            .await
-            .expect("saved");
-        assert_eq!(saved["saved"]["banked"]["readAtMs"], read_at, "{saved}");
         assert_eq!(
-            saved["saved"]["banked"]["resets"].as_array().unwrap().len(),
-            2
+            shown["windows"][1]["sampledAt"],
+            iso(read_at).expect("iso"),
+            "the row carries the list's own time"
+        );
+
+        for round in 2..60 {
+            computers
+                .shown(quota_row(
+                    "ok",
+                    Some(&iso(read_at + i64::from(round) * 60_000)),
+                    14.0,
+                ))
+                .await;
+        }
+        let restarted = Computers::new(&root, down());
+        let shown = restarted
+            .shown(quota_row("ok", Some(&iso(read_at + 59 * 60_000)), 14.0))
+            .await;
+        assert_eq!(
+            shown["windows"][1]["key"], "banked_resets",
+            "a restarted dashboard lost the list: {shown}"
         );
         assert_eq!(
-            saved["saved"]["reading"]["windows"].as_array().unwrap().len(),
+            asked.lock().expect("asked").len(),
             1,
-            "the saved reading is the usage alone: {saved}"
+            "a restarted dashboard asked again inside the hour"
         );
 
-        let later = quota_row("ok", Some(&iso(read_at + 60_000)), 14.0);
-        let shown = computers.shown(later).await;
+        host.stand_in(Arc::new(move |verb, _profile| {
+            (verb == "agy-banked").then(|| json!({"status": "unavailable", "reason": "timeout"}))
+        }));
+        let failed = restarted
+            .shown(quota_row("ok", Some(&iso(read_at + 3_600_000)), 14.0))
+            .await;
         assert_eq!(
-            shown["windows"].as_array().unwrap().len(),
-            3,
-            "a round without a read keeps the list: {shown}"
+            failed["windows"][1]["key"], "banked_resets",
+            "a failed read wiped the list: {failed}"
         );
-        assert_eq!(shown["windows"][1]["key"], "banked_resets");
-        let saved = computers
-            .producer
-            .saved_observation(&key)
-            .await
-            .expect("saved");
         assert_eq!(
-            saved["saved"]["banked"]["readAtMs"], read_at,
-            "a list keeps the time it was read: {saved}"
+            failed["windows"][1]["sampledAt"],
+            iso(read_at).expect("iso"),
+            "a failed read moved the list's time"
         );
-        let account = identity_key(EMAIL, SUBJECT);
+    }
+
+    #[tokio::test]
+    async fn a_list_that_never_answers_does_not_hold_up_the_usage() {
+        let (_dir, root) = fixture_root();
+        let home = root.join("home");
+        std::fs::create_dir_all(&home).expect("fixture home");
+        let host = crate::antigravity_host::fixture_shared(&root, &home);
+        host.stand_in(Arc::new(|verb, _profile| {
+            if verb == "agy-banked" {
+                std::thread::sleep(std::time::Duration::from_secs(5));
+                return None;
+            }
+            None
+        }));
+        let computers = Computers::new(&root, down());
+        let started = std::time::Instant::now();
+        let row = computers
+            .shown(quota_row("ok", Some(&iso(now_ms())), 12.0))
+            .await;
         assert!(
-            !crate::account_usage::banked::due(&root, &account, read_at + 60_000),
-            "the round read the list, so a round inside the hour does not ask"
+            started.elapsed() < std::time::Duration::from_secs(2),
+            "a list that never answered held the usage for {:?}",
+            started.elapsed()
         );
-        assert!(
-            crate::account_usage::banked::due(&root, &account, read_at + 3_600_000),
-            "after the hour the next round asks again"
-        );
+        assert_eq!(row["windows"].as_array().unwrap().len(), 1, "{row}");
     }
 
     #[tokio::test]

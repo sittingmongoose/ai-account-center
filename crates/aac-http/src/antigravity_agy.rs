@@ -136,13 +136,8 @@ fn asked(
         })
 }
 
-fn credential_args(profile: &ProfileAsk<'_>, credential_bytes: &[u8]) -> Value {
-    json!({
-        "profileId": profile.profile_id,
-        "credentialBase64": STANDARD.encode(credential_bytes),
-    })
-}
-
+/// The usage read as a host's tests drive it: one ask for `agy usage`, then the snapshot.
+#[cfg(test)]
 pub(crate) fn collect(
     agents: &Arc<Agents>,
     collection: &Arc<Collection>,
@@ -150,27 +145,26 @@ pub(crate) fn collect(
     credential_bytes: &[u8],
     now_ms: i64,
 ) -> Value {
-    let reply = asked(
-        agents,
-        collection,
-        "agy-usage",
-        credential_args(profile, credential_bytes),
-    );
+    let reply = ask(agents, collection, "agy-usage", profile.profile_id, credential_bytes);
     snapshot(profile, reply.as_ref(), now_ms)
 }
 
-/// Ask the agent for the account's banked resets on the computer that already read its usage.
-pub(crate) fn ask_banked(
+/// Ask the agent on the computer that holds the login for one verb's answer.
+pub(crate) fn ask(
     agents: &Arc<Agents>,
     collection: &Arc<Collection>,
-    profile: &ProfileAsk<'_>,
+    verb: &'static str,
+    profile_id: &str,
     credential_bytes: &[u8],
 ) -> Option<Value> {
     asked(
         agents,
         collection,
-        aac_agent::agy_banked::VERB,
-        credential_args(profile, credential_bytes),
+        verb,
+        json!({
+            "profileId": profile_id,
+            "credentialBase64": STANDARD.encode(credential_bytes),
+        }),
     )
 }
 

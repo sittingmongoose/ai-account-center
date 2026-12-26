@@ -5,7 +5,7 @@
 
 use crate::antigravity_quota::{Cooldowns, QuotaService, public_quotas};
 use crate::antigravity_runtime::{LiveIdentity, inventory_from_state, sha256_hex};
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -52,6 +52,8 @@ pub struct Host {
     state: Mutex<State>,
     #[cfg(test)]
     panic_reads: std::sync::atomic::AtomicBool,
+    #[cfg(test)]
+    stand_in: Mutex<Option<Arc<dyn Fn(&str, &str) -> Option<Value> + Send + Sync>>>,
 }
 
 impl Host {
@@ -69,7 +71,54 @@ impl Host {
             }),
             #[cfg(test)]
             panic_reads: std::sync::atomic::AtomicBool::new(false),
+            #[cfg(test)]
+            stand_in: Mutex::new(None),
         }
+    }
+
+    /// A test's own agent: it answers each verb for a profile instead of a computer.
+    #[cfg(test)]
+    pub(crate) fn stand_in(&self, answer: Arc<dyn Fn(&str, &str) -> Option<Value> + Send + Sync>) {
+        *self.stand_in.lock().unwrap_or_else(|poison| poison.into_inner()) = Some(answer);
+    }
+
+    fn ask_verb(&self, verb: &'static str, profile_id: &str, credential: &[u8]) -> Option<Value> {
+        #[cfg(test)]
+        if let Some(stand_in) = self
+            .stand_in
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .as_ref()
+        {
+            return stand_in(verb, profile_id);
+        }
+        crate::antigravity_agy::ask(&self.agents, &self.collection, verb, profile_id, credential)
+    }
+
+    /// Ask for the banked lists of the accounts named, one after the other, each on a server of
+    /// its own. An ask that never answered is a failed try, so the next round does not wait again.
+    pub(crate) fn banked(&self, identity_keys: &[String]) -> Vec<(String, Value)> {
+        let Some(state) = crate::antigravity_runtime::listed(&self.ccs).known() else {
+            return Vec::new();
+        };
+        let mut answers = Vec::with_capacity(identity_keys.len());
+        for identity_key in identity_keys {
+            let Some(record) = state
+                .profiles
+                .iter()
+                .find(|profile| &profile.identity_key == identity_key)
+            else {
+                continue;
+            };
+            let Some(bytes) = read_credential_bytes(&self.ccs, record) else {
+                continue;
+            };
+            let answer = self
+                .ask_verb(aac_agent::agy_banked::VERB, &record.id, &bytes)
+                .unwrap_or_else(|| json!({"status": "unavailable", "reason": "lost"}));
+            answers.push((identity_key.clone(), answer));
+        }
+        answers
     }
 
     #[cfg(test)]
@@ -217,16 +266,8 @@ impl Host {
                 identity_key: &record.identity_key,
                 credential_revision: &record.credential.fingerprint,
             };
-            let mut sample =
-                crate::antigravity_agy::collect(&self.agents, &self.collection, &ask, &bytes, now);
-            if sample["status"] == "fresh"
-                && crate::account_usage::banked::due(&self.ccs, &record.identity_key, now)
-                && let Some(answer) =
-                    crate::antigravity_agy::ask_banked(&self.agents, &self.collection, &ask, &bytes)
-            {
-                crate::account_usage::banked::attach(&mut sample, &answer, now);
-            }
-            Some(sample)
+            let reply = self.ask_verb("agy-usage", &record.id, &bytes);
+            Some(crate::antigravity_agy::snapshot(&ask, reply.as_ref(), now))
         };
         let read = crate::antigravity_quota::Read {
             ccs: &self.ccs,
@@ -443,6 +484,7 @@ mod tests {
                 cooldowns: Cooldowns::default(),
             }),
             panic_reads: std::sync::atomic::AtomicBool::new(false),
+            stand_in: Mutex::new(None),
         };
         let ask = crate::antigravity_agy::ProfileAsk {
             profile_id: "fixture",

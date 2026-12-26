@@ -133,21 +133,35 @@ fn iso(ms: i64) -> Option<String> {
         .map(|at| at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
 }
 
-/// Put one round's answer into the sample. `None` means this round did not ask: the list keeps its
-/// own time and is neither wiped nor made to look new.
-pub(crate) fn join(sample: &mut Value, read: Option<Read>, now_ms: i64) -> bool {
+/// The record of one account that has never been saved, so a list can be kept before its usage is.
+pub(crate) fn record(key: &str, identity: &Value) -> Value {
+    json!({
+        "version": 1,
+        "key": key,
+        "identity": {"kind": identity["kind"], "key": identity["key"]},
+        "primary": null,
+        "saved": null,
+        "nextAttempt": 0
+    })
+}
+
+/// Put one round's answer into the account's record. `None` means this round did not ask: the list
+/// keeps its own time and is neither wiped nor made to look new. A `busy` answer is not a failed
+/// try: the account stays due and nothing is written.
+pub(crate) fn join(record: &mut Value, read: Option<Read>, now_ms: i64) -> bool {
     let Some(read) = read else {
         return false;
     };
-    let before = sample.get(SLOT).cloned();
+    let before = carried(Some(record));
     let kept = match read {
         Read::Ok {
             resets,
             read_at_ms,
         } => json!({"readAtMs": read_at_ms, "resets": resets}),
         Read::NoList { read_at_ms } => json!({"readAtMs": read_at_ms, "resets": []}),
+        Read::Failed { code: "busy" } => return false,
         Read::Failed { code } => {
-            let mut failed = match before.as_ref().and_then(|slot| slot.as_object()) {
+            let mut failed = match before.as_ref().and_then(Value::as_object) {
                 Some(slot) => slot.clone(),
                 None => Map::new(),
             };
@@ -159,19 +173,21 @@ pub(crate) fn join(sample: &mut Value, read: Option<Read>, now_ms: i64) -> bool 
             Value::Object(failed)
         }
     };
-    if let Some(object) = sample.as_object_mut() {
-        object.insert(SLOT.into(), kept);
-        return true;
+    let Some(object) = record.as_object_mut() else {
+        return false;
+    };
+    match object.get_mut("saved").and_then(Value::as_object_mut) {
+        Some(saved) => {
+            saved.insert(SLOT.into(), kept);
+        }
+        None => {
+            object.insert("saved".into(), json!({SLOT: kept}));
+        }
     }
-    false
+    true
 }
 
-/// The slot this round's read produced, joined into the sample the agent built.
-pub(crate) fn attach(sample: &mut Value, answer: &Value, now_ms: i64) -> bool {
-    join(sample, Some(Read::of(answer)), now_ms)
-}
-
-fn rows_of(slot: &Value) -> Vec<Value> {
+fn rows_of(slot: &Value, now_ms: i64) -> Vec<Value> {
     let resets = slot
         .get("resets")
         .and_then(Value::as_array)
@@ -187,6 +203,10 @@ fn rows_of(slot: &Value) -> Vec<Value> {
         let Some(remaining) = row.get("remaining").and_then(Value::as_u64) else {
             continue;
         };
+        let expires_at_ms = row.get("expiresAtMs").and_then(Value::as_i64);
+        if expires_at_ms.is_some_and(|at| at <= now_ms) {
+            continue;
+        }
         let mut window = Map::new();
         window.insert(
             "key".into(),
@@ -211,8 +231,7 @@ fn rows_of(slot: &Value) -> Vec<Value> {
         if let Some(reason) = row.get("reason").and_then(Value::as_str) {
             window.insert("reason".into(), Value::String(reason.to_owned()));
         }
-        if let Some(expires_at_ms) = row.get("expiresAtMs").and_then(Value::as_i64)
-            && let Some(expires) = iso(expires_at_ms)
+        if let Some(expires) = expires_at_ms.and_then(iso)
         {
             window.insert("expiresAt".into(), Value::String(expires));
         }
@@ -232,9 +251,11 @@ fn banked_key(window: &Value) -> bool {
 }
 
 /// The row's windows with this account's banked rows in place of any older ones, keeping every
-/// other window as it is. No slot takes the banked rows away.
-pub(crate) fn put(row: &mut Value, slot: Option<&Value>) -> bool {
-    let rows = slot.map(rows_of).unwrap_or_default();
+/// other window as it is. No slot, or an entry whose expiry has passed, is not shown.
+pub(crate) fn put(row: &mut Value, slot: Option<&Value>, now_ms: i64) -> bool {
+    let rows = slot
+        .map(|slot| rows_of(slot, now_ms))
+        .unwrap_or_default();
     let Some(object) = row.as_object_mut() else {
         return false;
     };
@@ -251,119 +272,144 @@ mod tests {
     use super::*;
 
     const HOUR: i64 = 3_600_000;
+    const READ_AT: i64 = 1_800_000_000_000;
+
+    fn identity() -> Value {
+        json!({"kind": IDENTITY_KIND, "key": "subject-1"})
+    }
 
     fn list() -> Vec<Value> {
         json!([{"resetId": "one", "remaining": 2, "claimable": true, "buckets": ["weekly"],
-                "label": "Weekly reset", "expiresAtMs": 1_799_107_200_000i64},
+                "label": "Weekly reset", "expiresAtMs": READ_AT + 7 * 86_400_000},
                {"resetId": "two", "remaining": 1, "claimable": false, "buckets": ["daily"],
                 "reason": "usage-below-threshold"}])
-            .as_array()
-            .cloned()
-            .unwrap_or_default()
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
     }
 
-    fn sample_with(read: Option<Read>, now: i64) -> Value {
-        let mut sample = json!({"windows": []});
-        join(&mut sample, read, now);
-        sample
+    fn recorded(read: Option<Read>, now: i64) -> Value {
+        let mut record = record("k", &identity());
+        join(&mut record, read, now);
+        record
     }
 
-    fn listed(read_at: i64) -> Value {
-        sample_with(
+    fn listed() -> Value {
+        recorded(
             Some(Read::Ok {
                 resets: list(),
-                read_at_ms: read_at,
+                read_at_ms: READ_AT,
             }),
-            read_at,
+            READ_AT,
         )
-    }
-
-    fn record(sample: &Value) -> Value {
-        json!({"version": 1, "key": "k", "identity": null, "primary": null,
-               "saved": {"reading": {"status": "ok"}, "shown": null, "host": null,
-                         (SLOT): sample[SLOT].clone()},
-               "nextAttempt": 0})
     }
 
     #[test]
     fn no_list_yet_asks_and_a_round_that_did_not_ask_does_nothing() {
         let now = 1_800_000_000_000;
-        let mut sample = json!({"windows": []});
+        let mut record = record("k", &identity());
         assert!(due_at(None, now), "a fresh account asks");
-        assert!(!join(&mut sample, None, now), "no read changed nothing");
-        assert_eq!(sample, json!({"windows": []}));
+        assert_eq!(carried(Some(&record)), None);
+        assert!(!join(&mut record, None, now), "no read changed nothing");
+        assert_eq!(record["saved"], Value::Null);
     }
 
     #[test]
     fn a_list_is_kept_with_the_time_it_was_read_and_waits_an_hour() {
-        let read_at = 1_800_000_000_000;
-        let mut sample = listed(read_at);
-        assert!(!due_at(sample.get(SLOT), read_at + HOUR - 1), "inside the hour it waits");
-        assert!(due_at(sample.get(SLOT), read_at + HOUR), "after the hour it asks again");
-        assert_eq!(sample[SLOT]["resets"].as_array().unwrap().len(), 2);
-        assert!(!join(&mut sample, None, read_at + 1), "a later round that did not ask kept it");
-        assert_eq!(sample[SLOT]["readAtMs"], read_at);
+        let mut record = listed();
+        let slot = carried(Some(&record));
+        assert!(!due_at(slot.as_ref(), READ_AT + HOUR - 1), "inside the hour it waits");
+        assert!(due_at(slot.as_ref(), READ_AT + HOUR), "after the hour it asks again");
+        assert_eq!(
+            carried(Some(&record)).expect("slot")["resets"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
+        assert!(!join(&mut record, None, READ_AT + 1), "a later round that did not ask kept it");
+        assert_eq!(carried(Some(&record)).expect("slot")["readAtMs"], READ_AT);
     }
 
     #[test]
     fn fifty_nine_rounds_without_a_read_keep_the_list_and_its_time() {
-        let read_at = 1_800_000_000_000;
-        let mut sample = listed(read_at);
+        let mut record = listed();
         for round in 1..60 {
-            let now = read_at + i64::from(round) * 60_000;
-            assert!(!due_at(sample.get(SLOT), now), "round {round} asked inside the hour");
-            join(&mut sample, None, now);
-            assert_eq!(sample[SLOT]["readAtMs"], read_at);
-            assert_eq!(sample[SLOT]["resets"].as_array().unwrap().len(), 2);
+            let now = READ_AT + i64::from(round) * 60_000;
+            assert!(
+                !due_at(carried(Some(&record)).as_ref(), now),
+                "round {round} asked inside the hour"
+            );
+            join(&mut record, None, now);
+            let slot = carried(Some(&record)).expect("slot");
+            assert_eq!(slot["readAtMs"], READ_AT);
+            assert_eq!(slot["resets"].as_array().unwrap().len(), 2);
         }
     }
 
     #[test]
     fn a_failure_keeps_the_last_list_and_its_own_time_and_stops_asking() {
-        let read_at = 1_800_000_000_000;
-        let mut sample = listed(read_at);
-        let failed_at = read_at + HOUR + 1;
-        join(&mut sample, Some(Read::Failed { code: "busy" }), failed_at);
+        let mut record = listed();
+        let failed_at = READ_AT + HOUR + 1;
+        join(
+            &mut record,
+            Some(Read::Failed {
+                code: "timeout",
+            }),
+            failed_at,
+        );
+        let slot = carried(Some(&record)).expect("slot");
         assert_eq!(
-            sample[SLOT]["resets"].as_array().unwrap().len(),
+            slot["resets"].as_array().unwrap().len(),
             2,
             "a failed read wiped the list"
         );
-        assert_eq!(sample[SLOT]["readAtMs"], read_at);
-        assert_eq!(sample[SLOT]["failedAtMs"], failed_at);
+        assert_eq!(slot["readAtMs"], READ_AT);
+        assert_eq!(slot["failedAtMs"], failed_at);
         assert!(
-            !due_at(sample.get(SLOT), failed_at + HOUR - 1),
+            !due_at(Some(&slot), failed_at + HOUR - 1),
             "a failure asks again at once"
         );
-        assert!(due_at(sample.get(SLOT), failed_at + HOUR));
+        assert!(due_at(Some(&slot), failed_at + HOUR));
+    }
+
+    #[test]
+    fn a_busy_answer_is_not_a_failed_try_and_the_account_stays_due() {
+        let mut record = listed();
+        let busy_at = READ_AT + HOUR + 1;
+        assert!(
+            !join(&mut record, Some(Read::Failed { code: "busy" }), busy_at),
+            "a busy answer wrote a failed try"
+        );
+        let slot = carried(Some(&record)).expect("slot");
+        assert_eq!(slot.get("failedAtMs"), None, "{slot}");
+        assert!(due_at(Some(&slot), busy_at), "busy took the account out of its hour");
     }
 
     #[test]
     fn a_read_without_a_list_takes_the_rows_away_and_remembers_the_hour() {
-        let read_at = 1_800_000_000_000;
-        let mut sample = listed(read_at);
-        let gone_at = read_at + HOUR + 1;
+        let mut record = listed();
+        let gone_at = READ_AT + HOUR + 1;
         assert!(join(
-            &mut sample,
+            &mut record,
             Some(Read::NoList {
                 read_at_ms: gone_at
             }),
             gone_at
         ));
-        assert_eq!(sample[SLOT]["resets"], json!([]));
-        assert_eq!(sample[SLOT]["readAtMs"], gone_at);
+        let slot = carried(Some(&record)).expect("slot");
+        assert_eq!(slot["resets"], json!([]));
+        assert_eq!(slot["readAtMs"], gone_at);
         let mut row = json!({"windows": []});
-        assert!(put(&mut row, sample.get(SLOT)));
+        assert!(put(&mut row, Some(&slot), gone_at));
         assert_eq!(row["windows"], json!([]), "a list that is gone is not shown");
-        assert!(!due_at(sample.get(SLOT), gone_at + 1), "the empty read still waits its hour");
+        assert!(!due_at(Some(&slot), gone_at + 1), "the empty read still waits its hour");
     }
 
     #[test]
     fn rows_carry_the_label_the_count_the_buckets_and_the_expiry() {
-        let read_at = 1_800_000_000_000;
-        let sample = listed(read_at);
         let mut row = json!({"windows": [{"key": "gemini-5h", "usedPercent": 12.0}]});
-        assert!(put(&mut row, sample.get(SLOT)));
+        assert!(put(&mut row, carried(Some(&listed())).as_ref(), READ_AT));
         let windows = row["windows"].as_array().unwrap();
         assert_eq!(windows.len(), 3);
         assert_eq!(windows[0]["key"], "gemini-5h");
@@ -375,18 +421,45 @@ mod tests {
         assert_eq!(windows[1]["clears"], json!(["weekly"]));
         assert_eq!(windows[1]["claimable"], true);
         assert_eq!(windows[1]["expiresAt"], "2027-01-05T00:00:00Z");
-        assert_eq!(windows[1]["sampledAt"], "2027-01-15T08:00:00Z");
+        assert_eq!(windows[1]["sampledAt"], iso(READ_AT).expect("iso").as_str());
         assert_eq!(windows[2]["key"], "banked_resets_2");
         assert_eq!(windows[2]["reason"], "usage-below-threshold");
     }
 
     #[test]
-    fn a_second_put_replaces_the_older_rows_instead_of_adding_more() {
-        let read_at = 1_800_000_000_000;
-        let sample = listed(read_at);
+    fn an_entry_that_expired_between_two_reads_is_gone() {
+        let mut record = record("k", &identity());
+        join(
+            &mut record,
+            Some(Read::Ok {
+                resets: json!([
+                    {"resetId": "old", "remaining": 1, "expiresAtMs": READ_AT},
+                    {"resetId": "new", "remaining": 1, "expiresAtMs": READ_AT + HOUR}
+                ])
+                .as_array()
+                .cloned()
+                .unwrap_or_default(),
+                read_at_ms: READ_AT,
+            }),
+            READ_AT,
+        );
         let mut row = json!({"windows": []});
-        assert!(put(&mut row, sample.get(SLOT)));
-        assert!(put(&mut row, sample.get(SLOT)));
+        assert!(put(&mut row, carried(Some(&record)).as_ref(), READ_AT));
+        let keys: Vec<&str> = row["windows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|window| window["key"].as_str())
+            .collect();
+        assert_eq!(keys, ["banked_resets_2"], "an expired entry stayed: {row}");
+    }
+
+    #[test]
+    fn a_second_put_replaces_the_older_rows_instead_of_adding_more() {
+        let slot = carried(Some(&listed()));
+        let mut row = json!({"windows": []});
+        assert!(put(&mut row, slot.as_ref(), READ_AT));
+        assert!(put(&mut row, slot.as_ref(), READ_AT));
         let keys: Vec<&str> = row["windows"]
             .as_array()
             .unwrap()
@@ -394,15 +467,14 @@ mod tests {
             .filter_map(|window| window["key"].as_str())
             .collect();
         assert_eq!(keys, ["banked_resets", "banked_resets_2"]);
-        assert!(put(&mut row, None), "a row without a list loses its rows");
+        assert!(put(&mut row, None, READ_AT), "a row without a list loses its rows");
         assert_eq!(row["windows"], json!([]));
     }
 
     #[test]
     fn the_record_carries_the_slot_and_a_record_without_one_carries_nothing() {
-        let sample = listed(1_800_000_000_000);
-        let record = record(&sample);
-        assert_eq!(carried(Some(&record)), Some(sample[SLOT].clone()));
+        let record = listed();
+        assert!(carried(Some(&record)).is_some());
         assert_eq!(carried(Some(&json!({"saved": null}))), None, "no saved record");
         assert_eq!(carried(None), None);
         assert_eq!(
@@ -410,6 +482,21 @@ mod tests {
             None,
             "a slot that is not a slot"
         );
+    }
+
+    #[test]
+    fn a_list_saved_before_any_usage_is_kept_in_its_own_record() {
+        let mut record = record("k", &identity());
+        assert!(join(
+            &mut record,
+            Some(Read::Ok {
+                resets: list(),
+                read_at_ms: READ_AT
+            }),
+            READ_AT
+        ));
+        assert!(record["saved"].is_object(), "{record}");
+        assert_eq!(record["saved"][SLOT]["readAtMs"], READ_AT);
     }
 
     #[test]
@@ -437,14 +524,5 @@ mod tests {
             Read::of(&json!({"status": "ok", "readAtMs": 7, "resets": [{"resetId": "a"}]})),
             Read::NoList { read_at_ms: 7 }
         );
-    }
-
-    #[test]
-    fn the_verb_answer_is_attached_to_the_sample_it_answered_for() {
-        let mut sample = json!({"windows": []});
-        let answer = json!({"status": "ok", "readAtMs": 9, "resets": list()});
-        assert!(attach(&mut sample, &answer, 9));
-        assert_eq!(sample[SLOT]["readAtMs"], 9);
-        assert_eq!(sample[SLOT]["resets"].as_array().unwrap().len(), 2);
     }
 }
