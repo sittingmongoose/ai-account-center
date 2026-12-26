@@ -508,8 +508,6 @@ impl Failed {
     }
 }
 
-/// Writes the one line a failed removal leaves, and answers "failed" for it. Every road that
-/// answers "failed" comes through here, so no failed removal is silent.
 fn removal_failed(provider: &str, step: &'static str, cause: Option<&str>) -> Refusal {
     match cause {
         Some(cause) => tracing::warn!(provider, step, cause, "the removal failed"),
