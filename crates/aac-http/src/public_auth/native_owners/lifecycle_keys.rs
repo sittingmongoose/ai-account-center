@@ -390,16 +390,27 @@ impl KeyStore<'_> {
         )
     }
 
-    fn local_writer(&self, id: &str) -> Result<OwnedStore, Failure> {
-        self.native
-            .owners
-            .claim(
-                registry::rows().map_err(|_| Failure::KeyStore)?,
-                "account-keys",
-                self.native.agents.root(),
-                Some(&format!("{}-{id}.json", self.source.provider)),
-            )
-            .map_err(|_| Failure::KeyStore)
+    async fn local_writer(&self, id: &str) -> Result<OwnedStore, Failure> {
+        let owners = self.native.owners.clone();
+        let root = self.native.agents.root().to_owned();
+        let provider = self.source.provider.clone();
+        let name = format!("{}-{id}.json", provider);
+        tokio::task::spawn_blocking(move || {
+            let rows = registry::rows().map_err(|_| Failure::KeyStore)?;
+            aac_files::wait_while_busy(aac_files::WITHIN, || {
+                owners.claim(rows, "account-keys", &root, Some(name.as_str()))
+            })
+            .map_err(|error| {
+                tracing::warn!(
+                    provider = %provider,
+                    cause = ?error.cause,
+                    "the stored key folder could not be claimed"
+                );
+                Failure::KeyStore
+            })
+        })
+        .await
+        .map_err(|_| Failure::KeyStore)?
     }
 
     fn duplicate(&self, secret: &str, exclude: Option<&str>) -> Result<bool, Failure> {
@@ -454,7 +465,8 @@ impl KeyStore<'_> {
             let mut bytes = record.to_string().into_bytes();
             bytes.push(b'\n');
             return self
-                .local_writer(id)?
+                .local_writer(id)
+                .await?
                 .replace_settings(&bytes)
                 .map_err(|_| Failure::KeyStore);
         }
@@ -472,7 +484,8 @@ impl KeyStore<'_> {
     pub(super) async fn delete(&self, id: &str) -> Result<(), Failure> {
         if self.source.ssh_host.is_none() {
             return self
-                .local_writer(id)?
+                .local_writer(id)
+                .await?
                 .remove_settings()
                 .map_err(|_| Failure::KeyStore);
         }
@@ -882,9 +895,9 @@ mod tests {
             native: &native,
             source,
         };
-        let lease = store.local_writer(key_id(source).unwrap()).unwrap();
+        let lease = store.local_writer(key_id(source).unwrap()).await.unwrap();
         assert!(matches!(
-            store.local_writer("deadbeef"),
+            store.local_writer("deadbeef").await,
             Err(Failure::KeyStore)
         ));
         drop(lease);

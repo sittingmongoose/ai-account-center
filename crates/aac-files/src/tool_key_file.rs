@@ -8,7 +8,6 @@ use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
 
 pub const MAX_BYTES: usize = 65_536;
 const STORAGE_FOLDER: &str = "logins-tools";
@@ -357,17 +356,7 @@ fn lock_tool(ccs_root: &Path, tool: Tool) -> Result<FileLease, Failure> {
     let locks_dir = ccs_root.join(STORAGE_FOLDER).join(LOCKS_FOLDER);
     ensure_directory(&locks_dir)?;
     let lock_path = locks_dir.join(format!("{}.lock", tool.word()));
-    let start = Instant::now();
-    loop {
-        match try_lock_file(&lock_path) {
-            Err(error)
-                if error.cause == Cause::Busy && start.elapsed() < Duration::from_secs(2) =>
-            {
-                std::thread::sleep(Duration::from_millis(10));
-            }
-            other => return other,
-        }
-    }
+    crate::wait_while_busy(crate::WITHIN, || try_lock_file(&lock_path))
 }
 
 pub fn written_by_aac(ccs_root: &Path, tool: Tool, fingerprint: &str) -> Result<bool, Failure> {

@@ -638,18 +638,9 @@ pub fn computer_key(root: &Path) -> Result<String, Failure> {
     if let Ok(Some(bytes)) = read_private(root, &path) {
         return parse_key(&bytes);
     }
-    let start = std::time::Instant::now();
-    let store = loop {
-        match registry::claim_as_agent(COMPUTER_ROW_ID, root, None) {
-            Err(e)
-                if e.cause == Cause::Busy
-                    && start.elapsed() < std::time::Duration::from_secs(2) =>
-            {
-                std::thread::sleep(std::time::Duration::from_millis(5));
-            }
-            other => break other?,
-        }
-    };
+    let store = crate::wait_while_busy(crate::WITHIN, || {
+        registry::claim_as_agent(COMPUTER_ROW_ID, root, None)
+    })?;
     match read::read(store.path(), &policy(root)) {
         Read::Bytes(bytes, _) if single_link(store.path()) => parse_key(&bytes),
         Read::Absent => {

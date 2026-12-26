@@ -7,7 +7,6 @@ use serde_json::{Map, Value};
 use std::fs;
 use std::io::{self, Write};
 use std::path::Path;
-use std::time::{Duration, Instant};
 
 pub const FILE_NAME: &str = "settings.json";
 pub const MAX_BYTES: usize = 65_536;
@@ -235,17 +234,7 @@ fn verify_dir(root: &Path, dir: &Path) -> Result<(), Failure> {
 
 fn lock_settings(dir: &Path) -> Result<FileLease, Failure> {
     let path = dir.join(".settings.json.lock");
-    let start = Instant::now();
-    loop {
-        match try_lock_file(&path) {
-            Err(error)
-                if error.cause == Cause::Busy && start.elapsed() < Duration::from_secs(2) =>
-            {
-                std::thread::sleep(Duration::from_millis(10));
-            }
-            other => return other,
-        }
-    }
+    crate::wait_while_busy(crate::WITHIN, || try_lock_file(&path))
 }
 
 fn read_object_for_write(root: &Path, file: &Path) -> Result<Option<Map<String, Value>>, Failure> {

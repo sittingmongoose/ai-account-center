@@ -506,18 +506,10 @@ pub(super) fn claim_registry(
     owners: &Owners,
 ) -> Result<(aac_files::OwnedStore, Vec<sources::Source>), SaveError> {
     let rows = registry::rows().map_err(|_| SaveError::Write)?;
-    let until = std::time::Instant::now() + std::time::Duration::from_secs(3);
-    let writer = loop {
-        match owners.claim(rows, "account-registry", root, None) {
-            Ok(writer) => break writer,
-            Err(error)
-                if error.cause == aac_core::Cause::Busy && std::time::Instant::now() < until =>
-            {
-                std::thread::sleep(std::time::Duration::from_millis(15));
-            }
-            Err(_) => return Err(SaveError::Write),
-        }
-    };
+    let writer = aac_files::wait_while_busy(aac_files::WITHIN, || {
+        owners.claim(rows, "account-registry", root, None)
+    })
+    .map_err(|_| SaveError::Write)?;
     let accounts = match sources::read_registry(root).map_err(|_| SaveError::Write)? {
         sources::Sources::V2(accounts) => accounts,
         sources::Sources::Legacy => {

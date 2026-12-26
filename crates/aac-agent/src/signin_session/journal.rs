@@ -17,6 +17,7 @@ use std::path::{Path, PathBuf};
 pub const RETENTION_MS: i64 = 10 * 60_000;
 const MAX_ISSUED_IDS: usize = 512;
 const LIST_CAP: usize = 2048;
+const BUSY_WITHIN: std::time::Duration = std::time::Duration::from_millis(500);
 
 /// One journaled job and the process facts recovery needs.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -152,16 +153,9 @@ impl Journal {
         }
         let bytes = serde_json::to_vec(&merged)
             .map_err(|_| Failure::new(Cause::Bug, "journal encoding failed"))?;
-        for attempt in 0..10 {
-            match self.store(id).and_then(|store| store.write(&bytes)) {
-                Ok(()) => return Ok(()),
-                Err(failure) if failure.cause == Cause::Busy && attempt < 9 => {
-                    std::thread::sleep(std::time::Duration::from_millis(50));
-                }
-                Err(failure) => return Err(failure),
-            }
-        }
-        Err(Failure::new(Cause::Busy, "journal writer busy"))
+        aac_files::wait_while_busy(BUSY_WITHIN, || {
+            self.store(id).and_then(|store| store.write(&bytes))
+        })
     }
 
     /// Read one entry; a damaged or absent file reads as absent.
@@ -335,16 +329,8 @@ impl Journal {
             return Ok(Some(entry));
         }
         entry.cancel_requested = true;
-        for attempt in 0..10 {
-            match self.record(&entry) {
-                Ok(()) => return Ok(Some(entry)),
-                Err(failure) if failure.cause == Cause::Busy && attempt < 9 => {
-                    std::thread::sleep(std::time::Duration::from_millis(50));
-                }
-                Err(failure) => return Err(failure),
-            }
-        }
-        Err(Failure::new(Cause::Busy, "journal writer busy"))
+        aac_files::wait_while_busy(BUSY_WITHIN, || self.record(&entry))?;
+        Ok(Some(entry))
     }
 
     /// `settle`: the front door's install outcome for an install-pending job.

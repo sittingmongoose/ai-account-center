@@ -1,5 +1,4 @@
 use super::{DashboardAccess, DashboardPrincipal, Reply};
-use aac_core::Cause;
 use axum::{
     body::to_bytes,
     extract::Request,
@@ -10,7 +9,7 @@ use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 pub(super) type Hop = Arc<dyn Fn(String, String, Vec<(String, String)>) -> HopFuture + Send + Sync>;
 
@@ -116,29 +115,25 @@ pub(super) static CAPTURE_LEASE_BLOCKED: std::sync::Mutex<
 fn save_capture(root: &Path, cwd: bool) -> Result<Value, ()> {
     let rows = aac_files::registry::rows().map_err(|_| ())?;
     let owners = super::native_settings::owners();
-    let started = Instant::now();
-    let file = loop {
-        match owners.claim(rows, CAPTURE, root, None) {
-            Ok(file) => break file,
-            Err(error)
-                if error.cause == Cause::Busy && started.elapsed() < Duration::from_secs(2) =>
+    let file = aac_files::wait_while_busy(aac_files::WITHIN, || {
+        let claimed = owners.claim(rows, CAPTURE, root, None);
+        #[cfg(test)]
+        if claimed
+            .as_ref()
+            .is_err_and(|error| error.cause == aac_core::Cause::Busy)
+        {
+            let mut observer = CAPTURE_LEASE_BLOCKED
+                .lock()
+                .expect("capture lease observer");
+            if observer.as_ref().is_some_and(|(path, _)| path == root)
+                && let Some((_, reached)) = observer.take()
             {
-                #[cfg(test)]
-                {
-                    let mut observer = CAPTURE_LEASE_BLOCKED
-                        .lock()
-                        .expect("capture lease observer");
-                    if observer.as_ref().is_some_and(|(path, _)| path == root)
-                        && let Some((_, reached)) = observer.take()
-                    {
-                        let _ = reached.send(());
-                    }
-                }
-                std::thread::sleep(Duration::from_millis(5));
+                let _ = reached.send(());
             }
-            Err(_) => return Err(()),
         }
-    };
+        claimed
+    })
+    .map_err(|_| ())?;
     let mut bytes = serde_json::to_vec(&json!({ "cwd": cwd })).map_err(|_| ())?;
     bytes.push(b'\n');
     file.replace_settings(&bytes).map_err(|_| ())?;
