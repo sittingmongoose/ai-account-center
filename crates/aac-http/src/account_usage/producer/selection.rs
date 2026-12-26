@@ -65,6 +65,14 @@ impl Copies {
     }
 }
 
+/// Why a provider's list may not be the current one: an entry's own problem, and whether the
+/// saved copies could be read.
+#[derive(Default)]
+pub(super) struct Lists {
+    pub(super) problem: Option<(&'static str, &'static str)>,
+    pub(super) antigravity_unread: bool,
+}
+
 /// The selector an entry the person saved is listed under, or None when the entry is not
 /// one. An entry discovery made for itself is not saved, so it never counts, and a saved
 /// Antigravity copy is no entry at all.
@@ -363,12 +371,15 @@ impl Producer {
         &self,
         mut sources: Vec<Source>,
         legacy: bool,
-        problem: Option<(&'static str, &'static str)>,
-        antigravity_unread: bool,
+        lists: Lists,
         copies: &Copies,
         now: i64,
         force: bool,
     ) -> Vec<Value> {
+        let Lists {
+            problem,
+            antigravity_unread,
+        } = lists;
         use futures_util::{StreamExt, stream};
         let order: Vec<&str> = aac_providers::additional_providers()
             .map(|row| row.id.as_str())
@@ -782,7 +793,7 @@ impl Producer {
 #[cfg(test)]
 mod tests {
     use super::{
-        Copies, Discovered, FoundAccount, Keyed, UsageIdentity, bound_selectors,
+        Copies, Discovered, FoundAccount, Keyed, Lists, UsageIdentity, bound_selectors,
         one_row_per_identity, pinned_sources, rebind, settle_unread,
     };
     use crate::account_usage::sources::{Credential, Source};
@@ -1387,8 +1398,10 @@ mod tests {
                     discover_source("antigravity"),
                 ],
                 false,
-                None,
-                false,
+                Lists {
+                    problem: None,
+                    antigravity_unread: false,
+                },
                 &Copies::default(),
                 deps.now.load(Ordering::Relaxed),
                 false,
@@ -1437,8 +1450,10 @@ mod tests {
             .additional(
                 vec![discover_source("zai"), zai_key.clone()],
                 false,
-                None,
-                true,
+                Lists {
+                    problem: None,
+                    antigravity_unread: true,
+                },
                 &Copies::default(),
                 deps.now.load(Ordering::Relaxed),
                 false,
@@ -1452,8 +1467,10 @@ mod tests {
             .additional(
                 vec![discover_source("zai"), zai_key],
                 false,
-                None,
-                true,
+                Lists {
+                    problem: None,
+                    antigravity_unread: true,
+                },
                 &Copies::default(),
                 deps.now.load(Ordering::Relaxed),
                 false,

@@ -346,8 +346,10 @@ impl Producer {
         let additional = self.additional(
             disk.sources,
             disk.legacy,
-            disk.source_problem,
-            companions.antigravity_problem.is_some(),
+            selection::Lists {
+                problem: disk.source_problem,
+                antigravity_unread: companions.antigravity_problem.is_some(),
+            },
             &copies,
             now,
             force,

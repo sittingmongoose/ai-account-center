@@ -848,8 +848,10 @@ mod tests {
                 .additional(
                     vec![source],
                     disk.legacy,
-                    disk.source_problem,
-                    false,
+                    super::super::selection::Lists {
+                        problem: disk.source_problem,
+                        antigravity_unread: false,
+                    },
                     &super::super::selection::Copies::default(),
                     1_795_280_400_000,
                     false,
@@ -1025,8 +1027,10 @@ mod tests {
                 .additional(
                     sources,
                     disk.legacy,
-                    disk.source_problem,
-                    false,
+                    super::super::selection::Lists {
+                        problem: disk.source_problem,
+                        antigravity_unread: false,
+                    },
                     &super::super::selection::Copies::default(),
                     1_795_280_400_000,
                     false,
@@ -1119,8 +1123,10 @@ mod tests {
                 .additional(
                     fallback_sources,
                     fallback_disk.legacy,
-                    fallback_disk.source_problem,
-                    false,
+                    super::super::selection::Lists {
+                        problem: fallback_disk.source_problem,
+                        antigravity_unread: false,
+                    },
                     &super::super::selection::Copies::default(),
                     deps.now.load(std::sync::atomic::Ordering::Relaxed),
                     false,
@@ -1179,8 +1185,10 @@ mod tests {
                 .additional(
                     unseen_disk.sources,
                     unseen_disk.legacy,
-                    unseen_disk.source_problem,
-                    false,
+                    super::super::selection::Lists {
+                        problem: unseen_disk.source_problem,
+                        antigravity_unread: false,
+                    },
                     &super::super::selection::Copies::default(),
                     deps.now.load(std::sync::atomic::Ordering::Relaxed),
                     false,
@@ -1229,8 +1237,10 @@ mod tests {
                     .filter(|s| s.provider == "opencode-go")
                     .collect(),
                 disk.legacy,
-                disk.source_problem,
-                false,
+                super::super::selection::Lists {
+                    problem: disk.source_problem,
+                    antigravity_unread: false,
+                },
                 &super::super::selection::Copies::default(),
                 1_795_280_400_000,
                 false,
