@@ -243,7 +243,10 @@ impl DashboardAuth {
         let files = Files::claim(root)?;
         let config = Config::new(files.config()?, &env);
         let credential_stamp = config.stamp();
-        files.sync_credential(&config)?;
+        let credential_stamp = files
+            .sync_credential(&config)
+            .ok()
+            .map(|()| credential_stamp);
         let secret = files.secret(&env)?;
         let sessions = Sessions::open(&files, secret);
         let setup = files.setup(&config).unwrap_or_else(|_| {
@@ -263,7 +266,7 @@ impl DashboardAuth {
                 setup,
                 hash_cost,
                 epoch_changed,
-                credential_stamp: Some(credential_stamp),
+                credential_stamp,
                 login: Limits::default(),
                 login_server: Limits::default(),
                 password: Limits::default(),
@@ -1120,6 +1123,19 @@ impl AuthRuntime {
         }
         true
     }
+    fn settle_proven_sign_in(&mut self, config: &Config) -> Result<(), StoreError> {
+        let stamp = config.stamp();
+        if self.credential_stamp.as_ref() == Some(&stamp) {
+            return Ok(());
+        }
+        self.files.bump_epoch()?;
+        self.files.save_credential(config)?;
+        self.credential_stamp = Some(stamp);
+        self.epoch_changed
+            .send_modify(|generation| *generation = generation.wrapping_add(1));
+        Ok(())
+    }
+
     fn mark_credential(&mut self, config: &Config) {
         self.credential_stamp = self
             .files

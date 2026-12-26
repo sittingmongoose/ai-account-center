@@ -210,6 +210,9 @@ fn login(
             return Err(plain(500, "Invalid password hash format in config"));
         }
         verify_sign_in(state, config, req, &budget, username, password)?;
+        state
+            .settle_proven_sign_in(config)
+            .map_err(|_| plain(500, "Session error"))?;
         rotate_session(
             state,
             config,

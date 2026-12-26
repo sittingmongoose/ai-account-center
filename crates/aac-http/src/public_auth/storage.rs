@@ -325,7 +325,7 @@ impl Files {
     }
 
     pub(super) fn ensure_epoch(&self) -> Result<i64, StoreError> {
-        self.epoch()
+        self.epoch().or_else(|_| self.repair_epoch())
     }
 
     pub(super) fn bump_epoch(&self) -> Result<i64, StoreError> {
@@ -336,8 +336,19 @@ impl Files {
     }
 
     fn save_epoch(&self, epoch: i64) -> Result<i64, StoreError> {
-        self.write_json(EPOCH, &json!({"version":1,"sessionEpoch":epoch}))?;
+        self.replace_json(EPOCH, &json!({"version":1,"sessionEpoch":epoch}))?;
         Ok(epoch)
+    }
+
+    fn replace_json(&self, file: &'static str, value: &Value) -> Result<(), StoreError> {
+        let mut text = serde_json::to_string_pretty(value).map_err(|_| StoreError)?;
+        text.push('\n');
+        self.verify_owner()?;
+        self.entries
+            .get(file)
+            .ok_or(StoreError)?
+            .replace_settings(text.as_bytes())?;
+        Ok(())
     }
 
     pub(super) fn sync_credential(&self, config: &Config) -> Result<(), StoreError> {
@@ -359,7 +370,7 @@ impl Files {
     }
 
     pub(super) fn save_credential(&self, config: &Config) -> Result<(), StoreError> {
-        self.write_json(CREDENTIAL, &json!({"version":1,"stamp":config.stamp()}))
+        self.replace_json(CREDENTIAL, &json!({"version":1,"stamp":config.stamp()}))
     }
 
     pub(super) fn secret(&self, overrides: &Overrides) -> Result<String, StoreError> {

@@ -3314,22 +3314,6 @@ async fn a_damaged_state_file_ends_the_browser_and_is_repaired_at_once() {
         }
 
         let ended = get_with(&srv, "/api/auth/session", &cookie).await;
-        if shape == "a link" {
-            assert_eq!(
-                ended.status(),
-                StatusCode::SERVICE_UNAVAILABLE,
-                "a repair the store refuses to write over a link counts as not read"
-            );
-            assert_eq!(read_json(ended).await["code"], "auth_unavailable");
-            assert!(
-                fs::symlink_metadata(state_file(&srv))
-                    .unwrap()
-                    .file_type()
-                    .is_symlink(),
-                "the link is left as it was"
-            );
-            continue;
-        }
         assert_eq!(
             ended.status(),
             StatusCode::UNAUTHORIZED,
@@ -3442,5 +3426,260 @@ async fn another_credential_still_ends_every_browser_for_good() {
         status_of(&srv, "/api/auth/session", Some(&cookie)).await,
         StatusCode::UNAUTHORIZED,
         "and it stays ended"
+    );
+}
+
+const OTHER_PASSWORD: &str = "fixture-dashboard-password-2-Longer!";
+
+async fn sign_in(srv: &InProcessServer, password: &str) -> (StatusCode, Option<String>) {
+    let answer = srv
+        .req(Method::POST, "/api/auth/login")
+        .header(header::ORIGIN, srv.origin())
+        .json(&json!({"username": USERNAME, "password": password, "rememberMe": true}))
+        .send()
+        .await
+        .unwrap();
+    (answer.status(), extract_cookie(&answer))
+}
+
+async fn served_status(srv: &InProcessServer, cookie: Option<&String>) -> Option<StatusCode> {
+    let cookie = cookie?;
+    Some(
+        srv.req(Method::GET, "/api/auth/session")
+            .header(header::COOKIE, cookie)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+    )
+}
+
+fn another_password(root: &Path) {
+    let mut doc = configured_auth_doc(None);
+    doc["dashboard_auth"]["password_hash"] = json!(bcrypt::hash(OTHER_PASSWORD, 4).unwrap());
+    write_config(root, &doc);
+}
+
+#[tokio::test]
+async fn a_sign_in_repairs_a_state_file_nobody_can_read() {
+    let srv = InProcessServer::start_with_doc(configured_auth_doc(None)).await;
+    write_state(&srv, 1);
+    unreadable(&state_file(&srv));
+    let (status, cookie) = sign_in(&srv, PASSWORD).await;
+    let after = served_status(&srv, cookie.as_ref()).await;
+    assert_eq!(
+        (status, after),
+        (StatusCode::OK, Some(StatusCode::OK)),
+        "the right password is the way out of a state file nobody can read"
+    );
+    assert!(read_epoch(&srv) >= 1, "the sign-in wrote a state file");
+}
+
+#[tokio::test]
+async fn a_sign_in_repairs_a_digest_nobody_can_read() {
+    let srv = InProcessServer::start_with_doc(configured_auth_doc(None)).await;
+    write_state(&srv, 1);
+    let first = sign_in(&srv, PASSWORD).await;
+    assert_eq!(first.0, StatusCode::OK);
+    another_password(&srv.root);
+    unreadable(&srv.root.join("auth/credential.json"));
+    let (status, cookie) = sign_in(&srv, OTHER_PASSWORD).await;
+    let after = served_status(&srv, cookie.as_ref()).await;
+    let again = served_status(&srv, cookie.as_ref()).await;
+    assert_eq!(
+        (status, after, again),
+        (StatusCode::OK, Some(StatusCode::OK), Some(StatusCode::OK)),
+        "the new password is the way out of a digest nobody can read"
+    );
+    assert!(
+        serde_json::from_slice::<Value>(&fs::read(srv.root.join("auth/credential.json")).unwrap())
+            .is_ok(),
+        "the sign-in wrote the digest"
+    );
+}
+
+#[tokio::test]
+async fn a_sign_in_with_files_that_read_is_served() {
+    let srv = InProcessServer::start_with_doc(configured_auth_doc(None)).await;
+    write_state(&srv, 1);
+    assert_eq!(sign_in(&srv, PASSWORD).await.0, StatusCode::OK);
+    another_password(&srv.root);
+    let (status, cookie) = sign_in(&srv, OTHER_PASSWORD).await;
+    let after = served_status(&srv, cookie.as_ref()).await;
+    assert_eq!((status, after), (StatusCode::OK, Some(StatusCode::OK)));
+}
+
+#[tokio::test]
+async fn a_sign_in_that_settles_a_digest_ends_the_browsers_of_the_old_password() {
+    let srv = InProcessServer::start_with_doc(configured_auth_doc(None)).await;
+    write_state(&srv, 1);
+    let old = srv.login(USERNAME, PASSWORD, Some(true)).await;
+    assert_eq!(
+        status_of(&srv, "/api/auth/session", Some(&old)).await,
+        StatusCode::OK
+    );
+    another_password(&srv.root);
+    unreadable(&srv.root.join("auth/credential.json"));
+
+    let (status, cookie) = sign_in(&srv, OTHER_PASSWORD).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        status_of(&srv, "/api/auth/session", Some(&old)).await,
+        StatusCode::UNAUTHORIZED,
+        "the browser of the old password is ended by the sign-in that settles the digest"
+    );
+    assert_eq!(
+        served_status(&srv, cookie.as_ref()).await,
+        Some(StatusCode::OK)
+    );
+}
+
+#[tokio::test]
+async fn a_second_sign_in_with_files_that_read_ends_nobody() {
+    let srv = InProcessServer::start_with_doc(configured_auth_doc(None)).await;
+    write_state(&srv, 1);
+    let first = srv.login(USERNAME, PASSWORD, Some(true)).await;
+    let (status, second) = sign_in(&srv, PASSWORD).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        status_of(&srv, "/api/auth/session", Some(&first)).await,
+        StatusCode::OK,
+        "a sign-in nobody had to repair anything for ends nobody"
+    );
+    assert_eq!(
+        served_status(&srv, second.as_ref()).await,
+        Some(StatusCode::OK)
+    );
+}
+
+#[tokio::test]
+async fn the_dashboard_starts_with_a_digest_nobody_can_read() {
+    let srv = InProcessServer::start_with_doc(configured_auth_doc(None)).await;
+    write_state(&srv, 1);
+    let cookie = srv.login(USERNAME, PASSWORD, Some(true)).await;
+    let (_keep, root) = srv.stop_and_keep_root().await;
+    unreadable(&root.join("auth/credential.json"));
+    let srv = InProcessServer::reopen(root.clone()).await;
+
+    let refused = get_with(&srv, "/api/auth/session", &cookie).await;
+    assert_eq!(
+        refused.status(),
+        StatusCode::SERVICE_UNAVAILABLE,
+        "the dashboard starts, and a kept browser is told nobody could check it"
+    );
+    assert_eq!(read_json(refused).await["code"], "auth_unavailable");
+    let check = get_with(&srv, "/api/auth/check", &cookie).await;
+    assert_eq!(
+        read_json(check).await["signedOutReason"],
+        json!("unchecked")
+    );
+
+    fs::set_permissions(
+        root.join("auth/credential.json"),
+        fs::Permissions::from_mode(0o600),
+    )
+    .unwrap();
+    assert_eq!(
+        status_of(&srv, "/api/auth/session", Some(&cookie)).await,
+        StatusCode::OK,
+        "the same browser is served once the digest reads"
+    );
+}
+
+#[tokio::test]
+async fn the_dashboard_starts_with_a_digest_nobody_can_read_and_a_sign_in_repairs_it() {
+    let srv = InProcessServer::start_with_doc(configured_auth_doc(None)).await;
+    write_state(&srv, 1);
+    srv.login(USERNAME, PASSWORD, Some(true)).await;
+    let (_keep, root) = srv.stop_and_keep_root().await;
+    unreadable(&root.join("auth/credential.json"));
+    let srv = InProcessServer::reopen(root.clone()).await;
+
+    let (status, cookie) = sign_in(&srv, PASSWORD).await;
+    assert_eq!(
+        (status, served_status(&srv, cookie.as_ref()).await),
+        (StatusCode::OK, Some(StatusCode::OK)),
+        "a sign-in settles a digest the dashboard could not read at start"
+    );
+    assert!(
+        serde_json::from_slice::<Value>(&fs::read(root.join("auth/credential.json")).unwrap())
+            .is_ok(),
+        "the file reads again"
+    );
+}
+
+#[tokio::test]
+async fn a_state_file_that_is_a_link_is_ended_and_replaced() {
+    let srv = InProcessServer::start_with_doc(configured_auth_doc(None)).await;
+    write_state(&srv, 1);
+    let cookie = srv.login(USERNAME, PASSWORD, Some(true)).await;
+    let target = srv.root.join("auth/state-target.json");
+    fs::write(&target, br#"{"version":7}"#).unwrap();
+    fs::set_permissions(&target, fs::Permissions::from_mode(0o600)).unwrap();
+    let kept = fs::read(&target).unwrap();
+    fs::remove_file(state_file(&srv)).unwrap();
+    std::os::unix::fs::symlink(&target, state_file(&srv)).unwrap();
+
+    let ended = get_with(&srv, "/api/auth/session", &cookie).await;
+    assert_eq!(
+        ended.status(),
+        StatusCode::UNAUTHORIZED,
+        "a state file that is a link is damaged like any other"
+    );
+    assert_eq!(read_json(ended).await["code"], "session_revoked");
+    assert!(
+        !fs::symlink_metadata(state_file(&srv))
+            .unwrap()
+            .file_type()
+            .is_symlink(),
+        "the link is replaced by a state file"
+    );
+    assert!(read_epoch(&srv) >= 1, "the file reads again");
+    assert_eq!(
+        fs::read(&target).unwrap(),
+        kept,
+        "the link's target is left as it was"
+    );
+}
+
+#[tokio::test]
+async fn a_digest_that_is_a_link_is_ended_and_replaced() {
+    let srv = InProcessServer::start_with_doc(configured_auth_doc(None)).await;
+    write_state(&srv, 1);
+    let cookie = srv.login(USERNAME, PASSWORD, Some(true)).await;
+    another_password(&srv.root);
+    let stamp_file = srv.root.join("auth/credential.json");
+    let target = srv.root.join("auth/credential-target.json");
+    fs::write(&target, b"{}").unwrap();
+    fs::set_permissions(&target, fs::Permissions::from_mode(0o600)).unwrap();
+    let kept = fs::read(&target).unwrap();
+    fs::remove_file(&stamp_file).unwrap();
+    std::os::unix::fs::symlink(&target, &stamp_file).unwrap();
+
+    assert_eq!(
+        status_of(&srv, "/api/auth/session", Some(&cookie)).await,
+        StatusCode::UNAUTHORIZED,
+        "a digest that is a link is damaged like any other, and the browser is ended"
+    );
+    assert!(
+        !fs::symlink_metadata(&stamp_file)
+            .unwrap()
+            .file_type()
+            .is_symlink(),
+        "the link is replaced by a digest"
+    );
+    assert!(
+        serde_json::from_slice::<Value>(&fs::read(&stamp_file).unwrap()).is_ok(),
+        "the digest reads again"
+    );
+    assert_eq!(
+        fs::read(&target).unwrap(),
+        kept,
+        "the link's target is left as it was"
+    );
+    let (status, fresh) = sign_in(&srv, OTHER_PASSWORD).await;
+    assert_eq!(
+        (status, served_status(&srv, fresh.as_ref()).await),
+        (StatusCode::OK, Some(StatusCode::OK))
     );
 }

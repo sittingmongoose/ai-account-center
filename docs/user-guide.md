@@ -221,7 +221,9 @@ signed out from another browser.
   page still counts as a use and renews the browser's place. A file that is
   damaged rather than unread — its contents, version, owner or mode — is
   repaired at once on the next request, and every browser older than it is signed
-  out in the ordinary way.
+  out in the ordinary way. A sign-in with the right password always repairs what
+  nobody could read; it is a repair, so it signs the other browsers out, and the
+  dashboard starts even when it cannot read that file at start.
 - **"Trust this local network"** (Settings > Dashboard sign-in) is off by
   default. When it is on, plain HTTP from a peer in the trusted networks
   counts as secure for password change, LAN first-run setup, device pair and
