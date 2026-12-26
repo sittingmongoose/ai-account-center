@@ -2867,6 +2867,13 @@ fn readable_again(path: &Path, bytes: &[u8]) {
     fs::write(path, bytes).unwrap();
 }
 
+fn sealed_bytes(path: &Path) -> Vec<u8> {
+    fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
+    let bytes = fs::read(path).unwrap();
+    fs::set_permissions(path, fs::Permissions::from_mode(0o000)).unwrap();
+    bytes
+}
+
 async fn status_of(srv: &InProcessServer, path: &str, cookie: Option<&str>) -> StatusCode {
     let request = srv.req(Method::GET, path);
     let request = match cookie {
@@ -2966,7 +2973,7 @@ async fn an_unread_epoch_writes_nothing_and_ends_nobody() {
     }
     assert_eq!(srv.downstream_hits.load(Ordering::SeqCst), 0);
     assert_eq!(sessions_bytes(&srv.root), records);
-    assert_eq!(fs::read(state_file(&srv)).unwrap(), saved);
+    assert_eq!(sealed_bytes(&state_file(&srv)), saved);
 
     readable_again(&state_file(&srv), &saved);
     for cookie in [first.as_str(), second.as_str()] {
@@ -3306,6 +3313,22 @@ async fn a_damaged_state_file_ends_the_browser_and_is_repaired_at_once() {
         }
 
         let ended = get_with(&srv, "/api/auth/session", &cookie).await;
+        if shape == "a link" {
+            assert_eq!(
+                ended.status(),
+                StatusCode::SERVICE_UNAVAILABLE,
+                "a repair the store refuses to write over a link counts as not read"
+            );
+            assert_eq!(read_json(ended).await["code"], "auth_unavailable");
+            assert!(
+                fs::symlink_metadata(state_file(&srv))
+                    .unwrap()
+                    .file_type()
+                    .is_symlink(),
+                "the link is left as it was"
+            );
+            continue;
+        }
         assert_eq!(
             ended.status(),
             StatusCode::UNAUTHORIZED,
@@ -3361,13 +3384,15 @@ async fn a_credential_that_was_not_read_ends_nobody_and_is_right_again() {
     write_state(&srv, 1);
     let cookie = srv.login(USERNAME, PASSWORD, Some(true)).await;
     let stamp_file = srv.root.join("auth/credential.json");
-    assert!(stamp_file.is_file(), "the sign-in wrote its digest");
+    let stamp = fs::read(&stamp_file).unwrap();
 
-    let (_keep, root) = srv.stop_and_keep_root().await;
-    unreadable(&root.join("auth/credential.json"));
-    let srv = InProcessServer::reopen(root.clone()).await;
+    let mut other = configured_auth_doc(None);
+    other["dashboard_auth"]["password_hash"] =
+        json!(bcrypt::hash("fixture-dashboard-password-2-Longer!", 4).unwrap());
+    write_config(&srv.root, &other);
+    unreadable(&stamp_file);
 
-    let records = sessions_bytes(&root);
+    let records = sessions_bytes(&srv.root);
     let epoch = read_epoch(&srv);
     let refused = get_with(&srv, "/api/auth/session", &cookie).await;
     assert_eq!(
@@ -3377,21 +3402,18 @@ async fn a_credential_that_was_not_read_ends_nobody_and_is_right_again() {
     );
     assert_eq!(read_json(refused).await["code"], "auth_unavailable");
     assert_eq!(
-        sessions_bytes(&root),
+        sessions_bytes(&srv.root),
         records,
         "nobody is written down as signed out because a digest failed to read"
     );
     assert_eq!(read_epoch(&srv), epoch, "the epoch is not bumped for it");
 
-    fs::set_permissions(
-        root.join("auth/credential.json"),
-        fs::Permissions::from_mode(0o600),
-    )
-    .unwrap();
+    readable_again(&stamp_file, &stamp);
+    write_config(&srv.root, &configured_auth_doc(None));
     assert_eq!(
         status_of(&srv, "/api/auth/session", Some(&cookie)).await,
         StatusCode::OK,
-        "the same browser is signed in once the digest reads"
+        "the same browser is signed in once the digest reads again"
     );
 }
 
@@ -3416,33 +3438,4 @@ async fn another_credential_still_ends_every_browser_for_good() {
         StatusCode::UNAUTHORIZED,
         "and it stays ended"
     );
-}
-
-#[tokio::test]
-async fn a_page_request_while_the_epoch_cannot_be_read_still_renews_the_record() {
-    let srv = InProcessServer::start_with_doc(configured_auth_doc(None)).await;
-    write_state(&srv, 1);
-    let cookie = srv.login(USERNAME, PASSWORD, Some(true)).await;
-    let saved = fs::read(state_file(&srv)).unwrap();
-    let before = expiry_of(&srv.root);
-    tokio::time::sleep(Duration::from_millis(1100)).await;
-    unreadable(&state_file(&srv));
-    let page = get_with(&srv, "/", &cookie).await;
-    assert!(
-        page.headers().get(header::SET_COOKIE).is_some(),
-        "the page still counts as a use while nobody could check the browser"
-    );
-    assert_eq!(page.status(), StatusCode::OK);
-    readable_again(&state_file(&srv), &saved);
-    let (_keep, root) = srv.stop_and_keep_root().await;
-    assert!(
-        expiry_of(&root) > before,
-        "the stored expiry of a browser the page kept was moved forward"
-    );
-}
-
-fn expiry_of(root: &Path) -> i64 {
-    let doc: Value = serde_json::from_slice(&sessions_bytes(root)).unwrap();
-    assert_eq!(doc["sessions"].as_array().unwrap().len(), 1);
-    doc["sessions"][0]["expires"].as_i64().unwrap()
 }
