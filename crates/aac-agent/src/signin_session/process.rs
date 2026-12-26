@@ -709,4 +709,60 @@ mod tests {
         );
         leftover.disarm();
     }
+
+    #[cfg(target_os = "linux")]
+    fn a_group_of_two(child_names_the_job: bool) -> (tempfile::TempDir, u32, std::path::PathBuf) {
+        use std::os::unix::process::CommandExt;
+        let scope = tempfile::tempdir_in(aac_test_support::temp_root_without_links()).unwrap();
+        let root = scope.path().join("ccs");
+        std::fs::create_dir_all(&root).unwrap();
+        let named = root.join("aaaa-job_0000000000000001");
+        let script = if child_names_the_job {
+            "sleep 30 & sleep 30"
+        } else {
+            "env -u AAC_SIGNIN_HOME sleep 30 & sleep 30"
+        };
+        let leader = std::process::Command::new("/bin/sh")
+            .arg("-c")
+            .arg(script)
+            .env("AAC_SIGNIN_HOME", &named)
+            .process_group(0)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("the group");
+        let group = leader.id();
+        std::mem::forget(leader);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while aac_files::process::group_members(group).is_none_or(|members| members.len() < 2)
+            && std::time::Instant::now() < deadline
+        {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        (scope, group, root)
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn a_group_is_the_jobs_only_when_every_member_names_it() {
+        let (_scope, group, root) = a_group_of_two(true);
+        assert!(
+            group_names_the_job(group, &root, "job_0000000000000001"),
+            "a group whose members all name the job is the job's"
+        );
+        let _ = nix::sys::signal::killpg(
+            nix::unistd::Pid::from_raw(i32::try_from(group).unwrap()),
+            nix::sys::signal::Signal::SIGKILL,
+        );
+
+        let (_scope, group, root) = a_group_of_two(false);
+        assert!(
+            !group_names_the_job(group, &root, "job_0000000000000001"),
+            "one member that names another home keeps the whole group out: {group}"
+        );
+        let _ = nix::sys::signal::killpg(
+            nix::unistd::Pid::from_raw(i32::try_from(group).unwrap()),
+            nix::sys::signal::Signal::SIGKILL,
+        );
+    }
 }
