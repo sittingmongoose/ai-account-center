@@ -836,32 +836,34 @@ fn signed_out_t3_home(
             && matches!(&read.state, WhatAHomeHolds::Held(held) if held.identity == identity)
     });
     let written = written_homes(home, ccs);
-    let names_the = |folder: &Path, address: &str| {
-        written
+    let names_the = |names: &[String], address: &str| {
+        names
             .iter()
-            .any(|(written, name)| written == folder && names_address(name, address) == Some(true))
+            .any(|name| names_address(name, address) == Some(true))
     };
     let nowhere = WhatAHomeHolds::NoFolder;
     let mut free: Vec<AFreeHome> = Vec::new();
-    for (folder, name) in written.clone() {
+    for (folder, names) in &written {
         let holds = read
             .iter()
-            .find(|read| read.folder == folder)
+            .find(|read| read.folder == *folder)
             .map_or(&nowhere, |read| &read.state);
         if !aac_may_write_here(holds, None) {
             continue;
         }
         let remembered = seen.get(&codex_renew::tag_of(&folder.join("auth.json")));
-        let named = names_address(&name, address);
+        let named = names_the(names, address);
         let anothers = remembered.is_some_and(|seen| {
-            seen.identity != identity
-                && !(named == Some(true) && !names_the(&folder, &seen.address))
+            seen.identity != identity && !(named && !names_the(names, &seen.address))
         });
         free.push(AFreeHome {
             folder: folder.clone(),
-            named_for_the_account: named == Some(true),
-            named_and_emptied: named == Some(true) && matches!(holds, WhatAHomeHolds::Empty),
-            unnamed_without_a_file: named.is_none() && matches!(holds, WhatAHomeHolds::NoFile),
+            named_for_the_account: named,
+            named_and_emptied: named && matches!(holds, WhatAHomeHolds::Empty),
+            unnamed_without_a_file: names
+                .iter()
+                .any(|name| names_address(name, address).is_none())
+                && matches!(holds, WhatAHomeHolds::NoFile),
             remembers_the_account: remembered.is_some_and(|seen| seen.identity == identity),
             anothers,
         });
@@ -881,47 +883,40 @@ fn signed_out_t3_home(
     choose(&all, shares_the_address && holds_a_login).map(SignedOut::OnlyALastResort)
 }
 
+fn the_only_one<'a>(homes: impl IntoIterator<Item = &'a AFreeHome>) -> Option<PathBuf> {
+    let mut found = homes.into_iter();
+    match (found.next(), found.next()) {
+        (Some(one), None) => Some(one.folder.clone()),
+        _ => None,
+    }
+}
+
 fn choose(homes: &[&AFreeHome], one_address_two_workspaces_holds_a_login: bool) -> Option<PathBuf> {
-    let remembered: Vec<&AFreeHome> = homes
-        .iter()
-        .copied()
-        .filter(|home| home.remembers_the_account)
-        .collect();
-    if remembered.len() == 1 {
-        return Some(remembered[0].folder.clone());
-    }
-    let named_among_the_remembered: Vec<&AFreeHome> = remembered
+    let of = |keep: fn(&AFreeHome) -> bool| {
+        the_only_one(homes.iter().copied().filter(|home| keep(home)))
+    };
+    let named: Vec<&AFreeHome> = homes
         .iter()
         .copied()
         .filter(|home| home.named_for_the_account)
         .collect();
-    if named_among_the_remembered.len() == 1 {
-        return Some(named_among_the_remembered[0].folder.clone());
-    }
-    let named_for_it: Vec<&AFreeHome> = homes
-        .iter()
-        .copied()
-        .filter(|home| home.named_for_the_account)
-        .collect();
-    let named: Vec<&AFreeHome> = if named_for_it.len() == 1 && named_for_it[0].named_and_emptied {
-        named_for_it
+    let counted: Vec<&AFreeHome> = if named.len() == 1 && named[0].named_and_emptied {
+        named
     } else {
-        named_for_it
+        named
             .into_iter()
             .filter(|home| !home.named_and_emptied)
             .collect()
     };
-    let candidates: Vec<&AFreeHome> =
-        if named.is_empty() || one_address_two_workspaces_holds_a_login {
-            homes
-                .iter()
-                .copied()
-                .filter(|home| home.unnamed_without_a_file)
-                .collect()
-        } else {
-            named
-        };
-    (candidates.len() == 1).then(|| candidates[0].folder.clone())
+    of(|home| home.remembers_the_account)
+        .or_else(|| of(|home| home.remembers_the_account && home.named_for_the_account))
+        .or_else(|| {
+            if counted.is_empty() || one_address_two_workspaces_holds_a_login {
+                of(|home| home.unnamed_without_a_file)
+            } else {
+                the_only_one(counted)
+            }
+        })
 }
 
 pub(crate) struct Captured {
@@ -1585,11 +1580,16 @@ pub(crate) fn what_a_home_holds(folder: &Path, ccs: &Path) -> WhatAHomeHolds {
         .unwrap_or(WhatAHomeHolds::Unreadable { replaceable: false })
 }
 
-fn written_homes(home: &Path, ccs: &Path) -> Vec<(PathBuf, String)> {
-    t3_instances(home, ccs, "codex")
-        .into_iter()
-        .map(|instance| (home_of_instance(home, "codex", &instance), instance.name))
-        .collect()
+fn written_homes(home: &Path, ccs: &Path) -> Vec<(PathBuf, Vec<String>)> {
+    let mut folders: Vec<(PathBuf, Vec<String>)> = Vec::new();
+    for instance in t3_instances(home, ccs, "codex") {
+        let folder = home_of_instance(home, "codex", &instance);
+        match folders.iter_mut().find(|(known, _)| *known == folder) {
+            Some((_, names)) => names.push(instance.name),
+            None => folders.push((folder, vec![instance.name])),
+        }
+    }
+    folders
 }
 
 fn codex_homes(home: &Path, ccs: &Path, read: Vec<ReadHome>) -> CodexHomes {

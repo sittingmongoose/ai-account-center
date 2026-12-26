@@ -129,18 +129,18 @@ offered, and a home no account claims is not shown; a kept reading keeps the hom
 its row offered. The agent refuses a home that another account owns, or one that
 stops needing a sign-in before the click, and nothing is written.
 
-A home whose `auth.json` is not a login AAC can read - a file that does not
-parse, or tokens whose account cannot be read - is not a reason to refuse the
-computer's reading while another home answers: it is left out of the list and
-named in `incompleteSelectors`, so the other homes still answer and that home can
-be signed in at. A home that holds tokens without an account, or a folder where the login file
-belongs, is such a home too, and AAC never writes over it: a login Codex can
-still use is not yours to replace. A file that does not parse also stops renewal
-and reset claims on that computer, as it always has, because half a file may hold
-the login being renewed; tokens without an account only keep those two away from
-that one home. A reading that could not be made at all is `failed`; a computer
-whose only home is damaged is not, because that home is named and can be signed
-in at.
+A home whose `auth.json` does not parse is not a reason to refuse the computer's
+reading while another home answers: it is left out of the list and named in
+`incompleteSelectors`, so the other homes still answer, and that home can be
+signed in at. A home that holds tokens without an account, or a folder where the
+login file belongs, is left out too, but AAC never writes over it and does not
+offer it: Codex may still be using that login. A file that does not parse also
+stops renewal and reset claims on that computer, as it always has, because half a
+file may hold the login being renewed; tokens without an account only keep those
+two away from that one home. A reading that could not be made at all is `failed`.
+A computer whose only home holds tokens without an account is not: that home is
+named, but it holds no login AAC can read and AAC writes nothing over it, so
+nothing is offered for it and it cannot be signed in at.
 
 A reading asks for a renewal in the same pass when OpenAI refuses the login or its
 access token has ended. The request says why (`refused`), so Codex renews although
