@@ -297,6 +297,18 @@ impl Core {
                     self.publish(true, "default", Extras::default());
                 } else if status.get("accessMode").and_then(Value::as_str) == Some("setup") {
                     self.show_setup(Extras::default());
+                } else if status.get("signedOutReason").and_then(Value::as_str) == Some("unchecked") {
+                    self.publish(
+                        false,
+                        "default",
+                        Extras {
+                            message: Some(
+                                "The dashboard could not check your sign-in just now. Reload to try again, or sign in."
+                                    .into(),
+                            ),
+                            ..Default::default()
+                        },
+                    );
                 } else if status.get("signedOutReason").and_then(Value::as_str) == Some("revoked") {
                     self.ended(Some("revoked"));
                 } else {
@@ -1137,5 +1149,50 @@ mod tests {
         assert!(h.core.recheck_needed());
         assert!(h.core.begin_check());
         assert!(!h.core.begin_check());
+    }
+
+    fn check_while_the_epoch_cannot_be_read() -> Value {
+        json!({"authRequired": true, "authEnabled": true, "authConfigured": true,
+            "accessMode": "login", "authenticated": false, "wsAllowed": false,
+            "username": null, "signedOutReason": "unchecked"})
+    }
+
+    #[test]
+    fn a_browser_nobody_could_check_is_not_told_it_was_signed_out() {
+        let mut h = Harness::new();
+        let seen = ((NOW - 1000.0) as i64).to_string();
+        h.store.borrow_mut().insert(words::SEEN_KEY.into(), seen);
+        h.store
+            .borrow_mut()
+            .insert(words::ANALYTICS_SAVED_KEY.into(), "{}".into());
+        h.launch(setup_form(), check_while_the_epoch_cannot_be_read());
+        assert_eq!(
+            (
+                h.last().banner_title,
+                h.store.borrow().contains_key(words::ANALYTICS_SAVED_KEY)
+            ),
+            (None, true),
+            "(banner shown, saved analytics view kept)"
+        );
+        assert!(!h.last().signed_in);
+        assert_eq!(
+            h.last().message.as_deref(),
+            Some("The dashboard could not check your sign-in just now. Reload to try again, or sign in."),
+            "the form says the check could not be made"
+        );
+    }
+
+    #[test]
+    fn a_browser_never_signed_in_gets_the_plain_form_and_no_reason() {
+        let mut h = Harness::new();
+        h.launch(
+            setup_form(),
+            json!({"authRequired": true, "authEnabled": true, "authConfigured": true,
+                "accessMode": "login", "authenticated": false, "wsAllowed": false,
+                "username": null, "signedOutReason": null}),
+        );
+        assert_eq!(h.last().banner_title, None);
+        assert_eq!(h.last().message, None);
+        assert!(!h.last().signed_in);
     }
 }

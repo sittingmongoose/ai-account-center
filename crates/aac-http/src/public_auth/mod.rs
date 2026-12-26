@@ -1386,7 +1386,7 @@ fn authorize(state: &mut AuthRuntime, facts: Facts, ws: bool) -> Decision {
     let cookie = header(&req.headers, "cookie").unwrap_or_default();
     let mut session = state.sessions.read(cookie, &req.connection, req.at);
     let epoch = state.files.epoch();
-    let unchecked = epoch.is_err() && session.is_some();
+    let unchecked = (!trusted || epoch.is_err()) && session.is_some();
     if unchecked {
         session = None;
     }
@@ -1402,7 +1402,7 @@ fn authorize(state: &mut AuthRuntime, facts: Facts, ws: bool) -> Decision {
                 return Decision::Reply(ws_refusal(403));
             }
             let Some((id, session)) = session.filter(|(_, session)| {
-                trusted && epoch.as_ref().is_ok_and(|epoch| session.current(*epoch))
+                epoch.as_ref().is_ok_and(|epoch| session.current(*epoch))
             }) else {
                 return Decision::Reply(ws_refusal(if unchecked { 503 } else { 401 }));
             };
@@ -1425,7 +1425,7 @@ fn authorize(state: &mut AuthRuntime, facts: Facts, ws: bool) -> Decision {
     if let Ok(epoch) = epoch
         && let Some((_, value)) = session.as_mut()
         && value.authenticated
-        && !(trusted && value.current(epoch))
+        && !value.current(epoch)
     {
         value.authenticated = false;
         value.username = None;
@@ -1526,9 +1526,14 @@ fn authorize(state: &mut AuthRuntime, facts: Facts, ws: bool) -> Decision {
                 "Remote dashboard writes require localhost access when dashboard auth is disabled.",
             ));
         }
-        if let Some(reply) =
-            routes::dispatch(state, &mut config, &req, &mut session, device.as_ref())
-        {
+        if let Some(reply) = routes::dispatch(
+            state,
+            &mut config,
+            &req,
+            &mut session,
+            device.as_ref(),
+            unchecked,
+        ) {
             return Some(reply);
         }
         if auth_path {

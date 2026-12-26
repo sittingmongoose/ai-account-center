@@ -30,6 +30,14 @@ const DEVICES: &str = "auth/devices.json";
 const SETUP: &str = "auth/setup-code";
 const SMALL: u64 = 262_144;
 const SESSION_CAP: usize = 500;
+const MAX_EPOCH: i64 = 9_007_199_254_740_991;
+
+enum Present {
+    Bytes(Vec<u8>),
+    Missing,
+    Damaged,
+    Unread,
+}
 
 #[derive(Clone, Copy, Debug)]
 pub(super) struct StoreError;
@@ -152,7 +160,7 @@ impl Files {
         })
     }
 
-    fn bytes(&self, name: &str, cap: u64, private: bool) -> Result<Option<Vec<u8>>, StoreError> {
+    fn present(&self, name: &str, cap: u64, private: bool) -> Present {
         let mut policy = ReadPolicy::capped(cap).ancestors(Ancestors::NoLinkBelow(&self.root));
         if private {
             policy = if name == super::hub::KEY_FILE {
@@ -164,22 +172,35 @@ impl Files {
             {
                 use std::os::unix::fs::PermissionsExt;
                 let path = self.root.join(name);
-                let folder = path.parent().ok_or(StoreError)?;
-                let metadata = std::fs::symlink_metadata(folder).map_err(|_| StoreError)?;
+                let Some(folder) = path.parent() else {
+                    return Present::Unread;
+                };
+                let Ok(metadata) = std::fs::symlink_metadata(folder) else {
+                    return Present::Unread;
+                };
                 let unsafe_bits = if matches!(name, SECRET | BAR) {
                     0o002
                 } else {
                     0o022
                 };
                 if !metadata.is_dir() || metadata.permissions().mode() & unsafe_bits != 0 {
-                    return Err(StoreError);
+                    return Present::Unread;
                 }
             }
         }
         match aac_files::read::read(&self.root.join(name), &policy) {
-            Read::Bytes(bytes, _) => Ok(Some(bytes)),
-            Read::Absent => Ok(None),
-            _ => Err(StoreError),
+            Read::Bytes(bytes, _) => Present::Bytes(bytes),
+            Read::Absent => Present::Missing,
+            Read::Unreadable(_) | Read::ChainUnreadable(_) | Read::Unproved => Present::Unread,
+            _ => Present::Damaged,
+        }
+    }
+
+    fn bytes(&self, name: &str, cap: u64, private: bool) -> Result<Option<Vec<u8>>, StoreError> {
+        match self.present(name, cap, private) {
+            Present::Bytes(bytes) => Ok(Some(bytes)),
+            Present::Missing => Ok(None),
+            Present::Damaged | Present::Unread => Err(StoreError),
         }
     }
 
@@ -288,28 +309,28 @@ impl Files {
     }
 
     pub(super) fn epoch(&self) -> Result<i64, StoreError> {
-        let Some(state) = self.read_json(EPOCH, SMALL)? else {
-            return Ok(0);
-        };
-        if state["version"] != 1 {
-            return Err(StoreError);
+        match self.present(EPOCH, SMALL, true) {
+            Present::Missing => Ok(0),
+            Present::Bytes(bytes) => match epoch_of(&bytes) {
+                Some(epoch) => Ok(epoch),
+                None => self.repair_epoch(),
+            },
+            Present::Damaged => self.repair_epoch(),
+            Present::Unread => Err(StoreError),
         }
-        state["sessionEpoch"]
-            .as_i64()
-            .filter(|epoch| epoch.unsigned_abs() <= 9_007_199_254_740_991)
-            .ok_or(StoreError)
     }
 
-    pub(super) fn ensure_epoch(&self) -> Result<i64, StoreError> {
-        if let Ok(epoch) = self.epoch() {
-            return Ok(epoch);
-        }
+    fn repair_epoch(&self) -> Result<i64, StoreError> {
         self.save_epoch((now() / 1000).max(1))
     }
 
+    pub(super) fn ensure_epoch(&self) -> Result<i64, StoreError> {
+        self.epoch()
+    }
+
     pub(super) fn bump_epoch(&self) -> Result<i64, StoreError> {
-        match self.epoch() {
-            Ok(epoch) if epoch < 9_007_199_254_740_991 => self.save_epoch(epoch + 1),
+        match self.epoch()? {
+            epoch if epoch < MAX_EPOCH => self.save_epoch(epoch + 1),
             _ => self.save_epoch((now() / 1000).max(1)),
         }
     }
@@ -324,10 +345,11 @@ impl Files {
             return Ok(());
         }
         let expected = config.stamp();
-        match self.read_json(CREDENTIAL, SMALL) {
-            Ok(None) => (),
-            Ok(Some(value)) if value["version"] == 1 && value["stamp"] == expected => return Ok(()),
-            _ => {
+        match self.present(CREDENTIAL, SMALL, true) {
+            Present::Missing => (),
+            Present::Bytes(bytes) if stamp_of(&bytes) == Some(expected) => return Ok(()),
+            Present::Unread => return Err(StoreError),
+            Present::Bytes(_) | Present::Damaged => {
                 self.bump_epoch()?;
             }
         }
@@ -395,6 +417,21 @@ impl Files {
         self.entries.get(SETUP).ok_or(StoreError)?.remove()?;
         Ok(())
     }
+}
+
+fn epoch_of(bytes: &[u8]) -> Option<i64> {
+    let state: Value = serde_json::from_slice(bytes).ok()?;
+    if state["version"] != 1 {
+        return None;
+    }
+    state["sessionEpoch"]
+        .as_i64()
+        .filter(|epoch| epoch.unsigned_abs() <= MAX_EPOCH)
+}
+
+fn stamp_of(bytes: &[u8]) -> Option<Value> {
+    let value: Value = serde_json::from_slice(bytes).ok()?;
+    (value["version"] == 1).then(|| value["stamp"].clone())
 }
 
 pub(super) fn is_hex(value: &str, len: usize) -> bool {

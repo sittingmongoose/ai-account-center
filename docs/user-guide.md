@@ -212,6 +212,16 @@ signed out from another browser.
   longest that did. A browser with the dashboard open right now is signed out
   only if all 500 have it open. The browser that is signing in always gets its
   place.
+- **When sign-ins cannot be checked.** If the dashboard cannot read the file that
+  holds the session epoch (`~/.ccs/auth/state.json`) this once, it does not call
+  the browser signed out: the page keeps what the browser saved and shows the
+  sign-in form with one line saying the check could not be made, and signing in
+  repairs the file. Sign-out, "sign out other browsers" and the page's live
+  connection wait with an "unavailable, try again" answer meanwhile. Loading the
+  page still counts as a use and renews the browser's place. A file that is
+  damaged rather than unread — its contents, version, owner or mode — is
+  repaired at once on the next request, and every browser older than it is signed
+  out in the ordinary way.
 - **"Trust this local network"** (Settings > Dashboard sign-in) is off by
   default. When it is on, plain HTTP from a peer in the trusted networks
   counts as secure for password change, LAN first-run setup, device pair and

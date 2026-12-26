@@ -23,9 +23,10 @@ pub(super) fn dispatch(
     req: &RequestInfo,
     session: &mut Browser,
     device: Option<&DeviceAuth>,
+    unchecked: bool,
 ) -> Option<Reply> {
     Some(match req.path.as_str() {
-        "/api/auth/check" if get(&req.method) => check(config, req, session),
+        "/api/auth/check" if get(&req.method) => check(config, req, session, unchecked),
         "/api/auth/setup" if get(&req.method) => setup_status(config, req, session),
         "/api/auth/setup" if req.method == Method::POST => setup(state, config, req, session),
         "/api/auth/login" if req.method == Method::POST => login(state, config, req, session),
@@ -121,10 +122,17 @@ pub(super) fn dispatch(
     }.unwrap_or_else(|reply| reply))
 }
 
-fn check(config: &Config, req: &RequestInfo, session: &Browser) -> Outcome {
+fn check(config: &Config, req: &RequestInfo, session: &Browser, unchecked: bool) -> Outcome {
     let configured = config.configured();
     let session = session.as_ref().map(|(_, session)| session);
     let authenticated = session.is_some_and(|session| session.authenticated);
+    let signed_out = if unchecked {
+        json!("unchecked")
+    } else if session.is_some_and(|session| session.revoked) {
+        json!("revoked")
+    } else {
+        Value::Null
+    };
     let ws_allowed = origin_allowed(&req.headers)
         && if config.enabled {
             authenticated && bearer(&req.headers).is_none()
@@ -136,7 +144,7 @@ fn check(config: &Config, req: &RequestInfo, session: &Browser) -> Outcome {
         "isLocalAccess":!req.connection.lan_proxy && req.connection.peer.is_loopback(),
         "accessMode":if !config.enabled {"open"} else if configured {"login"} else {"setup"},
         "authenticated":authenticated,"wsAllowed":ws_allowed,"username":session.and_then(|session| session.username.as_deref()),
-        "signedOutReason":session.filter(|session| session.revoked).map(|_| "revoked"),
+        "signedOutReason":signed_out,
         "setupCodeRequired":!configured && !req.connection.direct_loopback,
         "secureTransport":req.connection.secure,
         "destructiveTransport":req.connection.destructive_transport(),

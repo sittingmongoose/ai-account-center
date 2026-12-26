@@ -37,8 +37,10 @@ fn client_state(runtime: &mut AuthRuntime, client: &Client) -> Standing {
         let Ok(epoch) = runtime.files.epoch() else {
             return Standing::Unchecked;
         };
+        if !trusted {
+            return Standing::Unchecked;
+        }
         if !config.enabled
-            || !trusted
             || epoch != admitted.epoch
             || !runtime
                 .sessions

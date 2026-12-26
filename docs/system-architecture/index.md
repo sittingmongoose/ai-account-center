@@ -296,6 +296,18 @@ Dashboard sign-in (auth routes) keeps
 the username and password login for browsers and today's trays, and adds a password
 change, a first-run setup (free on loopback, a one-time code printed by the server for
 the LAN) and "sign out other browsers" through a session epoch in `~/.ccs/auth/state.json`.
+While that file cannot be read — the operating system did not hand it over this time, so a later
+read may succeed — no kept browser is judged: a request that needs one is refused `503
+auth_unavailable`, `/api/auth/check` answers `signedOutReason: "unchecked"` and the page shows its
+sign-in form with one line that the check could not be made, an open socket is kept, sign-out and
+"sign out other browsers" are refused with the same 503, `auth/sessions.json` is not written, and
+the same cookie is signed in again once the file reads. A file that is damaged — it does not
+parse, is another version, has no number, is too large, is a link, or has the wrong mode or owner
+— cannot come back by itself, so it is repaired at once with a new epoch, and every older record
+is then of another epoch and ends the ordinary way: 401 for a request, 4001 for an open page, and
+a tray that signs in with a password signs itself in again. The digest in
+`~/.ccs/auth/credential.json` follows the same rule: one read that failed ends nobody, while a
+damaged digest, or one that names another credential, signs every kept session out as before.
 Browser sessions survive a dashboard restart: the
 session store keeps them in
 `~/.ccs/auth/sessions.json` (0600, keyed by a SHA-256 of the session id, never the id) and ends
