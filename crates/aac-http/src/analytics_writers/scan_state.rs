@@ -4676,6 +4676,8 @@ mod tests {
         file.set_modified(UNIX_EPOCH + Duration::from_millis((now - 5 * DAY) as u64))
             .expect("fixture time");
         drop(file);
+        let settle = Duration::from_millis(60);
+        std::thread::sleep(settle);
         let kinds = ["codex".to_owned()];
         let settled_before: HashMap<String, u64> = [("codex".to_owned(), (now - 3 * DAY) as u64)]
             .into_iter()
