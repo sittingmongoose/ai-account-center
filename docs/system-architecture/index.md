@@ -301,9 +301,8 @@ read may succeed; a file the account may not read counts as not read, never as d
 browser is judged: a request that needs one is refused `503 auth_unavailable`, `/api/auth/check`
 answers `signedOutReason: "unchecked"` and the page shows its sign-in form with one line that the
 check could not be made, an open socket is kept, sign-out and "sign out other browsers" are refused
-with the same 503, and a request writes no record. A page load is the exception it always was: it
-counts as a use and rewrites the browser's own record, which is why the same cookie is signed in
-again once the file reads. A file that is damaged — it does not parse, is another version, has no
+with the same 503, and a request ends no record, which is why the same cookie is signed in again
+once the file reads. A page load still counts as a use and rewrites the browser's own record. A file that is damaged — it does not parse, is another version, has no
 number, is too large, is a link, or has the wrong mode or owner — cannot come back by itself, so it
 is repaired at once with a new epoch, and every older record is then of another epoch and ends the
 ordinary way: 401 for a request, 4001 for an open page, and a tray that signs in with a password
