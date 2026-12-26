@@ -1,0 +1,50 @@
+name: lane/fu-r1-bun-4f3872a9
+
+on:
+  push:
+    branches: ['lane/fu-r1-bun-4f3872a9']
+
+permissions:
+  contents: read
+
+jobs:
+  lane:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest]
+    name: ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 65
+    continue-on-error: true
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      RUST_BACKTRACE: '1'
+      AAC_BUILD_COMMIT: '9820431ef1f760fbf4cf4ec5a273cd449148859a'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: '26'
+      - uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de
+        with:
+          toolchain: '1.99.1'
+          components: rustfmt, clippy
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ${{ runner.os == 'Linux' && '~/.cargo/git/db' || '~/.cargo/registry/src' }}
+            target
+          key: ${{ runner.os }}-rust-tests-v3-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'crates/*/Cargo.toml', 'rust-toolchain.toml') }}
+          restore-keys: ${{ runner.os }}-rust-tests-v3-
+      - name: Carry out the experiment and report its result
+        shell: bash
+        run: |
+          python=$(command -v python3 || command -v python)
+          "$python" .github/lane-runner.py 4f3872a9 30.0
