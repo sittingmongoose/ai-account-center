@@ -224,13 +224,41 @@ pub struct Rate {
     pub unlogged: bool,
 }
 
-/// One part of a model's price: a listed price, or the fact that a part has none.
+/// One part of a model's price: a listed price, or the facts of a part that has none.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Part {
     /// The part's listed price, when it has one.
     pub price: Option<Rate>,
     /// Whether the usage behind a part with no listed price was logged with a cost.
     pub logged: bool,
+    /// Whether a part of the usage has no listed price and no logged cost.
+    pub unlogged: bool,
+}
+
+/// The price all the parts of a model make: the later hour's, with every part's change moments, and the facts of
+/// the parts that have no listed price, whichever order they come in.
+pub fn join(parts: impl IntoIterator<Item = Part>) -> Option<Rate> {
+    let (mut unlisted, mut unlogged) = (false, false);
+    let mut kept: Option<Rate> = None;
+    for part in parts {
+        match part.price {
+            Some(rate) => {
+                kept = Some(match kept {
+                    None => rate,
+                    Some(held) => held.merge(rate),
+                });
+            }
+            None => {
+                unlisted |= part.logged;
+                unlogged |= part.unlogged;
+            }
+        }
+    }
+    kept.map(|rate| Rate {
+        unlisted: rate.unlisted || unlisted,
+        unlogged: rate.unlogged || unlogged,
+        ..rate
+    })
 }
 
 impl Rate {
@@ -246,25 +274,6 @@ impl Rate {
             }
         }
         value
-    }
-
-    /// The price the parts of a model make so far: the later hour's, with every part's change
-    /// moments, and the flags of the parts that have no listed price.
-    pub fn join(joined: Option<Rate>, part: Part) -> Option<Rate> {
-        match part.price {
-            Some(rate) => Some(match joined {
-                None => rate,
-                Some(held) => held.merge(rate),
-            }),
-            None => joined.map(|mut held| {
-                if part.logged {
-                    held.unlisted = true;
-                } else {
-                    held.unlogged = true;
-                }
-                held
-            }),
-        }
     }
 
     fn merge(self, other: Rate) -> Rate {
@@ -1667,13 +1676,22 @@ mod tests {
     fn part(rate: Rate) -> Part {
         Part {
             price: Some(rate),
-            logged: true,
+            logged: false,
+            unlogged: false,
+        }
+    }
+
+    fn without_a_price(logged: bool, unlogged: bool) -> Part {
+        Part {
+            price: None,
+            logged,
+            unlogged,
         }
     }
 
     #[test]
     fn a_part_without_a_listed_price_keeps_the_others_price_and_sets_the_flag() {
-        let logged = Rate::join(None, part(priced())).expect("the listed price");
+        let logged = join([part(priced())]).expect("the listed price");
         assert_eq!(
             (logged.input, logged.output, logged.cache_read),
             (4.0, 20.0, 0.2)
@@ -1682,40 +1700,33 @@ mod tests {
             !logged.unlisted && !logged.unlogged,
             "every part was priced"
         );
-        let unlisted = Rate::join(
-            Some(logged.clone()),
-            Part {
-                price: None,
-                logged: true,
-            },
-        )
-        .expect("the listed price");
+        for parts in [
+            vec![part(priced()), without_a_price(true, false)],
+            vec![without_a_price(true, false), part(priced())],
+        ] {
+            let unlisted = join(parts).expect("the listed price");
+            assert_eq!(
+                (unlisted.input, unlisted.output, unlisted.cache_read),
+                (4.0, 20.0, 0.2)
+            );
+            assert!(unlisted.unlisted, "the part without a price was logged");
+            assert!(!unlisted.unlogged);
+            assert!(!unlisted.other_prices);
+            assert_eq!(unlisted.changed, vec![1_798_790_400_000]);
+        }
+        for parts in [
+            vec![part(priced()), without_a_price(false, true)],
+            vec![without_a_price(false, true), part(priced())],
+        ] {
+            let unlogged = join(parts).expect("the listed price");
+            assert!(!unlogged.unlisted, "no logged cost to speak of");
+            assert!(unlogged.unlogged);
+        }
+        let both =
+            join(vec![part(priced()), without_a_price(true, true)]).expect("the listed price");
+        assert!(both.unlisted && both.unlogged, "each fact of the part");
         assert_eq!(
-            (unlisted.input, unlisted.output, unlisted.cache_read),
-            (4.0, 20.0, 0.2)
-        );
-        assert!(unlisted.unlisted);
-        assert!(!unlisted.unlogged);
-        assert!(!unlisted.other_prices);
-        assert_eq!(unlisted.changed, vec![1_798_790_400_000]);
-        let unlogged = Rate::join(
-            Some(logged),
-            Part {
-                price: None,
-                logged: false,
-            },
-        )
-        .expect("the listed price");
-        assert!(!unlogged.unlisted, "no logged cost to speak of");
-        assert!(unlogged.unlogged);
-        assert_eq!(
-            Rate::join(
-                None,
-                Part {
-                    price: None,
-                    logged: true
-                }
-            ),
+            join([without_a_price(true, true)]),
             None::<Rate>,
             "one part with no price has no price"
         );
@@ -1727,19 +1738,14 @@ mod tests {
         earlier.used = 1_798_000_000_000;
         earlier.input = 6.0;
         let later = priced();
-        let one =
-            Rate::join(Rate::join(None, part(earlier)), part(later.clone())).expect("a price");
-        let mut earlier = priced();
-        earlier.used = 1_798_000_000_000;
-        earlier.input = 6.0;
-        let other =
-            Rate::join(Rate::join(None, part(later.clone())), part(earlier)).expect("a price");
+        let one = join([part(earlier.clone()), part(later.clone())]).expect("a price");
+        let other = join([part(later.clone()), part(earlier)]).expect("a price");
         assert_eq!(one, other);
         assert_eq!(one.input, 4.0, "the later hour holds the shown price");
         assert!(one.other_prices, "the two prices differ");
         let mut same = later.clone();
         same.input = 6.0;
-        let tie = Rate::join(Rate::join(None, part(same)), part(later)).expect("a price");
+        let tie = join([part(same), part(later)]).expect("a price");
         assert_eq!(tie.input, 6.0, "at one hour the larger input wins");
     }
 

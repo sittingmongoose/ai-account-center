@@ -1335,6 +1335,14 @@ impl Accumulator {
             parts_known: true,
         }
     }
+    fn logged_and_unlogged(&self) -> (bool, bool) {
+        let est = self.values[4];
+        let covered = nano_dollars(self.values[5]).min(est).max(0.0);
+        (
+            est - covered > crate::analytics_stats::TINY,
+            covered > crate::analytics_stats::TINY,
+        )
+    }
     fn add_values(&mut self, values: &[f64; 6]) {
         for (index, field) in FIELDS.iter().enumerate() {
             let _ = field;
@@ -2551,31 +2559,31 @@ fn project(
             }
             if let Some(target) = out.as_object_mut() {
                 let listed = row.prices.iter().any(|held| held.source != "fallback");
-                let rate = row.prices.iter().fold(None, |joined, held| {
-                    Rate::join(
-                        joined,
-                        Part {
-                            price: (held.source != "fallback" || !listed).then(|| {
-                                let rates = held.price.at(held.last_at);
-                                Rate {
-                                    input: rates.input_per_million,
-                                    output: rates.output_per_million,
-                                    cache_write: rates.cache_creation_per_million,
-                                    cache_read: rates.cache_read_per_million,
-                                    source: held.source.clone(),
-                                    changed: held
-                                        .price
-                                        .changes_between(held.first_at, held.last_at),
-                                    other_prices: false,
-                                    used: held.last_at,
-                                    unlisted: false,
-                                    unlogged: false,
-                                }
-                            }),
-                            logged: true,
-                        },
-                    )
-                });
+                let (logged, unlogged) = row.totals.logged_and_unlogged();
+                let parts: Vec<Part> = row
+                    .prices
+                    .iter()
+                    .map(|held| Part {
+                        price: (held.source != "fallback" || !listed).then(|| {
+                            let rates = held.price.at(held.last_at);
+                            Rate {
+                                input: rates.input_per_million,
+                                output: rates.output_per_million,
+                                cache_write: rates.cache_creation_per_million,
+                                cache_read: rates.cache_read_per_million,
+                                source: held.source.clone(),
+                                changed: held.price.changes_between(held.first_at, held.last_at),
+                                other_prices: false,
+                                used: held.last_at,
+                                unlisted: false,
+                                unlogged: false,
+                            }
+                        }),
+                        logged,
+                        unlogged,
+                    })
+                    .collect();
+                let rate = crate::analytics_usage::join(parts);
                 target.insert("rates".into(), rate.map(served_rate).unwrap_or(Value::Null));
                 target.insert(
                     "tools".into(),

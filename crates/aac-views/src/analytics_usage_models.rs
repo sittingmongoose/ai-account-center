@@ -152,15 +152,11 @@ pub fn page_models(data: &ActivityData, state: &PageState) -> Vec<PageModel> {
                     cache_read: share(tok.cache_read),
                 }
             };
-            let rate = parts.iter().fold(None, |joined, m| {
-                Rate::join(
-                    joined,
-                    Part {
-                        price: m.rate.clone(),
-                        logged: m.logged.is_some(),
-                    },
-                )
-            });
+            let rate = crate::analytics_usage::join(parts.iter().map(|m| Part {
+                price: m.rate.clone(),
+                logged: m.logged.unwrap_or(0.0) > TINY,
+                unlogged: m.unk || m.logged.is_none(),
+            }));
             let unreconciled = parts.iter().any(|m| {
                 data.unreconciled
                     .iter()
@@ -352,7 +348,7 @@ fn rate_text(m: &PageModel, zone: &Zone) -> String {
         }
         if rate.unlogged {
             said.push_str(
-                " Some of its usage has no listed price and no logged cost, so it is not logged. It is never counted as $0.",
+                " Some of its usage has no listed price and no logged cost. That cost is unknown and left out of the total; it is never counted as $0.",
             );
         }
         if (changed || other) && m.mode == "rates" {
@@ -1699,6 +1695,15 @@ mod card_tests {
         rates: ::serde_json::Value,
         cost: Option<f64>,
     ) -> ::serde_json::Value {
+        saved_row(provider, rates, cost, None)
+    }
+
+    fn saved_row(
+        provider: &str,
+        rates: ::serde_json::Value,
+        cost: Option<f64>,
+        fallback: Option<f64>,
+    ) -> ::serde_json::Value {
         json!({
             "model": "gemini-4-argon",
             "provider": provider,
@@ -1708,7 +1713,7 @@ mod card_tests {
             "cacheCreationTokens": TOKENS[2],
             "cacheReadTokens": TOKENS[3],
             "estimatedCostUsd": cost,
-            "fallbackCostUsd": null,
+            "fallbackCostUsd": fallback,
             "costByType": null,
             "costByTypeReconciled": false,
             "rates": rates,
@@ -1716,12 +1721,31 @@ mod card_tests {
     }
 
     fn saved_rates() -> ::serde_json::Value {
-        json!({
+        rates_at(None)
+    }
+
+    fn rates_at(used: Option<i64>) -> ::serde_json::Value {
+        let mut rates = json!({
             "inputPerMillion": 4.0,
             "outputPerMillion": 20.0,
             "cacheCreationPerMillion": 0.0,
             "cacheReadPerMillion": 0.2,
             "source": "builtin",
+        });
+        if let (Some(used), Some(fields)) = (used, rates.as_object_mut()) {
+            fields.insert("usedAt".into(), json!(used));
+        }
+        rates
+    }
+
+    fn dearer_rates_at(used: i64) -> ::serde_json::Value {
+        json!({
+            "inputPerMillion": 6.0,
+            "outputPerMillion": 30.0,
+            "cacheCreationPerMillion": 0.0,
+            "cacheReadPerMillion": 0.3,
+            "source": "builtin",
+            "usedAt": used,
         })
     }
 
@@ -1763,11 +1787,261 @@ mod card_tests {
         assert_eq!(card.rate.as_ref().expect("the listed price").input, 4.0);
         assert!(
             text.contains(
-                "Some of its usage has no listed price and no logged cost, so it is not logged. It is never counted as $0."
+                "Some of its usage has no listed price and no logged cost. That cost is unknown and left out of the total; it is never counted as $0."
             ),
             "{text}"
         );
         assert!(!text.contains("that cost was logged"), "{text}");
+    }
+
+    const UNLISTED: &str =
+        "Some of its usage has no listed price; that cost was logged with the usage.";
+    const UNLOGGED: &str = "Some of its usage has no listed price and no logged cost.";
+
+    fn the_five_kinds() -> Vec<(&'static str, ::serde_json::Value)> {
+        let listed_at = at("2026-12-10T12:00:00Z");
+        let later_at = at("2026-12-12T12:00:00Z");
+        vec![
+            (
+                "listed",
+                saved_row("google", rates_at(Some(listed_at)), Some(4.0), None),
+            ),
+            (
+                "listed later and dearer",
+                saved_row("vivgrid", dearer_rates_at(later_at), Some(6.0), None),
+            ),
+            (
+                "no price, cost logged",
+                saved_row("antigravity", ::serde_json::Value::Null, Some(8.0), None),
+            ),
+            (
+                "no price, nothing logged",
+                saved_row("claude", ::serde_json::Value::Null, None, None),
+            ),
+            (
+                "no price, some of each",
+                saved_row("omp", ::serde_json::Value::Null, Some(8.0), Some(3.0)),
+            ),
+        ]
+    }
+
+    fn permutations(items: &[usize]) -> Vec<Vec<usize>> {
+        if items.is_empty() {
+            return vec![Vec::new()];
+        }
+        let mut out = Vec::new();
+        for (index, item) in items.iter().enumerate() {
+            let mut rest = items.to_vec();
+            rest.remove(index);
+            for mut tail in permutations(&rest) {
+                let mut one = vec![*item];
+                one.append(&mut tail);
+                out.push(one);
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn every_order_of_the_five_kinds_of_parts_gives_one_price_and_one_set_of_words() {
+        let kinds = the_five_kinds();
+        let mut sets: Vec<Vec<usize>> = Vec::new();
+        for size in [2usize, 3, 5] {
+            for mask in 0u32..(1 << kinds.len()) {
+                let pick: Vec<usize> = (0..kinds.len()).filter(|i| mask & (1 << i) != 0).collect();
+                if pick.len() == size {
+                    sets.push(pick);
+                }
+            }
+        }
+        assert_eq!(sets.len(), 21, "every two, every three, all five");
+        let mut orders = 0;
+        for set in sets {
+            let mut first: Option<(Option<Rate>, String)> = None;
+            for order in permutations(&set) {
+                orders += 1;
+                let rows: Vec<::serde_json::Value> =
+                    order.iter().map(|i| kinds[*i].1.clone()).collect();
+                let (card, text) = card_of_saved(rows);
+                let names: Vec<&str> = order.iter().map(|i| kinds[*i].0).collect();
+                let has = |name: &str| names.contains(&name);
+                let priced = has("listed") || has("listed later and dearer");
+                let shown = if has("listed later and dearer") {
+                    Some(6.0)
+                } else {
+                    has("listed").then_some(4.0)
+                };
+                assert_eq!(
+                    card.rate.as_ref().map(|rate| rate.input),
+                    shown,
+                    "{names:?}"
+                );
+                if priced {
+                    assert_eq!(
+                        text.contains(UNLISTED),
+                        has("no price, cost logged") || has("no price, some of each"),
+                        "{names:?}: {text}"
+                    );
+                    assert_eq!(
+                        text.contains(UNLOGGED),
+                        has("no price, nothing logged") || has("no price, some of each"),
+                        "{names:?}: {text}"
+                    );
+                } else {
+                    assert!(!text.contains(UNLISTED), "{names:?}: {text}");
+                    assert!(!text.contains(UNLOGGED), "{names:?}: {text}");
+                }
+                match &first {
+                    None => first = Some((card.rate.clone(), text)),
+                    Some((rate, said)) => {
+                        assert_eq!(&card.rate, rate, "{names:?}");
+                        assert_eq!(&text, said, "{names:?}");
+                    }
+                }
+            }
+        }
+        assert_eq!(orders, 200, "every order of every set");
+    }
+
+    fn route_card(
+        listed_hours: &[i64],
+        stand_in_hours: &[(i64, Option<f64>)],
+    ) -> (PageModel, String) {
+        let mut rows = Vec::new();
+        for hour in listed_hours {
+            rows.push(row_of(*hour, 0, Some(0), TOKENS, None));
+        }
+        for (hour, cost) in stand_in_hours {
+            rows.push(row_of(*hour, 0, Some(1), TOKENS, *cost));
+        }
+        card_of(
+            &["omp"],
+            &["google", "vivgrid"],
+            &rows,
+            facts_of(&[("google", 1.0, "builtin"), ("vivgrid", 0.5, "fallback")]),
+        )
+    }
+
+    #[test]
+    fn a_stand_in_route_beside_a_listed_one_says_what_its_own_cost_is() {
+        let listed_at = at("2026-12-10T12:00:00Z");
+        let stand_in_at = at("2026-12-11T12:00:00Z");
+        for listed in [vec![listed_at], vec![stand_in_at]] {
+            let other = if listed[0] == listed_at {
+                stand_in_at
+            } else {
+                listed_at
+            };
+            for (hours, logged, unlogged) in [
+                (vec![(other, Some(8.0))], true, false),
+                (vec![(other, None)], false, true),
+                (
+                    vec![(other, Some(8.0)), (other + 2 * HOUR, None)],
+                    true,
+                    true,
+                ),
+            ] {
+                let (card, text) = route_card(&listed, &hours);
+                assert_eq!(
+                    card.rate.as_ref().expect("the listed price").input,
+                    4.0,
+                    "{text}"
+                );
+                assert_eq!(text.contains(UNLISTED), logged, "{hours:?}: {text}");
+                assert_eq!(text.contains(UNLOGGED), unlogged, "{hours:?}: {text}");
+            }
+        }
+    }
+
+    fn tool_card(
+        listed_hours: &[i64],
+        stand_in_hours: &[(i64, Option<f64>)],
+    ) -> (PageModel, String) {
+        let mut rows = Vec::new();
+        for hour in listed_hours {
+            rows.push(row_of(*hour, 0, None, TOKENS, None));
+        }
+        for (hour, cost) in stand_in_hours {
+            rows.push(row_of(*hour, 1, Some(0), TOKENS, *cost));
+        }
+        card_of(
+            &["antigravity", "omp"],
+            &["vivgrid"],
+            &rows,
+            facts_of(&[("vivgrid", 0.5, "fallback")]),
+        )
+    }
+
+    #[test]
+    fn a_stand_in_tool_beside_a_listed_one_says_what_its_own_cost_is() {
+        let listed_at = at("2026-12-10T12:00:00Z");
+        let stand_in_at = at("2026-12-11T12:00:00Z");
+        for listed in [vec![listed_at], vec![stand_in_at]] {
+            let other = if listed[0] == listed_at {
+                stand_in_at
+            } else {
+                listed_at
+            };
+            for (hours, logged, unlogged) in [
+                (vec![(other, Some(8.0))], true, false),
+                (vec![(other, None)], false, true),
+                (
+                    vec![(other, Some(8.0)), (other + 2 * HOUR, None)],
+                    true,
+                    true,
+                ),
+            ] {
+                let (card, text) = tool_card(&listed, &hours);
+                assert_eq!(
+                    card.rate.as_ref().expect("the listed price").input,
+                    4.0,
+                    "{text}"
+                );
+                assert_eq!(text.contains(UNLISTED), logged, "{hours:?}: {text}");
+                assert_eq!(text.contains(UNLOGGED), unlogged, "{hours:?}: {text}");
+            }
+        }
+    }
+
+    #[test]
+    fn every_part_on_the_stand_in_keeps_the_words_of_a_model_without_a_listed_price() {
+        let (card, text) = card_of(
+            &["omp"],
+            &["vivgrid"],
+            &[
+                row_of(at("2026-12-10T12:00:00Z"), 0, Some(0), TOKENS, Some(8.0)),
+                row_of(at("2026-12-11T12:00:00Z"), 0, Some(0), TOKENS, None),
+            ],
+            facts_of(&[("vivgrid", 0.5, "fallback")]),
+        );
+        assert!(card.rate.is_none(), "{text}");
+        assert!(
+            text.contains("CCS lists no rate for this model"),
+            "the stand-in is no listed rate: {text}"
+        );
+        assert!(!text.contains(UNLISTED), "{text}");
+        assert!(!text.contains(UNLOGGED), "{text}");
+    }
+
+    #[test]
+    fn every_part_listed_says_neither_sentence() {
+        for (listed_at, later_at) in [
+            ("2026-12-10T12:00:00Z", "2026-12-11T12:00:00Z"),
+            ("2026-12-11T12:00:00Z", "2026-12-10T12:00:00Z"),
+        ] {
+            let (card, text) = card_of(
+                &["omp"],
+                &["google", "vivgrid"],
+                &[
+                    row_of(at(listed_at), 0, Some(0), TOKENS, None),
+                    row_of(at(later_at), 0, Some(1), TOKENS, None),
+                ],
+                facts_of(&[("google", 1.0, "builtin"), ("vivgrid", 0.5, "builtin")]),
+            );
+            assert!(card.rate.is_some(), "{text}");
+            assert!(!text.contains(UNLISTED), "{text}");
+            assert!(!text.contains(UNLOGGED), "{text}");
+        }
     }
 
     #[test]
