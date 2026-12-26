@@ -1056,6 +1056,7 @@ async fn additional_cursor_new_tiers_legacy_tiers_email_conflict_and_rate_limit(
         Ok(json!({"individualUsage": {"plan": {"used": 10, "limit": 100}}})),
         Err(CollectionError {
             credential_rejected: false,
+            credential_expired: false,
             status: "error",
             message: "private",
             failure_code: Some("rate_limited"),
@@ -1109,6 +1110,7 @@ async fn additional_plans_kimi_zai_opencode_go_and_qwen() {
         Ok(json!({"data": {"limits": [{"type": "TOKENS_LIMIT", "percentage": 15}]}})),
         Err(CollectionError {
             credential_rejected: false,
+            credential_expired: false,
             status: "error",
             message: "private",
             failure_code: Some("rate_limited"),
@@ -2270,6 +2272,7 @@ async fn additional_cursor_all_plans_resets_and_optional_failures() {
         Ok(json!({"membershipType": "ultra"})),
         Err(CollectionError {
             credential_rejected: false,
+            credential_expired: false,
             status: "error",
             message: "down",
             failure_code: Some("rate_limited"),
@@ -2342,6 +2345,7 @@ async fn additional_plans_kimi_zai_go_qwen_edge_cases() {
         .clone();
     let go_403 = MockPlanTransport::json_replies(vec![Err(CollectionError {
         credential_rejected: false,
+        credential_expired: false,
         status: "error",
         message: "OpenCode Go usage access is unavailable",
         failure_code: Some("provider_error"),
@@ -3084,6 +3088,7 @@ async fn a_refused_key_says_it_is_a_key_from_every_store_and_a_refused_login_say
     );
     let refused_words = || CollectionError {
         credential_rejected: true,
+        credential_expired: false,
         status: "needs_sign_in",
         message: "The saved credential was rejected by the usage service.",
         failure_code: Some("needs_sign_in"),
@@ -3154,6 +3159,7 @@ async fn a_candidate_that_does_not_say_which_credential_it_holds_leaves_the_word
     });
     let refused = MockPlanTransport::json_replies(vec![Err(CollectionError {
         credential_rejected: true,
+        credential_expired: false,
         status: "needs_sign_in",
         message: "The saved credential was rejected by the usage service.",
         failure_code: Some("needs_sign_in"),

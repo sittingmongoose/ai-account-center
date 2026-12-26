@@ -53,7 +53,14 @@ pub fn parsed(value: &str) -> Option<f64> {
     (!ms.is_nan()).then_some(ms)
 }
 
-pub fn status_word(status: &str) -> &'static str {
+pub fn account_word<'a>(status: &str, badge: &'a str) -> (&'a str, aac_api::words::NextStep) {
+    match aac_api::words::next_step(status, badge) {
+        aac_api::words::NextStep::ReplaceKey => (badge, aac_api::words::NextStep::ReplaceKey),
+        step => (status_word(status), step),
+    }
+}
+
+fn status_word(status: &str) -> &'static str {
     match status {
         "ok" => "Live",
         "cached" => "Cached",

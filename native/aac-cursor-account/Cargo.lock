@@ -3,9 +3,19 @@
 version = 4
 
 [[package]]
+name = "aac-api"
+version = "0.1.0"
+dependencies = [
+ "aac-num",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "aac-core"
 version = "0.1.0"
 dependencies = [
+ "aac-api",
  "regex",
  "serde",
  "serde_json",

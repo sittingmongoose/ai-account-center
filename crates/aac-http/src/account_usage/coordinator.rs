@@ -120,6 +120,51 @@ struct SavedReading {
     claude_desktop: Option<ClaudeDesktop>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct RefusedCredential {
+    word: String,
+    expired: bool,
+}
+
+/// Everything an account's row says beyond its reading and its status: the answer that refused, the
+/// credential that was refused, and the revision of the key both belong to. Replaced as a whole, so no
+/// part can outlive the identity, the reading or the key it was about.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct Refusal {
+    revision: String,
+    answer: Option<String>,
+    credential: Option<RefusedCredential>,
+}
+
+impl Refusal {
+    /// The same refusal, with the answer this pass started from.
+    fn with_answer(self, answer: Option<String>) -> Self {
+        Self { answer, ..self }
+    }
+
+    /// The same answer without the credential: the identity, the reading or the key it refused is
+    /// not this pass's any more, but the row still says what answered.
+    fn without_credential(self) -> Self {
+        Self {
+            revision: String::new(),
+            credential: None,
+            ..self
+        }
+    }
+}
+
+impl State {
+    /// Forget the reading, what was refused with it, and the plan it observed. The answer stays: it is
+    /// what the row says about this attempt.
+    fn forget_reading(&mut self) {
+        self.saved = None;
+        self.refusal = std::mem::take(&mut self.refusal).without_credential();
+        self.observed_plan = None;
+        self.observed_plan_at = None;
+        self.observed_plan_peer = None;
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 struct State {
     identity: Option<UsageIdentity>,
@@ -129,8 +174,7 @@ struct State {
     fresh: Option<bool>,
     fresh_until: f64,
     primary_sign_in: Vec<String>,
-    primary_failure: Option<String>,
-    refused_credential: Option<String>,
+    refusal: Refusal,
     observed_plan: Option<String>,
     observed_plan_at: Option<String>,
     observed_plan_peer: Option<contract::MuseUsagePeer>,
@@ -439,16 +483,33 @@ impl FailoverCoordinator {
                     .filter_map(|h| h.as_str().map(str::to_owned))
                     .collect();
             }
-            if let Some(failure) = obj.get("primaryFailure").and_then(Value::as_str)
-                && is_failure_code(failure)
-            {
-                state.primary_failure = Some(failure.to_owned());
-            }
-            if let Some(refused) = obj.get("refusedCredential").and_then(Value::as_str)
-                && is_credential_word(refused)
-            {
-                state.refused_credential = Some(refused.to_owned());
-            }
+            let revision = obj
+                .get("refusedCredentialRevision")
+                .and_then(Value::as_str)
+                .filter(|revision| {
+                    revision.len() == 64 && revision.bytes().all(|b| b.is_ascii_hexdigit())
+                })
+                .unwrap_or("");
+            let credential = if revision.is_empty() {
+                None
+            } else {
+                obj.get("refusedCredential")
+                    .and_then(Value::as_str)
+                    .filter(|word| is_credential_word(word))
+                    .map(|word| RefusedCredential {
+                        word: word.to_owned(),
+                        expired: obj.get("refusedCredentialExpired") == Some(&json!(true)),
+                    })
+            };
+            state.refusal = Refusal {
+                revision: revision.to_owned(),
+                answer: obj
+                    .get("primaryFailure")
+                    .and_then(Value::as_str)
+                    .filter(|failure| is_failure_code(failure))
+                    .map(str::to_owned),
+                credential,
+            };
             let identity = parse_identity(obj.get("identity").unwrap_or(&Value::Null));
             let identity_matches_target = identity.as_ref().is_some_and(|id| {
                 target
@@ -456,6 +517,9 @@ impl FailoverCoordinator {
                     .as_ref()
                     .is_none_or(|expected| same_identity(Some(expected), Some(id)))
             });
+            if !identity_matches_target {
+                state.refusal = std::mem::take(&mut state.refusal).without_credential();
+            }
             if identity_matches_target {
                 state.identity = identity;
                 state.observed_plan = if tracks_verified_plan(target) {
@@ -533,7 +597,7 @@ impl FailoverCoordinator {
             }
             if (identity_matches_target
                 || (target.claude_desktop_cadence
-                    && state.primary_failure.as_deref() == Some("source_changed")))
+                    && state.refusal.answer.as_deref() == Some("source_changed")))
                 && let Some(next) = obj.get("nextAttempt").and_then(Value::as_f64)
                 && next.is_finite()
             {
@@ -569,14 +633,18 @@ impl FailoverCoordinator {
             "nextAttempt": state.next_attempt,
             "fresh": state.fresh.map(Value::Bool).unwrap_or(Value::Null),
             "freshUntil": state.fresh_until,
-            "primaryFailure": state.primary_failure.clone().map(Value::String).unwrap_or(Value::Null),
+            "primaryFailure": state.refusal.answer.clone().map(Value::String).unwrap_or(Value::Null),
             "primarySignIn": state.primary_sign_in,
             "observedPlan": state.observed_plan.clone().map(Value::String).unwrap_or(Value::Null),
             "observedPlanAt": state.observed_plan_at.clone().map(Value::String).unwrap_or(Value::Null),
             "observedPlanPeer": state.observed_plan_peer.as_ref().map(|p| json!({"host": p.host, "identity": p.identity.value()})).unwrap_or(Value::Null),
         });
-        if let Some(refused) = &state.refused_credential {
-            value["refusedCredential"] = json!(refused);
+        if let Some(refused) = &state.refusal.credential {
+            value["refusedCredential"] = json!(refused.word);
+            value["refusedCredentialRevision"] = json!(state.refusal.revision);
+            if refused.expired {
+                value["refusedCredentialExpired"] = json!(true);
+            }
         }
         let bytes = js_json::write(&value);
         if bytes.len() > 256 * 1024 {
@@ -681,7 +749,7 @@ impl FailoverCoordinator {
         self.set_cooldown(&target.ccs_dir, &key, until, None);
         state.next_attempt = state.next_attempt.max(until);
         state.fresh = Some(false);
-        state.primary_failure = Some("rate_limited".into());
+        state.refusal = std::mem::take(&mut state.refusal).with_answer(Some("rate_limited".into()));
         self.persist(target, &mut state);
         self.states
             .lock()
@@ -720,6 +788,33 @@ fn has_usage_value(account: &Value) -> bool {
             .and_then(Value::as_array)
             .is_some_and(|w| !w.is_empty())
         && account.get("sampledAt").is_some_and(|s| !s.is_null())
+}
+
+fn primary_answer(state: &mut State, response: &Value, revision: &str) {
+    let code = response.get("failureCode").and_then(Value::as_str);
+    let accepted = response
+        .get("sample")
+        .is_some_and(|sample| sample.get("status").and_then(Value::as_str) == Some("ok"));
+    let held = std::mem::take(&mut state.refusal);
+    let credential = if accepted {
+        None
+    } else if code == Some("needs_sign_in") {
+        response
+            .get("refusedCredential")
+            .and_then(Value::as_str)
+            .filter(|word| is_credential_word(word))
+            .map(|word| RefusedCredential {
+                word: word.to_owned(),
+                expired: response.get("refusedCredentialExpired") == Some(&json!(true)),
+            })
+    } else {
+        held.credential.filter(|_| held.revision == revision)
+    };
+    state.refusal = Refusal {
+        revision: revision.to_owned(),
+        answer: code.map(str::to_owned),
+        credential,
+    };
 }
 
 fn selector_unread(selector: &str, gaps: &[String]) -> bool {
@@ -1342,12 +1437,10 @@ impl FailoverCoordinator {
     ) -> Result<(), ()> {
         state.next_attempt = self.now() + 15_000.0;
         state.fresh = Some(false);
-        state.primary_failure =
-            if template.get("status").and_then(Value::as_str) == Some("needs_sign_in") {
-                Some("needs_sign_in".into())
-            } else {
-                None
-            };
+        state.refusal = std::mem::take(&mut state.refusal).with_answer(
+            (template.get("status").and_then(Value::as_str) == Some("needs_sign_in"))
+                .then(|| "needs_sign_in".into()),
+        );
         self.persist(target, state);
         let mut primaries: Vec<(UsageHost, UsageCandidate)> = Vec::new();
         let mut missing_primary = false;
@@ -1409,10 +1502,7 @@ impl FailoverCoordinator {
                 if saw_selected_mismatch {
                     state.identity = target.expected_identity.clone();
                     state.primary = None;
-                    state.saved = None;
-                    state.observed_plan = None;
-                    state.observed_plan_at = None;
-                    state.observed_plan_peer = None;
+                    state.forget_reading();
                     return Ok(());
                 }
                 if all_hosts_cleanly_empty {
@@ -1426,10 +1516,7 @@ impl FailoverCoordinator {
                 .is_none_or(|id| !same_identity(Some(id), Some(&candidate.identity)))
             {
                 state.identity = Some(candidate.identity.clone());
-                state.saved = None;
-                state.observed_plan = None;
-                state.observed_plan_at = None;
-                state.observed_plan_peer = None;
+                state.forget_reading();
                 state.primary = Some(candidate.clone());
             } else if let Some(primary) = &state.primary
                 && primary.locator == candidate.locator
@@ -1440,6 +1527,9 @@ impl FailoverCoordinator {
                 saved.reading = contract::strip_claude_extras(&saved.reading);
             }
             state.primary = Some(candidate.clone());
+            if state.refusal.credential.is_some() && state.refusal.revision != candidate.revision {
+                state.refusal = std::mem::take(&mut state.refusal).without_credential();
+            }
             primaries.push((host, candidate));
             break;
         }
@@ -1487,10 +1577,7 @@ impl FailoverCoordinator {
             if let Some((host, candidate)) = chosen {
                 if !(configured_unreadable && different) {
                     if !same_identity(cached.as_ref(), Some(&candidate.identity)) {
-                        state.saved = None;
-                        state.observed_plan = None;
-                        state.observed_plan_at = None;
-                        state.observed_plan_peer = None;
+                        state.forget_reading();
                     }
                     state.identity = Some(candidate.identity.clone());
                     state.primary = Some(candidate.clone());
@@ -1500,29 +1587,20 @@ impl FailoverCoordinator {
             } else if conflict || !configured_unreadable {
                 state.identity = None;
                 state.primary = None;
-                state.saved = None;
-                state.observed_plan = None;
-                state.observed_plan_at = None;
-                state.observed_plan_peer = None;
+                state.forget_reading();
                 return Ok(());
             } else if cached.is_none() {
                 return Ok(());
             }
         } else if let Some(identity) = signed_out_peer {
             if !same_identity(state.identity.as_ref(), Some(&identity)) {
-                state.saved = None;
-                state.observed_plan = None;
-                state.observed_plan_at = None;
-                state.observed_plan_peer = None;
+                state.forget_reading();
             }
             state.identity = Some(identity);
         } else if primaries.is_empty() && missing_primary && target.expected_identity.is_none() {
             state.identity = None;
             state.primary = None;
-            state.saved = None;
-            state.observed_plan = None;
-            state.observed_plan_at = None;
-            state.observed_plan_peer = None;
+            state.forget_reading();
             return Ok(());
         }
         let Some(identity) = state.identity.as_ref() else {
@@ -1563,8 +1641,7 @@ impl FailoverCoordinator {
                 }
             }
             if template.get("status").and_then(Value::as_str) == Some("ok") {
-                state.primary_failure = None;
-                state.refused_credential = None;
+                state.refusal = Refusal::default();
                 if primaries[0].0.platform == "mac" || primaries[0].0.platform == "windows" {
                     state
                         .primary_sign_in
@@ -1717,7 +1794,8 @@ impl FailoverCoordinator {
                 if let Ok(delay) = failover::claude_delay_ms(&self.key(target), floor, s) {
                     until = now + delay;
                 }
-                state.primary_failure = Some("rate_limited".into());
+                state.refusal =
+                    std::mem::take(&mut state.refusal).with_answer(Some("rate_limited".into()));
             }
             state.next_attempt =
                 self.hold_cooldown_inner(&target.ccs_dir, cooldown_key, until, streak);
@@ -1749,14 +1827,7 @@ impl FailoverCoordinator {
             .and_then(Value::as_str)
             .map(str::to_owned);
         if primary_source {
-            state.primary_failure = failure_code.clone();
-        }
-        if primary_source && failure_code.as_deref() == Some("needs_sign_in") {
-            state.refused_credential = response
-                .get("refusedCredential")
-                .and_then(Value::as_str)
-                .filter(|word| is_credential_word(word))
-                .map(str::to_owned);
+            primary_answer(state, &response, &candidate.revision);
         }
         if target.provider == "claude"
             && primary_source
@@ -1795,10 +1866,7 @@ impl FailoverCoordinator {
         {
             state.identity = target.expected_identity.clone();
             state.primary = None;
-            state.saved = None;
-            state.observed_plan = None;
-            state.observed_plan_at = None;
-            state.observed_plan_peer = None;
+            state.forget_reading();
             return "done";
         }
         let resp_candidate = response.get("candidate").and_then(parse_candidate);
@@ -2043,7 +2111,7 @@ impl FailoverCoordinator {
         let now = self.now();
         let refresh_due = state.fresh == Some(true) && now >= state.fresh_until;
         let held =
-            state.primary_failure.as_deref() == Some("rate_limited") && state.next_attempt > now;
+            state.refusal.answer.as_deref() == Some("rate_limited") && state.next_attempt > now;
         let stale = cached || reading.status == "cached" || refresh_due;
         let native_muse_peer = target.provider == "muse"
             && !same_identity(state.identity.as_ref(), Some(&saved.candidate.identity));
@@ -2099,7 +2167,7 @@ impl FailoverCoordinator {
                 }
             } else if state.fresh.is_none() {
                 "outcome_unknown"
-            } else if state.primary_failure.as_deref() == Some("rate_limited") {
+            } else if state.refusal.answer.as_deref() == Some("rate_limited") {
                 "rate_limited"
             } else {
                 "read_failed"
@@ -2113,7 +2181,7 @@ impl FailoverCoordinator {
                 }
             } else if state.fresh.is_none() {
                 "The previous usage read outcome was not recorded; showing the saved reading."
-            } else if state.primary_failure.as_deref() == Some("rate_limited") {
+            } else if state.refusal.answer.as_deref() == Some("rate_limited") {
                 "Usage refresh is rate limited; showing the last successful reading."
             } else {
                 "The usage read failed or was skipped; showing the last successful reading."
@@ -2165,47 +2233,17 @@ impl FailoverCoordinator {
 
     fn with_sign_in(&self, target: &UsageFailoverTarget, account: Value, state: &State) -> Value {
         let mut account = account;
-        let refused = state.refused_credential.as_deref();
-        let message_for = |code: &str| -> Option<&'static str> {
-            match code {
-                "needs_sign_in" => Some(
-                    aac_core::usage_words::refusal_sentence(refused.unwrap_or_default())
-                        .unwrap_or("Sign in again on the configured source to refresh usage."),
-                ),
-                "no_browser_cookie" => {
-                    Some("Connect a browser quota session for the configured account.")
-                }
-                "choose_team" => Some("Choose a team in the configured browser quota session."),
-                "inactive_subscription" => Some("The configured account subscription is inactive."),
-                "rate_limited" => {
-                    Some("Usage refresh is rate limited. The provider cooldown is being respected.")
-                }
-                "identity_mismatch" | "account_mismatch" => {
-                    Some("The configured source no longer matches this account.")
-                }
-                "source_changed" => {
-                    Some("The configured sign-in changed; usage will refresh shortly.")
-                }
-                "identity_unavailable" => {
-                    Some("The configured account identity could not be verified.")
-                }
-                "plan_mismatch" => {
-                    Some("The configured quota session no longer matches this subscription.")
-                }
-                "team_mismatch" => {
-                    Some("The configured quota session no longer matches this team.")
-                }
-                _ => None,
-            }
-        };
-        let code = state.primary_failure.clone();
-        let requires_sign_in = code
-            .as_deref()
-            .is_some_and(|c| ["needs_sign_in", "no_browser_cookie", "choose_team"].contains(&c));
+        let code = state.refusal.answer.clone();
+        let refused = state.refusal.credential.as_ref();
+        let words = aac_core::usage_words::row_words(
+            code.as_deref(),
+            refused.map(|refused| refused.word.as_str()),
+            refused.is_some_and(|refused| refused.expired),
+        );
+        let requires_sign_in = words.is_some_and(|words| words.needs_sign_in);
         let subscription_ended = code.as_deref() == Some("inactive_subscription");
-        if let Some(code) = &code
-            && let Some(message) = message_for(code)
-        {
+        if let Some(words) = words {
+            let (message, badge) = (words.sentence, words.badge);
             let status = account
                 .get("status")
                 .and_then(Value::as_str)
@@ -2225,6 +2263,9 @@ impl FailoverCoordinator {
                     "unavailable"
                 });
                 account["message"] = json!(message);
+                if let Some(badge) = badge {
+                    account["badge"] = json!(badge);
+                }
                 if status == "cached" {
                     let sampled = account.get("sampledAt").cloned().unwrap_or(Value::Null);
                     let windows: Vec<Value> = account
@@ -4908,8 +4949,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn rev2_the_shared_refused_key_replies_read_as_their_word_on_the_row() {
+    async fn rev2_the_shared_refused_key_replies_read_as_their_word_and_their_badge_on_the_row() {
         const LOGIN: &str = "Sign in again on the configured source to refresh usage.";
+        const EXPIRED_OPENCODE: &str =
+            "This key has expired; make a new one and replace it in OpenCode.";
+        const KEY_BADGE: &str = "New key needed";
         for (case, reply) in refused_key_replies().as_object().expect("cases").iter() {
             let dir = tempfile::tempdir().expect("account root");
             let state = Arc::new(Mutex::new(Refused {
@@ -4928,12 +4972,26 @@ mod tests {
                 "windows": []
             });
             let row = coordinator.collect(&target, &template).await;
-            let expected = reply["refusedCredential"]
-                .as_str()
-                .and_then(aac_core::usage_words::refusal_sentence)
-                .unwrap_or(LOGIN);
+            let expired = reply["refusedCredentialExpired"] == json!(true);
+            let expected = match (reply["refusedCredential"].as_str(), expired) {
+                (Some("opencode_key"), true) => EXPIRED_OPENCODE,
+                (word, _) => word
+                    .and_then(aac_core::usage_words::refusal_sentence)
+                    .unwrap_or(LOGIN),
+            };
+            let badge = match reply["refusedCredential"].as_str() {
+                Some("settings_key" | "opencode_key" | "omp_key" | "environment_key") => {
+                    json!(KEY_BADGE)
+                }
+                _ => Value::Null,
+            };
             assert_eq!(row["status"], "needs_sign_in", "{case}: {row}");
             assert_eq!(row["message"], expected, "{case}: {row}");
+            assert_eq!(
+                row.get("badge").cloned().unwrap_or(Value::Null),
+                badge,
+                "{case}: {row}"
+            );
         }
     }
 
@@ -5057,6 +5115,7 @@ mod tests {
 
         let replay = PlanReplay(aac_agent::failover_additional::CollectionError {
             credential_rejected: words.credential_rejected,
+            credential_expired: false,
             status: words.status,
             message: words.message,
             failure_code: words.failure_code,
@@ -5113,9 +5172,10 @@ mod tests {
 
     #[tokio::test]
     async fn rev1_c_the_words_follow_each_next_answer_and_survive_a_restart() {
-        const KEY: &str = "The provider no longer accepts this key; replace it in Settings.";
+        const KEY: &str = "The provider no longer accepts this key; replace it on this account.";
         const LOGIN: &str = "Sign in again on the configured source to refresh usage.";
         const ENDED: &str = "The configured account subscription is inactive.";
+        const BADGE: &str = "New key needed";
         let dir = tempfile::tempdir().expect("account root");
         let state = Arc::new(Mutex::new(Refused {
             now: 1_791_979_200_000.0,
@@ -5138,43 +5198,599 @@ mod tests {
             held.reply = reply;
         };
         let row = coordinator.collect(&target, &template).await;
-        println!("1 {row}");
         assert_eq!(row["status"], "ok", "{row}");
         next(Some(answer_with_code("inactive_subscription")));
         let row = coordinator.collect(&target, &template).await;
-        println!("2 {row}");
         assert_eq!(row["status"], "unavailable", "{row}");
         assert_eq!(row["message"], ENDED, "{row}");
         assert_eq!(row["windows"][0]["status"], "cached", "{row}");
         next(None);
         let row = coordinator.collect(&target, &template).await;
-        println!("3 {row}");
         assert_eq!(row["status"], "ok", "{row}");
         assert_eq!(row["message"], Value::Null, "{row}");
         next(Some(answer_with_code("provider_error")));
         let row = coordinator.collect(&target, &template).await;
-        println!("4 {row}");
         assert_eq!(row["status"], "cached", "{row}");
         assert_ne!(row["message"], ENDED, "{row}");
         next(Some(refused_key_reply("a_settings_key_refused_with_401")));
         let row = coordinator.collect(&target, &template).await;
-        println!("5 {row}");
         assert_eq!(row["message"], KEY, "{row}");
+        assert_eq!(row["status"], "needs_sign_in", "on a kept reading: {row}");
+        assert_eq!(row["badge"], BADGE, "on a kept reading: {row}");
         let restarted = fresh();
         let row = restarted.collect(&target, &template).await;
-        println!("6 {row}");
         assert_eq!(row["message"], KEY, "after a restart: {row}");
+        assert_eq!(row["badge"], BADGE, "after a restart: {row}");
         next(None);
         let row = restarted.collect(&target, &template).await;
-        println!("7 {row}");
         assert_eq!(row["status"], "ok", "{row}");
         assert_eq!(row["message"], Value::Null, "{row}");
+        assert_eq!(
+            row.get("badge").cloned().unwrap_or(Value::Null),
+            Value::Null,
+            "with the first good reading: {row}"
+        );
         next(Some(refused_key_reply("a_403_without_an_ended_plan")));
         let row = restarted.collect(&target, &template).await;
-        println!("8 {row}");
         assert_eq!(
             row["message"], LOGIN,
             "an older agent after a newer one: {row}"
+        );
+    }
+
+    struct Sources {
+        now: f64,
+        candidates: Vec<Value>,
+        replies: HashMap<String, Value>,
+    }
+
+    struct Answering(Arc<Mutex<Sources>>);
+
+    impl FailoverDeps for Answering {
+        fn transport<'a>(
+            &'a self,
+            _host: &'a UsageHost,
+            request: &'a Value,
+        ) -> Pin<Box<dyn Future<Output = Result<Value, ()>> + Send + 'a>> {
+            let state = Arc::clone(&self.0);
+            let request = request.clone();
+            Box::pin(async move {
+                let held = state.lock().unwrap_or_else(|e| e.into_inner());
+                if request["action"] == "inventory" {
+                    return Ok(json!({
+                        "version":1,"action":"inventory","candidates":held.candidates
+                    }));
+                }
+                let locator = request["candidate"]["locator"]
+                    .as_str()
+                    .unwrap_or("")
+                    .to_owned();
+                let Some(mut reply) = held.replies.get(&locator).cloned() else {
+                    return Ok(answer_with_code("provider_error"));
+                };
+                reply["candidate"] = request["candidate"].clone();
+                Ok(reply)
+            })
+        }
+        fn hosts<'a>(&'a self) -> Pin<Box<dyn Future<Output = Vec<UsageHost>> + Send + 'a>> {
+            Box::pin(async { Vec::new() })
+        }
+        fn now(&self) -> f64 {
+            self.0.lock().unwrap_or_else(|e| e.into_inner()).now
+        }
+    }
+
+    fn a_candidate(locator: &str, selector: &str, revision: &str) -> Value {
+        json!({
+            "locator": locator.repeat(64), "selectors": [selector],
+            "revision": revision.repeat(64),
+            "identity": {"kind": "opencode-go-key", "key": "a".repeat(64)},
+            "email": Value::Null, "plan": Value::Null
+        })
+    }
+
+    fn a_reading(now: f64) -> Value {
+        let at = aac_num::ecma::to_iso_string(now as i64).expect("iso");
+        json!({
+            "version": 1, "action": "collect", "failureCode": Value::Null,
+            "sample": {"status": "ok", "sampledAt": at, "fetchedAt": at,
+                "windows": [{"key": "weekly", "label": "Weekly", "usedPercent": 16}]}
+        })
+    }
+
+    fn refused_key_template() -> Value {
+        json!({
+            "id": "opencode-go:acct:2e034ec2", "provider": "opencode-go",
+            "providerLabel": "OpenCode Go", "label": "Key 2e034ec2",
+            "platform": "ubuntu", "status": "unavailable", "email": Value::Null,
+            "windows": []
+        })
+    }
+
+    #[tokio::test]
+    async fn a_clean_reading_from_another_source_keeps_the_refused_keys_words() {
+        const KEY: &str = "The provider no longer accepts this key; replace it on this account.";
+        const BADGE: &str = "New key needed";
+        let dir = tempfile::tempdir().expect("account root");
+        let now = 1_795_280_400_000.0;
+        let mut replies = HashMap::new();
+        replies.insert(
+            "1".repeat(64),
+            refused_key_reply("a_settings_key_refused_with_401"),
+        );
+        replies.insert("3".repeat(64), a_reading(now));
+        let state = Arc::new(Mutex::new(Sources {
+            now,
+            candidates: vec![
+                a_candidate("1", "aac-key:2e034ec2", "2"),
+                a_candidate("3", "discover", "2"),
+            ],
+            replies,
+        }));
+        let coordinator =
+            FailoverCoordinator::new(Arc::new(Answering(Arc::clone(&state))), collection_owners());
+        let target = peek_target(dir.path().to_owned());
+        let row = coordinator.collect(&target, &refused_key_template()).await;
+        assert_eq!(
+            row["message"], KEY,
+            "the refused key keeps its sentence: {row}"
+        );
+        assert_eq!(row["badge"], BADGE, "and its badge: {row}");
+        assert_eq!(row["status"], "needs_sign_in", "{row}");
+    }
+
+    #[tokio::test]
+    async fn the_refused_keys_own_source_reading_cleanly_ends_the_refusal() {
+        const KEY: &str = "The provider no longer accepts this key; replace it on this account.";
+        const BADGE: &str = "New key needed";
+        let dir = tempfile::tempdir().expect("account root");
+        let state = Arc::new(Mutex::new(Refused {
+            now: 1_795_280_400_000.0,
+            reply: Some(refused_key_reply("a_settings_key_refused_with_401")),
+        }));
+        let coordinator =
+            FailoverCoordinator::new(Arc::new(Refusing(Arc::clone(&state))), collection_owners());
+        let target = peek_target(dir.path().to_owned());
+        let refused = coordinator.collect(&target, &refused_key_template()).await;
+        assert_eq!(refused["message"], KEY, "{refused}");
+        assert_eq!(refused["badge"], BADGE, "{refused}");
+        {
+            let mut held = state.lock().unwrap_or_else(|e| e.into_inner());
+            held.now += 3_600_000.0;
+            held.reply = None;
+        }
+        let row = coordinator.collect(&target, &refused_key_template()).await;
+        assert_eq!(
+            row.get("badge").cloned().unwrap_or(Value::Null),
+            Value::Null,
+            "the key works again, so nothing is refused: {row}"
+        );
+        assert_ne!(row["message"], json!(KEY), "{row}");
+    }
+
+    #[tokio::test]
+    async fn a_new_key_does_not_inherit_the_refusal_of_the_one_it_replaced() {
+        const KEY: &str = "The provider no longer accepts this key; replace it on this account.";
+        const BADGE: &str = "New key needed";
+        let dir = tempfile::tempdir().expect("account root");
+        let now = 1_795_280_400_000.0;
+        let mut replies = HashMap::new();
+        replies.insert(
+            "1".repeat(64),
+            refused_key_reply("a_settings_key_refused_with_401"),
+        );
+        let state = Arc::new(Mutex::new(Sources {
+            now,
+            candidates: vec![a_candidate("1", "aac-key:2e034ec2", "2")],
+            replies,
+        }));
+        let coordinator =
+            FailoverCoordinator::new(Arc::new(Answering(Arc::clone(&state))), collection_owners());
+        let target = peek_target(dir.path().to_owned());
+        let refused = coordinator.collect(&target, &refused_key_template()).await;
+        assert_eq!(refused["message"], KEY, "{refused}");
+        assert_eq!(refused["badge"], BADGE, "{refused}");
+        {
+            let mut held = state.lock().unwrap_or_else(|e| e.into_inner());
+            held.now += 3_600_000.0;
+            held.candidates = vec![a_candidate("1", "aac-key:2e034ec2", "5")];
+            held.replies
+                .insert("1".repeat(64), answer_with_code("provider_error"));
+        }
+        let replaced = coordinator.collect(&target, &refused_key_template()).await;
+        assert_eq!(
+            replaced.get("badge").cloned().unwrap_or(Value::Null),
+            Value::Null,
+            "the key that was refused is gone, so no badge: {replaced}"
+        );
+        assert_ne!(replaced["message"], json!(KEY), "{replaced}");
+    }
+
+    #[tokio::test]
+    async fn the_same_key_timing_out_keeps_the_refusal() {
+        const KEY: &str = "The provider no longer accepts this key; replace it on this account.";
+        const BADGE: &str = "New key needed";
+        let dir = tempfile::tempdir().expect("account root");
+        let state = Arc::new(Mutex::new(Refused {
+            now: 1_795_280_400_000.0,
+            reply: Some(refused_key_reply("a_settings_key_refused_with_401")),
+        }));
+        let coordinator =
+            FailoverCoordinator::new(Arc::new(Refusing(Arc::clone(&state))), collection_owners());
+        let target = peek_target(dir.path().to_owned());
+        let refused = coordinator.collect(&target, &refused_key_template()).await;
+        assert_eq!(refused["badge"], BADGE, "{refused}");
+        {
+            let mut held = state.lock().unwrap_or_else(|e| e.into_inner());
+            held.now += 3_600_000.0;
+            held.reply = Some(answer_with_code("provider_error"));
+        }
+        let row = coordinator.collect(&target, &refused_key_template()).await;
+        assert_eq!(
+            row["message"], KEY,
+            "the key is still the one refused: {row}"
+        );
+        assert_eq!(row["badge"], BADGE, "{row}");
+    }
+
+    #[tokio::test]
+    async fn a_badge_comes_from_a_refusal_and_the_next_answer_that_names_its_own_cause_takes_it_away()
+     {
+        const KEY: &str = "The provider no longer accepts this key; replace it on this account.";
+        const SESSION: &str = "Connect a browser quota session for the configured account.";
+        const TEAM: &str = "Choose a team in the configured browser quota session.";
+        const BADGE: &str = "New key needed";
+        let dir = tempfile::tempdir().expect("account root");
+        let state = Arc::new(Mutex::new(Refused {
+            now: 1_791_979_200_000.0,
+            reply: Some(refused_key_reply("a_settings_key_refused_with_401")),
+        }));
+        let coordinator =
+            FailoverCoordinator::new(Arc::new(Refusing(Arc::clone(&state))), collection_owners());
+        let target = peek_target(dir.path().to_owned());
+        let template = json!({
+            "id": "opencode-go:acct:2e034ec2", "provider": "opencode-go",
+            "providerLabel": "OpenCode Go", "label": "Key 2e034ec2",
+            "platform": "ubuntu", "status": "unavailable", "email": Value::Null,
+            "windows": []
+        });
+        let next = |reply: Option<Value>| {
+            let mut held = state.lock().unwrap_or_else(|e| e.into_inner());
+            held.now += 3_600_000.0;
+            held.reply = reply;
+        };
+        let badge = |row: &Value| row.get("badge").cloned().unwrap_or(Value::Null);
+        let row = coordinator.collect(&target, &template).await;
+        assert_eq!(badge(&row), json!(BADGE), "{row}");
+        for (code, sentence) in [("no_browser_cookie", SESSION), ("choose_team", TEAM)] {
+            next(Some(answer_with_code(code)));
+            let row = coordinator.collect(&target, &template).await;
+            assert_eq!(row["status"], "needs_sign_in", "{code}: {row}");
+            assert_eq!(row["message"], sentence, "{code}: {row}");
+            assert_eq!(badge(&row), Value::Null, "{code}: {row}");
+            next(Some(refused_key_reply("a_settings_key_refused_with_401")));
+            let row = coordinator.collect(&target, &template).await;
+            assert_eq!(row["message"], KEY, "{code}: {row}");
+            assert_eq!(badge(&row), json!(BADGE), "{code}: {row}");
+        }
+        next(Some(answer_with_code("provider_error")));
+        let row = coordinator.collect(&target, &template).await;
+        assert_eq!(
+            row["message"], KEY,
+            "a timeout says nothing about the key: {row}"
+        );
+        assert_eq!(row["status"], "needs_sign_in", "{row}");
+        assert_eq!(badge(&row), json!(BADGE), "{row}");
+    }
+
+    struct Answers {
+        now: f64,
+        candidates: Vec<Value>,
+        replies: HashMap<String, Value>,
+    }
+
+    struct AnswerDeps(Arc<Mutex<Answers>>);
+
+    impl FailoverDeps for AnswerDeps {
+        fn transport<'a>(
+            &'a self,
+            _host: &'a UsageHost,
+            request: &'a Value,
+        ) -> Pin<Box<dyn Future<Output = Result<Value, ()>> + Send + 'a>> {
+            let state = Arc::clone(&self.0);
+            let request = request.clone();
+            Box::pin(async move {
+                let held = state.lock().unwrap_or_else(|e| e.into_inner());
+                if request["action"] == "inventory" {
+                    return Ok(
+                        json!({"version":1,"action":"inventory","candidates":held.candidates}),
+                    );
+                }
+                let locator = request["candidate"]["locator"]
+                    .as_str()
+                    .unwrap_or("")
+                    .to_owned();
+                let Some(mut reply) = held.replies.get(&locator).cloned() else {
+                    return Err(());
+                };
+                reply["candidate"] = request["candidate"].clone();
+                Ok(reply)
+            })
+        }
+        fn hosts<'a>(&'a self) -> Pin<Box<dyn Future<Output = Vec<UsageHost>> + Send + 'a>> {
+            Box::pin(async { Vec::new() })
+        }
+        fn now(&self) -> f64 {
+            self.0.lock().unwrap_or_else(|e| e.into_inner()).now
+        }
+    }
+
+    struct RefusalRig {
+        dir: tempfile::TempDir,
+        state: Arc<Mutex<Answers>>,
+        coordinator: FailoverCoordinator,
+    }
+
+    impl RefusalRig {
+        fn new() -> Self {
+            let state = Arc::new(Mutex::new(Answers {
+                now: 1_795_280_400_000.0,
+                candidates: vec![a_candidate("1", "aac-key:2e034ec2", "2")],
+                replies: HashMap::new(),
+            }));
+            let coordinator = FailoverCoordinator::new(
+                Arc::new(AnswerDeps(Arc::clone(&state))),
+                collection_owners(),
+            );
+            Self {
+                dir: tempfile::tempdir().expect("root"),
+                state,
+                coordinator,
+            }
+        }
+        fn set(&self, change: impl FnOnce(&mut Answers)) {
+            let mut held = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            held.now += 3_600_000.0;
+            change(&mut held);
+        }
+        fn restart(&mut self) {
+            self.coordinator = FailoverCoordinator::new(
+                Arc::new(AnswerDeps(Arc::clone(&self.state))),
+                collection_owners(),
+            );
+        }
+        async fn refused(&self) -> Value {
+            self.set(|held| {
+                held.replies.insert(
+                    "1".repeat(64),
+                    refused_key_reply("a_settings_key_refused_with_401"),
+                );
+            });
+            self.collect().await
+        }
+        async fn collect(&self) -> Value {
+            let target = peek_target(self.dir.path().to_owned());
+            self.coordinator
+                .collect(&target, &refused_key_template())
+                .await
+        }
+        fn peek(&self) -> Value {
+            let target = peek_target(self.dir.path().to_owned());
+            self.coordinator.peek(&target, &refused_key_template())
+        }
+        fn saved(&self) -> (PathBuf, Value) {
+            let folder = self.dir.path().join("account-usage-failover");
+            let path = std::fs::read_dir(folder)
+                .expect("state folder")
+                .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+                .find(|path| path.extension().is_some_and(|ext| ext == "json"))
+                .expect("a state file");
+            let value = serde_json::from_slice(&std::fs::read(&path).expect("read")).expect("json");
+            (path, value)
+        }
+    }
+
+    const REFUSED_KEY_WORDS: &str =
+        "The provider no longer accepts this key; replace it on this account.";
+    const SIGN_IN_WORDS: &str = "Sign in again on the configured source to refresh usage.";
+
+    fn badge_of(row: &Value) -> Value {
+        row.get("badge").cloned().unwrap_or(Value::Null)
+    }
+
+    #[tokio::test]
+    async fn the_refusal_goes_with_the_key_that_left_the_store() {
+        let mut rig = RefusalRig::new();
+        let refused = rig.refused().await;
+        assert_eq!(badge_of(&refused), json!("New key needed"), "{refused}");
+        rig.set(|held| held.candidates = Vec::new());
+        let gone = rig.collect().await;
+        assert_eq!(badge_of(&gone), Value::Null, "{gone}");
+        assert_ne!(gone["message"], json!(REFUSED_KEY_WORDS), "{gone}");
+        rig.restart();
+        rig.set(|_| {});
+        let restarted = rig.collect().await;
+        assert_eq!(badge_of(&restarted), Value::Null, "{restarted}");
+
+        let neighbour = RefusalRig::new();
+        neighbour.set(|held| held.candidates = Vec::new());
+        let never = neighbour.collect().await;
+        assert_eq!(badge_of(&never), Value::Null, "{never}");
+    }
+
+    #[tokio::test]
+    async fn the_refusal_goes_with_the_identity_it_belongs_to() {
+        let rig = RefusalRig::new();
+        let refused = rig.refused().await;
+        assert_eq!(badge_of(&refused), json!("New key needed"), "{refused}");
+        rig.set(|held| {
+            held.candidates = vec![a_candidate("3", "discover", "7")];
+            let now = held.now;
+            held.replies.insert("3".repeat(64), a_reading(now));
+        });
+        let other = rig.collect().await;
+        assert_eq!(badge_of(&other), Value::Null, "{other}");
+        assert_ne!(other["message"], json!(REFUSED_KEY_WORDS), "{other}");
+
+        let neighbour = RefusalRig::new();
+        neighbour.set(|held| {
+            held.candidates = vec![a_candidate("3", "discover", "7")];
+            let now = held.now;
+            held.replies.insert("3".repeat(64), a_reading(now));
+        });
+        let never = neighbour.collect().await;
+        assert_eq!(badge_of(&never), Value::Null, "{never}");
+    }
+
+    #[tokio::test]
+    async fn a_new_revision_with_no_answer_drops_the_refusal() {
+        let rig = RefusalRig::new();
+        let refused = rig.refused().await;
+        assert_eq!(badge_of(&refused), json!("New key needed"), "{refused}");
+        rig.set(|held| {
+            held.candidates = vec![a_candidate("1", "aac-key:2e034ec2", "5")];
+            held.replies.clear();
+        });
+        let silent = rig.collect().await;
+        assert_eq!(badge_of(&silent), Value::Null, "{silent}");
+        assert_ne!(silent["message"], json!(REFUSED_KEY_WORDS), "{silent}");
+
+        let neighbour = RefusalRig::new();
+        let refused = neighbour.refused().await;
+        assert_eq!(badge_of(&refused), json!("New key needed"), "{refused}");
+        neighbour.set(|held| {
+            held.candidates = vec![a_candidate("1", "aac-key:2e034ec2", "5")];
+            held.replies
+                .insert("1".repeat(64), answer_with_code("provider_error"));
+        });
+        let answered = neighbour.collect().await;
+        assert_eq!(badge_of(&answered), Value::Null, "{answered}");
+    }
+
+    #[tokio::test]
+    async fn the_same_key_keeps_the_refusal_until_it_is_answered_or_named() {
+        let rig = RefusalRig::new();
+        let refused = rig.refused().await;
+        assert_eq!(badge_of(&refused), json!("New key needed"), "{refused}");
+        rig.set(|held| {
+            held.replies
+                .insert("1".repeat(64), answer_with_code("provider_error"));
+        });
+        let timed_out = rig.collect().await;
+        assert_eq!(badge_of(&timed_out), json!("New key needed"), "{timed_out}");
+        assert_eq!(
+            timed_out["message"],
+            json!(REFUSED_KEY_WORDS),
+            "{timed_out}"
+        );
+        rig.set(|held| {
+            held.replies
+                .insert("1".repeat(64), answer_with_code("rate_limited"));
+        });
+        let limited = rig.collect().await;
+        assert_eq!(
+            badge_of(&limited),
+            Value::Null,
+            "a rate limit names its own cause: {limited}"
+        );
+        rig.set(|held| {
+            held.replies
+                .insert("1".repeat(64), answer_with_code("provider_error"));
+        });
+        let back = rig.collect().await;
+        assert_eq!(badge_of(&back), json!("New key needed"), "{back}");
+        assert_eq!(back["message"], json!(REFUSED_KEY_WORDS), "{back}");
+
+        let sign_in = RefusalRig::new();
+        sign_in.set(|held| {
+            held.replies
+                .insert("1".repeat(64), answer_with_code("needs_sign_in"));
+        });
+        let asked = sign_in.collect().await;
+        assert_eq!(badge_of(&asked), Value::Null, "{asked}");
+        assert_eq!(asked["message"], json!(SIGN_IN_WORDS), "{asked}");
+    }
+
+    #[tokio::test]
+    async fn a_refused_key_then_a_limit_says_the_limit_and_asks_for_no_sign_in() {
+        for code in ["rate_limited", "inactive_subscription"] {
+            let rig = RefusalRig::new();
+            let refused = rig.refused().await;
+            assert_eq!(badge_of(&refused), json!("New key needed"), "{refused}");
+            rig.set(|held| {
+                held.replies.insert("1".repeat(64), answer_with_code(code));
+            });
+            let answered = rig.collect().await;
+            assert_eq!(
+                answered["status"],
+                json!("unavailable"),
+                "{code} names its own cause: {answered}"
+            );
+            assert_eq!(badge_of(&answered), Value::Null, "{code}: {answered}");
+            assert_eq!(
+                answered["message"],
+                json!(aac_core::usage_words::answer_sentence(code).expect("a sentence")),
+                "{code}: {answered}"
+            );
+        }
+
+        let rig = RefusalRig::new();
+        let refused = rig.refused().await;
+        assert_eq!(badge_of(&refused), json!("New key needed"), "{refused}");
+        rig.set(|held| {
+            held.replies
+                .insert("1".repeat(64), answer_with_code("provider_error"));
+        });
+        let timed_out = rig.collect().await;
+        assert_eq!(
+            timed_out["status"],
+            json!("needs_sign_in"),
+            "the key is still refused: {timed_out}"
+        );
+        assert_eq!(badge_of(&timed_out), json!("New key needed"), "{timed_out}");
+
+        let sign_in = RefusalRig::new();
+        sign_in.set(|held| {
+            held.replies
+                .insert("1".repeat(64), answer_with_code("no_browser_cookie"));
+        });
+        let cookie = sign_in.collect().await;
+        assert_eq!(cookie["status"], json!("needs_sign_in"), "{cookie}");
+        assert_eq!(badge_of(&cookie), Value::Null, "{cookie}");
+    }
+
+    #[tokio::test]
+    async fn an_older_saved_state_without_a_revision_loses_the_word_once() {
+        let mut rig = RefusalRig::new();
+        let refused = rig.refused().await;
+        assert_eq!(badge_of(&refused), json!("New key needed"), "{refused}");
+        let (path, mut value) = rig.saved();
+        assert_eq!(
+            value["refusedCredentialRevision"].as_str().map(str::len),
+            Some(64),
+            "the saved state carries the revision"
+        );
+        value
+            .as_object_mut()
+            .expect("object")
+            .remove("refusedCredentialRevision");
+        std::fs::write(&path, serde_json::to_vec(&value).expect("bytes")).expect("write");
+        rig.restart();
+        let old = rig.peek();
+        assert_eq!(badge_of(&old), Value::Null, "{old}");
+        assert_eq!(old["message"], json!(SIGN_IN_WORDS), "{old}");
+        let again = rig.refused().await;
+        assert_eq!(badge_of(&again), json!("New key needed"), "{again}");
+
+        let mut kept = RefusalRig::new();
+        let refused = kept.refused().await;
+        assert_eq!(badge_of(&refused), json!("New key needed"), "{refused}");
+        kept.restart();
+        let after = kept.peek();
+        assert_eq!(
+            badge_of(&after),
+            json!("New key needed"),
+            "the revision is kept: {after}"
         );
     }
 }
