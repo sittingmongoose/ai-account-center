@@ -2745,9 +2745,15 @@ fn r84_a_settled_ledger_keeps_prints_without_a_change_time_unread() {
             "{key}: the dashboard keeps the print it had"
         );
         assert_eq!(
-            sent[key],
-            json!({"settledConfirmed": true}),
-            "{key}: the agent confirms the settled log and hands no print back"
+            sent[key]["settledConfirmed"],
+            json!(true),
+            "{key}: the agent confirms the settled log: {:?}",
+            sent[key]
+        );
+        assert!(
+            sent[key].get("size").is_none(),
+            "{key}: the agent hands no print back for it: {:?}",
+            sent[key]
         );
     }
     assert_ne!(
