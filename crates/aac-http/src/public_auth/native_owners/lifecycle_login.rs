@@ -186,7 +186,7 @@ impl Flow {
                         super::lifecycle_keys::key_binding(&resolved.source, source)
                     });
                 if expected.is_none() {
-                    return Err(ErrorCode::WriteFailed);
+                    return Err(ErrorCode::SignInUnconfirmed);
                 }
                 let computer = Selector::usage("mac", Some(alias));
                 let email = agents
@@ -200,10 +200,10 @@ impl Flow {
                     )
                     .await
                     .and_then(|reply| reply["email"].as_str().map(str::to_owned))
-                    .ok_or(ErrorCode::WriteFailed)?;
+                    .ok_or(ErrorCode::SignInUnconfirmed)?;
                 let email = email.trim();
                 if !signin_callbacks::muse_email_valid(email) {
-                    return Err(ErrorCode::WriteFailed);
+                    return Err(ErrorCode::SignInUnconfirmed);
                 }
                 Ok(json!({"accountId":source.id,"email":email,"plan":null}))
             }

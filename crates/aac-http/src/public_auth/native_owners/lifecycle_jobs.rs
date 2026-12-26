@@ -1016,6 +1016,19 @@ exit 1
                 (job.state, job.error.map(|error| error.code))
             }
 
+            async fn cancel_and_words(&self, id: &str) -> (String, String, String) {
+                let reply = self.jobs.cancel(&self.native, id.to_owned(), true).await;
+                assert_eq!(reply.status(), 200);
+                let bytes = axum::body::to_bytes(reply.into_body(), 65_536)
+                    .await
+                    .unwrap();
+                let job: DashboardSignInJob = serde_json::from_slice(&bytes).unwrap();
+                match job.error {
+                    Some(error) => (job.state, error.code, error.message),
+                    None => (job.state, String::new(), String::new()),
+                }
+            }
+
             async fn next(&mut self, id: &str) -> (String, Option<String>) {
                 loop {
                     let event = tokio::time::timeout(Duration::from_secs(60), self.events.recv())
@@ -1260,16 +1273,32 @@ exit 1
         }
 
         #[tokio::test(flavor = "multi_thread")]
-        async fn a_cancel_as_muses_own_tool_finishes_is_not_reported_as_cancelled() {
+        async fn a_cancel_as_muses_own_tool_finishes_says_what_the_tool_holds() {
             let mut door = FrontDoor::open();
             std::fs::write(door.package.path().join("succeeds-anyway"), "").unwrap();
             let flow = door.muse_flow().await;
             let id = door.start_flow(flow).await;
             assert_eq!(door.next(&id).await, ("waiting".into(), None));
 
-            let answer = door.cancel(&id).await;
+            let (state, code, message) = door.cancel_and_words(&id).await;
 
-            assert_eq!(state(&answer), ("failed", Some("write_failed")));
+            assert_eq!(
+                (state.as_str(), code.as_str()),
+                ("failed", "sign_in_unconfirmed"),
+                "{message}"
+            );
+            assert!(
+                message.contains("has replaced the login on fixture-mac.invalid"),
+                "the tool holds the new login: {message}"
+            );
+            assert!(
+                message.contains("could not confirm whose it is"),
+                "AAC could not confirm whose it is: {message}"
+            );
+            assert!(
+                !message.contains("Nothing was changed"),
+                "nothing was changed is untrue here: {message}"
+            );
         }
 
         #[tokio::test(flavor = "multi_thread")]

@@ -1350,8 +1350,8 @@ mod tests {
         (answers.remove(0), answers.remove(0))
     }
 
-    const REPLACE_IN_SETTINGS: &str =
-        "The provider no longer accepts this key; replace it in Settings.";
+    const REPLACE_ON_ACCOUNT: &str =
+        "The provider no longer accepts this key; replace it on this account.";
     const REPLACE_IN_OPENCODE: &str =
         "The provider no longer accepts the key saved in OpenCode; replace it there.";
 
@@ -1366,10 +1366,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn rev1_d2_the_refused_settings_key_says_replace_it_in_settings_and_the_found_key_reads()
-    {
+    async fn rev1_d2_the_refused_settings_key_says_replace_it_on_the_account_and_the_found_key_reads()
+     {
         let (found, added) = rows_after_a_new_key("d").await;
         assert_eq!(found["status"], "ok", "{found}");
-        assert_eq!(added["message"], REPLACE_IN_SETTINGS, "{added}");
+        assert_eq!(added["message"], REPLACE_ON_ACCOUNT, "{added}");
     }
 }
