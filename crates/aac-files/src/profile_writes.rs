@@ -558,6 +558,18 @@ pub struct ProcessMark {
     pub boot_id: Option<String>,
 }
 
+/// What this computer can say about the program a mark was taken of.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Whereabouts {
+    /// The recorded program, surely: its number, its start time and the boot it ran in.
+    TheProgram,
+    /// Not that program: it has ended, or another one holds its number now.
+    NotTheProgram,
+    /// This computer cannot tell: the number has a program, and the record is too old or too
+    /// unreadable to name it.
+    CannotTell,
+}
+
 impl ProcessMark {
     /// The mark of the program that has number `pid` now.
     pub fn of(pid: u32) -> Self {
@@ -568,17 +580,23 @@ impl ProcessMark {
         }
     }
 
-    /// Whether the program this mark was taken of still runs. A mark that cannot be told apart
-    /// from the program holding its number now answers yes, so nothing is ended on a guess.
-    pub fn still_runs(&self) -> bool {
+    /// Which program holds this mark's number now, as far as this computer can say. A record too
+    /// old to name the program is `CannotTell`, never the program: ending a group is decided on
+    /// `TheProgram` alone, waiting and holding a job on everything but `NotTheProgram`.
+    pub fn whereabouts(&self) -> Whereabouts {
         if !i32::try_from(self.pid).is_ok_and(|pid| pid > 0) || crate::process::is_dead(self.pid) {
-            return false;
+            return Whereabouts::NotTheProgram;
         }
         let now = Self::of(self.pid);
+        if let (Some(recorded), Some(current)) = (&self.boot_id, &now.boot_id)
+            && recorded != current
+        {
+            return Whereabouts::NotTheProgram;
+        }
         match (&self.process_start, &now.process_start) {
-            (Some(recorded), Some(current)) => recorded == current && self.boot_id == now.boot_id,
-            (Some(_), None) => false,
-            (None, _) => self.boot_id == now.boot_id,
+            (Some(recorded), Some(current)) if recorded == current => Whereabouts::TheProgram,
+            (Some(_), Some(_)) => Whereabouts::NotTheProgram,
+            _ => Whereabouts::CannotTell,
         }
     }
 }
@@ -1913,21 +1931,24 @@ mod tests {
             mark.process_start.is_some(),
             "the mark of a Mac program carries its start time"
         );
-        assert!(
-            mark.still_runs(),
-            "the mark of a running program still runs"
+        assert_eq!(
+            mark.whereabouts(),
+            Whereabouts::TheProgram,
+            "the mark of a running program is that program"
         );
         let mut moved = mark.clone();
         moved.process_start = Some("1.000001".to_owned());
-        assert!(
-            !moved.still_runs(),
+        assert_eq!(
+            moved.whereabouts(),
+            Whereabouts::NotTheProgram,
             "a start time that differs is another program in this number"
         );
         let mut older = mark.clone();
         older.process_start = None;
-        assert!(
-            older.still_runs(),
-            "a mark from before the update cannot prove the program ended"
+        assert_eq!(
+            older.whereabouts(),
+            Whereabouts::CannotTell,
+            "a mark from before the update cannot say which program holds the number"
         );
         let _ = child.kill();
         let _ = child.wait();

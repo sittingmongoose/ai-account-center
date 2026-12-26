@@ -13,6 +13,7 @@ use crate::signin_session::journal::{Entry, Journal};
 use crate::signin_session::process::{self, Command};
 use aac_core::{Cause, Failure, UtcMs};
 use aac_files::profile_writes::ProcessMark;
+use aac_files::profile_writes::Whereabouts;
 use aac_protocol::{Control, Event, PROTOCOL_VERSION, Request};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -430,6 +431,7 @@ fn kill_and_verify(journal: &Journal, entry: &Entry) {
     use crate::signin_session::process::{
         STOP_ANSWER, group_alive, group_names_the_job, signal_group,
     };
+    use aac_files::profile_writes::Whereabouts;
     let mut current = entry.clone();
     let wait_until = std::time::Instant::now() + std::time::Duration::from_millis(1_000);
     while current.relay.is_none() && std::time::Instant::now() < wait_until {
@@ -441,7 +443,7 @@ fn kill_and_verify(journal: &Journal, entry: &Entry) {
     let Some(relay) = current.relay.clone() else {
         return;
     };
-    let running = relay.still_runs();
+    let running = relay.whereabouts() != Whereabouts::NotTheProgram;
     let cli = current.cli.clone().or_else(|| {
         running
             .then(|| linux_children(relay.pid).into_iter().next())
@@ -452,7 +454,7 @@ fn kill_and_verify(journal: &Journal, entry: &Entry) {
         super::journal::job_of(&current)
             .is_some_and(|job| group_names_the_job(pid, journal.root(), &job))
     };
-    if ours(relay.pid) || relay.still_runs() {
+    if ours(relay.pid) || relay.whereabouts() == Whereabouts::TheProgram {
         signal_group(relay.pid, nix::sys::signal::Signal::SIGTERM);
         let deadline = std::time::Instant::now() + STOP_ANSWER;
         while group_alive(relay.pid) && std::time::Instant::now() < deadline {
@@ -467,10 +469,12 @@ fn kill_and_verify(journal: &Journal, entry: &Entry) {
         }
     }
     if let Some(cli) = cli {
-        if ours(cli.pid) || cli.still_runs() {
+        if ours(cli.pid) || cli.whereabouts() == Whereabouts::TheProgram {
             signal_group(cli.pid, nix::sys::signal::Signal::SIGKILL);
             let deadline = std::time::Instant::now() + std::time::Duration::from_millis(500);
-            while cli.still_runs() && std::time::Instant::now() < deadline {
+            while cli.whereabouts() != Whereabouts::NotTheProgram
+                && std::time::Instant::now() < deadline
+            {
                 std::thread::sleep(std::time::Duration::from_millis(50));
             }
         }
@@ -496,6 +500,15 @@ fn linux_children(_pid: u32) -> Vec<u32> {
     Vec::new()
 }
 
+fn holds_the_provider(entry: &Entry) -> bool {
+    entry
+        .front_door
+        .as_ref()
+        .filter(|_| entry.install_pending)
+        .or(Some(&entry.owner))
+        .is_some_and(|owner| owner.whereabouts() == Whereabouts::TheProgram)
+}
+
 /// Run one interactive session, journaling every state change and forwarding each job
 /// snapshot on `progress`. Returns the terminal value and whether a cancel/transport stop
 /// ended it (the protocol then emits `cancelled`).
@@ -516,6 +529,7 @@ pub async fn run_session(
     if let Some(same) = running
         .iter()
         .find(|entry| entry.job["provider"].as_str() == Some(spec.provider.as_str()))
+        && holds_the_provider(same)
     {
         return Ok((
             json!({"conflict": {"code": "job_running", "jobId": same.job["id"]}}),

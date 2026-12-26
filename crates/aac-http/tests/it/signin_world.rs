@@ -261,6 +261,12 @@ impl Launch {
         })
         .await;
         tokio::spawn(async move { while let Ok(Some(_)) = lines.next_line().await {} });
+        tokio::spawn(async move {
+            if let Some(pipe) = &mut errors {
+                let mut said = String::new();
+                let _ = tokio::io::AsyncReadExt::read_to_string(pipe, &mut said).await;
+            }
+        });
 
         let base = format!("http://127.0.0.1:{port}");
         let client = Client::builder().no_proxy().timeout(LIMIT).build().unwrap();

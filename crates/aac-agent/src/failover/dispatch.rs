@@ -577,6 +577,27 @@ fn login_presence_uses_fixed_locations_and_the_recorded_change_date() {
     assert!(omp["changedAt"].is_null());
 }
 
+fn sorted_selectors(field: &Value) -> Option<Value> {
+    let listed = field.as_array()?;
+    let valid: BTreeSet<&str> = listed
+        .iter()
+        .filter_map(Value::as_str)
+        .filter(|s| {
+            *s == "*"
+                || matches(r"\A[A-Za-z0-9][A-Za-z0-9_.@-]{0,62}:\*\z", s)
+                || matches(r"\A[A-Za-z0-9][A-Za-z0-9:_.@-]{0,159}\z", s)
+        })
+        .collect();
+    if valid.is_empty() {
+        return None;
+    }
+    Some(if valid.len() > 128 {
+        json!(["*"])
+    } else {
+        json!(valid)
+    })
+}
+
 fn unread(raw: &Value, selectors: &Value, platform: &str) -> bool {
     raw["failed"] == true
         || raw["incompleteSelectors"]
@@ -752,40 +773,9 @@ pub(crate) async fn execute(request: &Value, adapter: &mut impl Adapter, now: i6
                 out["signInNeededSelectors"] = json!(valid);
             }
         }
-        if let Some(incomplete) = before["incompleteSelectors"].as_array() {
-            let valid: BTreeSet<_> = incomplete
-                .iter()
-                .filter_map(Value::as_str)
-                .filter(|s| {
-                    *s == "*"
-                        || matches(r"\A[A-Za-z0-9][A-Za-z0-9_.@-]{0,62}:\*\z", s)
-                        || matches(r"\A[A-Za-z0-9][A-Za-z0-9:_.@-]{0,159}\z", s)
-                })
-                .collect();
-            if !valid.is_empty() {
-                out["incompleteSelectors"] = if valid.len() > 128 {
-                    json!(["*"])
-                } else {
-                    json!(valid)
-                };
-            }
-        }
-        if let Some(unconfirmed) = before["unconfirmedSelectors"].as_array() {
-            let valid: BTreeSet<_> = unconfirmed
-                .iter()
-                .filter_map(Value::as_str)
-                .filter(|s| {
-                    *s == "*"
-                        || matches(r"\A[A-Za-z0-9][A-Za-z0-9_.@-]{0,62}:\*\z", s)
-                        || matches(r"\A[A-Za-z0-9][A-Za-z0-9:_.@-]{0,159}\z", s)
-                })
-                .collect();
-            if !valid.is_empty() {
-                out["unconfirmedSelectors"] = if valid.len() > 128 {
-                    json!(["*"])
-                } else {
-                    json!(valid)
-                };
+        for field in ["incompleteSelectors", "unconfirmedSelectors"] {
+            if let Some(listed) = sorted_selectors(&before[field]) {
+                out[field] = listed;
             }
         }
         if before["failed"] == true {

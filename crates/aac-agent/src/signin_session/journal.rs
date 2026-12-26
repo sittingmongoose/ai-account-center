@@ -8,7 +8,7 @@
 
 use crate::signin_session::jobs::{ErrorCode, State, restarted_placeholder, valid_job_id};
 use aac_core::{Cause, Failure};
-use aac_files::profile_writes::ProcessMark;
+use aac_files::profile_writes::{ProcessMark, Whereabouts};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -266,7 +266,7 @@ impl Journal {
             } else {
                 Some(&entry.owner)
             };
-            if owner.is_some_and(ProcessMark::still_runs) {
+            if owner.is_some_and(|owner| owner.whereabouts() != Whereabouts::NotTheProgram) {
                 continue;
             }
             kill_stray(&self.root, &entry);
@@ -396,7 +396,7 @@ fn kill_stray(root: &Path, entry: &Entry) {
                 .is_some_and(|job| group_names_the_job(pid, root, job))
         };
         if let Some(relay) = entry.relay.as_ref()
-            && (relay.still_runs() || ours(relay.pid))
+            && (relay.whereabouts() == Whereabouts::TheProgram || ours(relay.pid))
         {
             signal_group(
                 relay.pid,
@@ -408,7 +408,7 @@ fn kill_stray(root: &Path, entry: &Entry) {
             );
         }
         if let Some(cli) = entry.cli.as_ref()
-            && (cli.still_runs() || ours(cli.pid))
+            && (cli.whereabouts() == Whereabouts::TheProgram || ours(cli.pid))
         {
             signal_group(cli.pid, nix::sys::signal::Signal::SIGKILL);
         }
@@ -545,7 +545,7 @@ mod tests {
         stray.relay = Some(member.mark);
         kill_stray(dir.path(), &stray);
 
-        let left_running = still_runs_after(member.pid, std::time::Duration::from_secs(5));
+        let left_running = alive_after(member.pid, std::time::Duration::from_secs(5));
         if left_running {
             crate::signin_session::process::signal_group(
                 member.group,
@@ -582,7 +582,7 @@ mod tests {
         stray.relay = Some(member.mark);
         kill_stray(dir.path(), &stray);
 
-        let left_running = still_runs_after(member.pid, std::time::Duration::from_millis(500));
+        let left_running = alive_after(member.pid, std::time::Duration::from_millis(500));
         crate::signin_session::process::signal_group(
             member.group,
             nix::sys::signal::Signal::SIGKILL,
@@ -610,7 +610,7 @@ mod tests {
         stray.relay = Some(member.mark);
         kill_stray(dir.path(), &stray);
 
-        let left_running = still_runs_after(member.pid, std::time::Duration::from_millis(500));
+        let left_running = alive_after(member.pid, std::time::Duration::from_millis(500));
         crate::signin_session::process::signal_group(
             member.group,
             nix::sys::signal::Signal::SIGKILL,
@@ -633,7 +633,7 @@ mod tests {
     #[cfg(target_os = "linux")]
     fn a_crashed_agents_muse_sign_in_is_ended_while_its_recorded_program_runs_cases() {
         let dir = private_dir();
-        let (mark, pid, mut child) = a_program_that_still_runs();
+        let (mark, pid, mut child) = a_program_that_runs();
         let mut stray = entry("job_0123456789abcdef", "waiting", std::process::id(), None);
         stray.job["provider"] = json!("muse");
         stray.relay = Some(mark);
@@ -659,7 +659,7 @@ mod tests {
     }
 
     #[cfg(target_os = "linux")]
-    fn a_program_that_still_runs() -> (ProcessMark, u32, std::process::Child) {
+    fn a_program_that_runs() -> (ProcessMark, u32, std::process::Child) {
         use std::os::unix::process::CommandExt;
         let child = std::process::Command::new("/bin/sleep")
             .arg("120")
@@ -713,19 +713,21 @@ mod tests {
         }
         let pid = member.expect("the recorded program's group still holds a program");
         assert!(
-            still_runs_after(pid, std::time::Duration::ZERO),
+            alive_after(pid, std::time::Duration::ZERO),
             "the rest of the group runs after its first program ended: {pid}"
         );
         GroupMember { pid, group, mark }
     }
 
     #[cfg(target_os = "linux")]
-    fn still_runs_after(pid: u32, within: std::time::Duration) -> bool {
+    fn alive_after(pid: u32, within: std::time::Duration) -> bool {
         let deadline = std::time::Instant::now() + within;
-        while ProcessMark::of(pid).still_runs() && std::time::Instant::now() < deadline {
+        while ProcessMark::of(pid).whereabouts() == Whereabouts::TheProgram
+            && std::time::Instant::now() < deadline
+        {
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
-        ProcessMark::of(pid).still_runs()
+        ProcessMark::of(pid).whereabouts() == Whereabouts::TheProgram
     }
 
     #[test]
@@ -1203,7 +1205,7 @@ mod tests {
         stray.relay = Some(a_mark_with_no_start_time(member.pid));
         kill_stray(dir.path(), &stray);
 
-        let left_running = still_runs_after(member.pid, std::time::Duration::from_secs(5));
+        let left_running = alive_after(member.pid, std::time::Duration::from_secs(5));
         if left_running {
             crate::signin_session::process::signal_group(
                 member.group,

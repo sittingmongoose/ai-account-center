@@ -528,7 +528,7 @@ pub fn group_alive(pgid: u32) -> bool {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
-    use aac_files::profile_writes::ProcessMark;
+    use aac_files::profile_writes::{ProcessMark, Whereabouts};
 
     #[test]
     fn decoder_buffers_split_code_points() {
@@ -664,8 +664,9 @@ mod tests {
         }
         let sleep_pid = sleep_pid.expect("the shell wrote its sleep pid");
         let mut leftover = CliGroupOnFailure::new(sleep_pid);
-        assert!(
-            ProcessMark::of(sleep_pid).still_runs(),
+        assert_eq!(
+            ProcessMark::of(sleep_pid).whereabouts(),
+            Whereabouts::TheProgram,
             "the sleep is running before the kill: {sleep_pid}"
         );
         #[cfg(target_os = "linux")]
@@ -697,11 +698,13 @@ mod tests {
         }
         assert!(exit.is_some(), "relay did not exit after kill");
         let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(30);
-        while ProcessMark::of(sleep_pid).still_runs() && tokio::time::Instant::now() < deadline {
+        while ProcessMark::of(sleep_pid).whereabouts() == Whereabouts::TheProgram
+            && tokio::time::Instant::now() < deadline
+        {
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
         assert!(
-            !ProcessMark::of(sleep_pid).still_runs(),
+            ProcessMark::of(sleep_pid).whereabouts() == Whereabouts::NotTheProgram,
             "the sleep outlived the group kill: {sleep_pid} still running"
         );
         leftover.disarm();

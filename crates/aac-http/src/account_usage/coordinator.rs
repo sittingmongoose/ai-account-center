@@ -5301,4 +5301,186 @@ mod tests {
             "an older agent after a newer one: {row}"
         );
     }
+
+    #[tokio::test]
+    async fn a_login_the_tool_did_not_confirm_leaves_the_sources_row_without_numbers() {
+        #[derive(Default)]
+        struct Fixture {
+            now: f64,
+            inventories: HashMap<String, Value>,
+            collects: HashMap<String, Value>,
+        }
+        struct Deps(Arc<Mutex<Fixture>>);
+        impl FailoverDeps for Deps {
+            fn transport<'a>(
+                &'a self,
+                _host: &'a UsageHost,
+                request: &'a Value,
+            ) -> Pin<Box<dyn Future<Output = Result<Value, ()>> + Send + 'a>> {
+                let state = Arc::clone(&self.0);
+                let request = request.clone();
+                Box::pin(async move {
+                    let s = state.lock().unwrap_or_else(|e| e.into_inner());
+                    let provider = request["provider"].as_str().unwrap_or("").to_owned();
+                    let reply = if request["action"] == "inventory" {
+                        s.inventories.get(&provider).cloned()
+                    } else {
+                        s.collects.get(&provider).cloned()
+                    };
+                    let mut reply = reply.unwrap_or_else(
+                        || json!({"version":1,"action":"inventory","candidates":[]}),
+                    );
+                    if request["action"] == "collect" && reply.get("candidate").is_none() {
+                        reply["candidate"] = request["candidate"].clone();
+                    }
+                    Ok(reply)
+                })
+            }
+            fn hosts<'a>(&'a self) -> Pin<Box<dyn Future<Output = Vec<UsageHost>> + Send + 'a>> {
+                Box::pin(async { Vec::new() })
+            }
+            fn now(&self) -> f64 {
+                self.0.lock().unwrap_or_else(|e| e.into_inner()).now
+            }
+        }
+
+        let dir = tempfile::tempdir().expect("account root");
+        let start = 1_796_220_000_000_i64;
+        let at = aac_num::ecma::to_iso_string(start).expect("iso");
+        let confirmed = json!({"version":1,"action":"inventory","candidates":[{
+            "locator": "1".repeat(64),
+            "selectors": ["discover"],
+            "revision": "2".repeat(64),
+            "identity": {"kind": "antigravity-subject", "key": "a".repeat(64)},
+            "email": "person@example.test"
+        }]});
+        let unconfirmed = json!({"version":1,"action":"inventory","candidates":[],"unconfirmedSelectors":["discover"]});
+        let missing = json!({"version":1,"action":"inventory","candidates":[]});
+        let incomplete = json!({"version":1,"action":"inventory","candidates":[],"incompleteSelectors":["discover"]});
+        let reading = json!({"version":1,"action":"collect","sample":{
+            "status": "ok", "email": "person@example.test", "sampledAt": at, "fetchedAt": at,
+            "windows": [{
+                "key": "gemini-5h", "label": "5-Hour Limit Remaining",
+                "usedPercent": 25.0, "remainingPercent": 75.0,
+                "resetAt": at, "windowMinutes": 300
+            }]
+        }});
+        let other_reading = json!({"version":1,"action":"collect","sample":{
+            "status": "ok", "sampledAt": at, "fetchedAt": at,
+            "windows": [{"key": "five_hour", "label": "5-hour", "usedPercent": 31.0}]
+        }});
+        let state = Arc::new(Mutex::new(Fixture {
+            now: start as f64,
+            inventories: HashMap::from([
+                ("antigravity".to_owned(), confirmed),
+                (
+                    "zai".to_owned(),
+                    json!({"version":1,"action":"inventory","candidates":[{
+                        "locator": "4".repeat(64),
+                        "selectors": ["discover"],
+                        "revision": "2".repeat(64),
+                        "identity": {"kind": "zai-credential", "key": "b".repeat(64)},
+                        "email": null,
+                        "plan": null
+                    }]}),
+                ),
+            ]),
+            collects: HashMap::from([
+                ("antigravity".to_owned(), reading),
+                ("zai".to_owned(), other_reading),
+            ]),
+        }));
+        let coordinator =
+            FailoverCoordinator::new(Arc::new(Deps(state.clone())), collection_owners());
+        let source = crate::account_usage::sources::Source {
+            id: "antigravity:usage".into(),
+            provider: "antigravity".into(),
+            platform: "ubuntu".into(),
+            ssh_host: None,
+            label: None,
+            email: None,
+            credential: crate::account_usage::sources::Credential::Discover,
+            created_at: None,
+            created_by: Some("migration".into()),
+            discovered_key: None,
+        };
+        let template =
+            crate::account_usage::rows::additional(&source, "ubuntu", "This computer", None);
+        let target = UsageFailoverTarget {
+            account_id: "antigravity:usage".into(),
+            provider: "antigravity".into(),
+            ccs_dir: dir.path().to_owned(),
+            binding: r#"["antigravity:usage","antigravity","ubuntu",null,{"kind":"discover"}]"#
+                .into(),
+            primary_sources: vec![PrimarySource {
+                host: UsageHost {
+                    host: "ubuntu".into(),
+                    platform: "ubuntu".into(),
+                    ssh_host: None,
+                },
+                selector: "discover".into(),
+                claude_profile: None,
+            }],
+            claude_desktop_cadence: false,
+            expected_email: None,
+            expected_identity: None,
+        };
+        let other = UsageFailoverTarget {
+            account_id: "zai:usage".into(),
+            provider: "zai".into(),
+            ccs_dir: dir.path().to_owned(),
+            binding: r#"["zai:usage","zai","ubuntu",null,{"kind":"discover"}]"#.into(),
+            primary_sources: vec![PrimarySource {
+                host: UsageHost {
+                    host: "ubuntu".into(),
+                    platform: "ubuntu".into(),
+                    ssh_host: None,
+                },
+                selector: "discover".into(),
+                claude_profile: None,
+            }],
+            claude_desktop_cadence: false,
+            expected_email: None,
+            expected_identity: None,
+        };
+        let other_template = json!({
+            "id": "zai:usage", "provider": "zai", "platform": "ubuntu",
+            "status": "unavailable", "email": null, "windows": []
+        });
+
+        let other_first = coordinator.collect(&other, &other_template).await;
+        assert_eq!(
+            other_first["windows"][0]["usedPercent"], 31.0,
+            "another account's row reads its own numbers: {other_first}"
+        );
+
+        for (field, answer) in [
+            ("unconfirmed", unconfirmed),
+            ("incomplete", incomplete),
+            ("missing", missing),
+        ] {
+            {
+                let mut s = state.lock().unwrap_or_else(|e| e.into_inner());
+                s.now += 15 * 60_000.0;
+                s.inventories.insert("antigravity".to_owned(), answer);
+            }
+            let row = coordinator.collect(&target, &template).await;
+            assert!(
+                row["windows"]
+                    .as_array()
+                    .is_none_or(|windows| windows.is_empty()),
+                "{field}: a login the tool did not confirm leaves no numbers in the row: {row}"
+            );
+            assert_ne!(
+                row["status"], "needs_sign_in",
+                "{field}: an unconfirmed login is not a signed-out one: {row}"
+            );
+            assert_eq!(row["status"], "unavailable", "{field}: {row}");
+            let other_row = coordinator.collect(&other, &other_template).await;
+            assert_eq!(
+                other_row["windows"][0]["usedPercent"], 31.0,
+                "{field}: another account's row is untouched: {other_row}"
+            );
+        }
+    }
 }
