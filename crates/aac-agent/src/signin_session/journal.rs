@@ -710,7 +710,9 @@ mod tests {
         }
     }
 
-    fn cancel_while_the_job_is_held(held_for: std::time::Duration) {
+    fn cancel_while_the_job_is_held(
+        held_for: std::time::Duration,
+    ) -> (Result<bool, Failure>, std::time::Duration) {
         let dir = private_dir();
         let journal = Journal::open(dir.path()).unwrap();
         let id = "job_0123456789abcdef";
@@ -736,25 +738,41 @@ mod tests {
         let answer = journal.request_cancel(id).map(|entry| entry.is_some());
         let waited = started.elapsed();
         println!("R1 held {held_for:?} waited {waited:?} answer {answer:?}");
-        assert!(
-            matches!(answer, Ok(true)),
-            "the cancel was not recorded after {waited:?}, the job held for {held_for:?}: {answer:?}"
-        );
+        (answer, waited)
     }
 
     #[test]
     fn r1_a_cancel_outlasts_a_job_held_for_one_and_a_half_seconds() {
-        cancel_while_the_job_is_held(std::time::Duration::from_millis(1500));
+        let held = std::time::Duration::from_millis(1500);
+        let (answer, waited) = cancel_while_the_job_is_held(held);
+        assert!(
+            matches!(answer, Ok(true)),
+            "the cancel was not recorded after {waited:?}, the job held for {held:?}: {answer:?}"
+        );
     }
 
     #[test]
     fn r1_a_cancel_outlasts_a_job_held_for_a_moment() {
-        cancel_while_the_job_is_held(std::time::Duration::from_millis(150));
+        let held = std::time::Duration::from_millis(150);
+        let (answer, waited) = cancel_while_the_job_is_held(held);
+        assert!(
+            matches!(answer, Ok(true)),
+            "the cancel was not recorded after {waited:?}, the job held for {held:?}: {answer:?}"
+        );
     }
 
     #[test]
     fn r1_how_long_a_cancel_waits_before_it_gives_up() {
-        cancel_while_the_job_is_held(std::time::Duration::from_secs(20));
+        let held = std::time::Duration::from_secs(20);
+        let (answer, waited) = cancel_while_the_job_is_held(held);
+        assert!(
+            !matches!(answer, Ok(true)),
+            "a job held for {held:?} still recorded the cancel: {answer:?}"
+        );
+        assert!(
+            waited >= CANCEL_WITHIN,
+            "the cancel gave up after {waited:?}, before its own limit of {CANCEL_WITHIN:?}"
+        );
     }
 
     #[test]
