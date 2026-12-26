@@ -865,14 +865,11 @@ mod tests {
         owners: &aac_files::registry::Owners,
         name: &str,
     ) -> aac_files::OwnedStore {
-        owners
-            .claim(
-                aac_files::registry::rows().unwrap(),
-                "account-keys",
-                root,
-                Some(name),
-            )
-            .unwrap()
+        let rows = aac_files::registry::rows().unwrap();
+        aac_files::wait_while_busy(std::time::Duration::from_secs(30), || {
+            owners.claim(&rows, "account-keys", root, Some(name))
+        })
+        .unwrap()
     }
 
     fn save_key(root: &Path, owners: &aac_files::registry::Owners) {
