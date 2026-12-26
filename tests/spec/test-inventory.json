@@ -4080,8 +4080,9 @@
     },
     {
       "file": "tests/unit/scripts/github/push-ci-workflow.test.ts",
-      "kind": "table",
+      "kind": "helper",
       "evidence": [
+        "helper",
         "table"
       ]
     },
