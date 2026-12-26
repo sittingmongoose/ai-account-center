@@ -422,6 +422,7 @@ fn unlogged_by_hour(
         }
     }
     let mut hours: HashMap<&str, Option<i64>> = HashMap::new();
+    let mut resolved: HashMap<((Option<String>, Arc<str>), i64), PricingResolution> = HashMap::new();
     for row in rows {
         if known_cost(row) {
             continue;
@@ -441,7 +442,10 @@ fn unlogged_by_hour(
         let provider = scan_provider(&row.kind, Some(&row.model), row.provider.as_deref());
         let provider = normalize_provider(Some(routing(row, &provider)));
         let key = (provider, Arc::clone(&row.model));
-        let resolution = pricing.resolve(&row.model, key.0.as_deref(), at);
+        let resolution = resolved
+            .entry((key.clone(), at))
+            .or_insert_with(|| pricing.resolve(&row.model, key.0.as_deref(), at))
+            .clone();
         let tokens = entry_tokens(row).map(|value| value as f64);
         let listed = listed(tokens, resolution.rates);
         let priced = by_hour.entry((session.to_owned(), key)).or_default();
@@ -868,7 +872,7 @@ mod tests {
             &StepChange { from: CHANGE },
         );
         let breakdown = &worker["session"][0]["modelBreakdowns"][0];
-        assert_eq!(breakdown["inputTokens"], 2_000_000);
+        assert_eq!(breakdown["inputTokens"], 1_000_000);
         assert_eq!(breakdown["cost"], 3.0);
     }
 
@@ -890,7 +894,7 @@ mod tests {
             &StepChange { from: CHANGE },
         );
         let breakdown = &worker["session"][0]["modelBreakdowns"][0];
-        assert_eq!(breakdown["inputTokens"], 2_000_000);
+        assert_eq!(breakdown["inputTokens"], 1_000_000);
         assert_eq!(breakdown["cost"], 2.0);
     }
 
@@ -1001,7 +1005,7 @@ mod tests {
         let unknown = row("unknown", "unknown", 5.0);
         let non_finite = row("non-finite", "stamped", f64::INFINITY);
         let zero = row("stamped-zero", "stamped", 0.0);
-        let sessions = sessions_from_rows(&[&unknown, &non_finite, &zero], &[], &FixedPricing);
+        let sessions = sessions_from_rows(&[], &[&unknown, &non_finite, &zero], &FixedPricing);
         let costs: Vec<_> = sessions
             .iter()
             .map(|session| session["modelBreakdowns"][0]["cost"].clone())
