@@ -387,6 +387,13 @@
       ]
     },
     {
+      "file": "crates/aac-agent/src/signin_session/verb.rs",
+      "kind": "safety",
+      "evidence": [
+        "safety"
+      ]
+    },
+    {
       "file": "crates/aac-agent/src/web_session/muse.rs",
       "kind": "safety",
       "evidence": [
