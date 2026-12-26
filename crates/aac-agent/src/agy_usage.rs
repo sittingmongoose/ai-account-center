@@ -1639,6 +1639,44 @@ usleep(5_000) while -d $dir && !-e $release;
     }
 
     #[test]
+    fn the_read_gives_agy_the_file_storage_setting_it_knows() {
+        let dir = must(tempfile::tempdir(), "create the agy fixture directory");
+        let home = dir.path().join("home");
+        let native = home.join(".gemini/antigravity-cli");
+        must(fs::create_dir_all(&native), "create the agy fixture home");
+        let written = serde_json::json!({
+            "auth_method": "consumer",
+            "id_token_email": "person@example.com",
+            "token": {
+                "access_token": "fixture-access",
+                "refresh_token": "fixture-refresh",
+                "token_type": "Bearer",
+                "expiry": "2026-12-03T10:00:00Z",
+                "expires_in": 3599
+            }
+        });
+        must(
+            fs::write(native.join("antigravity-oauth-token"), written.to_string()),
+            "write the login",
+        );
+        must(
+            fs::write(dir.path().join("ok.json"), ok_usage_json()),
+            "write the agy usage fixture",
+        );
+        let bin = fake_agy(
+            dir.path(),
+            "#!/bin/sh\n[ -n \"$AGY_CLI_FORCE_FILE_TOKEN_STORAGE\" ] || exit 9\nexec cat \"${0%/bin/agy}/ok.json\"\n",
+        );
+
+        let outcome = run_agy_usage_for_home(&home, Some(&bin), "fixture-access", None, 0, 30_000);
+
+        assert!(
+            matches!(outcome, AgyUsageOutcome::Ok { .. }),
+            "agy answers only when it was given the file storage setting it knows: {outcome:?}"
+        );
+    }
+
+    #[test]
     fn a_read_that_outlives_the_deadline_times_out() {
         let dir = must(tempfile::tempdir(), "create the agy fixture directory");
         let home = dir.path().join("home");
