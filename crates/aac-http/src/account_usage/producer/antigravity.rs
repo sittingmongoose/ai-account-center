@@ -689,7 +689,7 @@ pub(super) mod tests {
         let computers = Computers::new(&root, down());
         let key = super::identity_key(
             &root,
-            crate::account_usage::banked::IDENTITY_KIND,
+            crate::account_usage::banked::PROVIDER,
             &json!({
                 "kind": crate::account_usage::banked::IDENTITY_KIND,
                 "key": identity_key(EMAIL, SUBJECT)
@@ -745,6 +745,15 @@ pub(super) mod tests {
         assert_eq!(
             saved["saved"]["banked"]["readAtMs"], read_at,
             "a list keeps the time it was read: {saved}"
+        );
+        let account = identity_key(EMAIL, SUBJECT);
+        assert!(
+            !crate::account_usage::banked::due(&root, &account, read_at + 60_000),
+            "the round read the list, so a round inside the hour does not ask"
+        );
+        assert!(
+            crate::account_usage::banked::due(&root, &account, read_at + 3_600_000),
+            "after the hour the next round asks again"
         );
     }
 

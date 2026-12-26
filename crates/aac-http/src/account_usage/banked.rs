@@ -14,6 +14,8 @@ pub(crate) const SLOT: &str = "banked";
 pub(crate) const ROW_KEY: &str = "banked_resets";
 /// The identity kind an Antigravity account is saved under.
 pub(crate) const IDENTITY_KIND: &str = "antigravity-subject";
+/// The provider an Antigravity account's observation record is keyed by.
+pub(crate) const PROVIDER: &str = "antigravity";
 /// One read an hour for each account.
 pub(crate) const DUE_MS: i64 = 3_600_000;
 
@@ -107,7 +109,7 @@ fn record_name(root: &Path, identity_key: &str) -> String {
     let identity = json!({"kind": IDENTITY_KIND, "key": identity_key});
     format!(
         "{}.json",
-        super::producer::identity_key(root, IDENTITY_KIND, &identity)
+        super::producer::identity_key(root, PROVIDER, &identity)
     )
 }
 
