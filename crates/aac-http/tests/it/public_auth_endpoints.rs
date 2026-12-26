@@ -3048,17 +3048,19 @@ async fn a_page_stays_open_through_one_unreadable_config() {
     let cookie = srv.login(USERNAME, PASSWORD, Some(true)).await;
     let mut page = open_page(&srv, &cookie).await;
 
-    let saved = fs::read(state_file(&srv)).unwrap();
-    fs::write(state_file(&srv), b"not a state").unwrap();
+    let config = srv.root.join("config.yaml");
+    let saved = fs::read(&config).unwrap();
+    write_private(&config, "not a config");
+
     srv.auth.events().publish(DashboardEvent::StatusChanged {});
     match tokio::time::timeout(Duration::from_millis(900), page.next()).await {
         Err(_) => {}
         Ok(other) => {
-            panic!("the page was closed or answered while sign-in could not be checked: {other:?}")
+            panic!("the page was closed or answered while the config could not be read: {other:?}")
         }
     }
 
-    fs::write(state_file(&srv), &saved).unwrap();
+    write_private(&config, std::str::from_utf8(&saved).unwrap());
     page_is_open(
         &srv,
         &mut page,
