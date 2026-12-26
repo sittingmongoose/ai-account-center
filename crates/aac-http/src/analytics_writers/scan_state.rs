@@ -2617,21 +2617,20 @@ impl Change<'_, '_, '_> {
         rows: Vec<ScanRow>,
         srows: Vec<ScanRow>,
     ) {
-        let before = (cache.rows.len(), cache.srows.len());
         let added = !rows.is_empty() || !srows.is_empty();
         let mut window = Window::new(self.cutoff);
         cache.windowed = true;
-        cache
-            .rows
-            .retain(|row| retain(row) && window.keeps(row, false));
-        cache
-            .srows
-            .retain(|row| retain(row) && window.keeps(row, true));
-        let dropped = (cache.rows.len(), cache.srows.len()) != before;
+        let (kept_rows, kept_srows, dropped) = window.filter(
+            std::mem::take(&mut cache.rows),
+            std::mem::take(&mut cache.srows),
+            rows,
+            srows,
+            &retain,
+        );
+        cache.rows = kept_rows;
+        cache.srows = kept_srows;
         if added || dropped {
             self.active.rows_mutated = true;
-            window.push(&mut cache.rows, rows, false);
-            window.push(&mut cache.srows, srows, true);
             fold(&mut cache.rows, false);
             fold(&mut cache.srows, true);
             cache.order_rows();
@@ -3431,8 +3430,15 @@ impl Cache {
 
     fn window(&mut self, cutoff: i64) {
         let mut window = Window::new(cutoff);
-        self.rows.retain(|row| window.keeps(row, false));
-        self.srows.retain(|row| window.keeps(row, true));
+        let (rows, srows, _) = window.filter(
+            std::mem::take(&mut self.rows),
+            std::mem::take(&mut self.srows),
+            Vec::new(),
+            Vec::new(),
+            |_| true,
+        );
+        self.rows = rows;
+        self.srows = srows;
         fold(&mut self.rows, false);
         fold(&mut self.srows, true);
         self.order_rows();
@@ -3554,14 +3560,15 @@ impl Cache {
         };
         let mut window = Window::new(cutoff);
         self.windowed = true;
-        self.rows
-            .retain(|row| retain(row) && window.keeps(row, false));
-        self.srows
-            .retain(|row| retain(row) && window.keeps(row, true));
-        self.rows
-            .extend(rows.into_iter().filter(|row| window.keeps(row, false)));
-        self.srows
-            .extend(srows.into_iter().filter(|row| window.keeps(row, true)));
+        let (kept_rows, kept_srows, _) = window.filter(
+            std::mem::take(&mut self.rows),
+            std::mem::take(&mut self.srows),
+            rows,
+            srows,
+            &retain,
+        );
+        self.rows = kept_rows;
+        self.srows = kept_srows;
         fold(&mut self.rows, false);
         fold(&mut self.srows, true);
         self.order_rows();
@@ -3580,6 +3587,8 @@ impl Cache {
     }
 }
 
+/// The rows the window keeps: the sessions first (the held ones and the new ones together), then the hours, which
+/// stay while they are inside the window or belong to a session that stays.
 struct Window {
     cutoff: i64,
     hours: HashMap<Arc<str>, bool>,
@@ -3593,10 +3602,13 @@ impl Window {
         }
     }
 
-    fn keeps(&mut self, row: &ScanRow, session: bool) -> bool {
-        if session {
-            return row.last.is_some_and(|end| end >= self.cutoff);
-        }
+    /// A session stays while its last moment is inside the window.
+    fn session(&self, row: &ScanRow) -> bool {
+        row.last.is_some_and(|end| end >= self.cutoff)
+    }
+
+    /// Whether the hour itself is inside the window.
+    fn inside(&mut self, row: &ScanRow) -> bool {
         let Some(hour) = &row.hour else {
             return false;
         };
@@ -3611,14 +3623,56 @@ impl Window {
         keep
     }
 
-    fn push(&mut self, held: &mut Vec<ScanRow>, mut incoming: Vec<ScanRow>, session: bool) {
-        if held.is_empty() && !incoming.is_empty() {
-            incoming.retain(|row| self.keeps(row, session));
-            *held = incoming;
-        } else {
-            held.reserve_exact(incoming.len());
-            held.extend(incoming.into_iter().filter(|row| self.keeps(row, session)));
+    /// The rows that stay, and whether any row that was held has left.
+    fn filter(
+        &mut self,
+        rows: Vec<ScanRow>,
+        srows: Vec<ScanRow>,
+        incoming_rows: Vec<ScanRow>,
+        incoming_srows: Vec<ScanRow>,
+        retain: impl Fn(&ScanRow) -> bool,
+    ) -> (Vec<ScanRow>, Vec<ScanRow>, bool) {
+        let held = (rows.len(), srows.len());
+        let mut srows: Vec<ScanRow> = srows
+            .into_iter()
+            .filter(|row| retain(row) && self.session(row))
+            .collect();
+        let kept_sessions = srows.len();
+        srows.extend(
+            incoming_srows
+                .into_iter()
+                .filter(|row| retain(row) && self.session(row)),
+        );
+        let mut staying: HashMap<Arc<str>, HashSet<Arc<str>>> = HashMap::new();
+        for row in &srows {
+            if let Some(session) = row.session.as_deref().filter(|session| !session.is_empty()) {
+                staying
+                    .entry(Arc::clone(&row.kind))
+                    .or_default()
+                    .insert(Arc::from(session));
+            }
         }
+        let only = aac_store::scan_row::only_session_of_file(srows.iter());
+        let mut keeps = |window: &mut Window, row: &ScanRow| {
+            window.inside(row)
+                || aac_store::scan_row::session_of_hour(row, &only).is_some_and(|session| {
+                    staying
+                        .get(&row.kind)
+                        .is_some_and(|held| held.contains(session))
+                })
+        };
+        let mut rows: Vec<ScanRow> = rows
+            .into_iter()
+            .filter(|row| retain(row) && keeps(self, row))
+            .collect();
+        let kept_hours = rows.len();
+        rows.extend(
+            incoming_rows
+                .into_iter()
+                .filter(|row| retain(row) && keeps(self, row)),
+        );
+        let dropped = kept_sessions != held.1 || kept_hours != held.0;
+        (rows, srows, dropped)
     }
 }
 

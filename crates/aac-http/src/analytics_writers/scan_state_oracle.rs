@@ -1,10 +1,33 @@
 //! The JSON-value scanner state of the base commit (before typed prints and answers), kept as
 //! the parity oracle for legacy answers, with the current capabilities in its request builder.
 #![cfg(test)]
-use super::{REQUEST_BYTES, Window, fold, json_len};
+use super::{REQUEST_BYTES, fold, json_len};
 use aac_store::scan_row::{Interner, ScanRow};
 use serde_json::{Map, Value, json};
 use std::collections::{HashMap, HashSet};
+
+/// The oracle's own way of saying which rows the window keeps: the sessions first, then the hours that belong to
+/// them, so it can be compared with the typed cache without sharing its code.
+struct OracleWindow {
+    cutoff: i64,
+}
+
+impl OracleWindow {
+    fn session(&self, row: &ScanRow) -> bool {
+        row.last.is_some_and(|end| end >= self.cutoff)
+    }
+
+    fn inside(&self, row: &ScanRow) -> bool {
+        row.hour
+            .as_deref()
+            .and_then(|hour| {
+                aac_views::js::parse_date(&format!("{hour}:00Z"))
+                    .ok()
+                    .flatten()
+            })
+            .is_some_and(|at| at >= self.cutoff.div_euclid(3_600_000) * 3_600_000)
+    }
+}
 
 fn scanner_kind(id: &str) -> String {
     aac_providers::scanner_kinds()
@@ -206,22 +229,56 @@ impl Oracle {
             &*row.kind != kind
                 || !replace.contains(&*row.file) && (!enumerated || prints.contains_key(&*row.file))
         };
-        let mut window = Window::new(cutoff);
-        self.rows
-            .retain(|row| retain(row) && window.keeps(row, false));
-        self.srows
-            .retain(|row| retain(row) && window.keeps(row, true));
+        let window = OracleWindow { cutoff };
+        self.srows.retain(|row| retain(row) && window.session(row));
         let strings = &mut self.strings;
-        for (key, rows, session) in [
-            ("rows", &mut self.rows, false),
-            ("srows", &mut self.srows, true),
-        ] {
-            rows.extend(
-                incoming(key)
-                    .map(|row| ScanRow::from_value(row, strings))
-                    .filter(|row| window.keeps(row, session)),
-            );
+        let fresh: Vec<ScanRow> = incoming("srows")
+            .map(|row| ScanRow::from_value(row, strings))
+            .filter(|row| retain(row) && window.session(row))
+            .collect();
+        self.srows.extend(fresh);
+        let mut staying: HashSet<(String, String)> = HashSet::new();
+        let mut only: HashMap<String, Option<String>> = HashMap::new();
+        for row in &self.srows {
+            let Some(session) = row.session.as_deref().filter(|session| !session.is_empty()) else {
+                continue;
+            };
+            staying.insert((row.kind.to_string(), session.to_owned()));
+            if !row.file.is_empty() {
+                only.entry(row.file.to_string())
+                    .and_modify(|held| {
+                        if held.as_deref() != Some(session) {
+                            *held = None;
+                        }
+                    })
+                    .or_insert_with(|| Some(session.to_owned()));
+            }
         }
+        let belongs = |row: &ScanRow| -> Option<(String, String)> {
+            let session = row
+                .session
+                .as_deref()
+                .filter(|session| !session.is_empty())
+                .map(str::to_owned)
+                .or_else(|| only.get(&*row.file).cloned().flatten())?;
+            Some((row.kind.to_string(), session))
+        };
+        let keeps = |row: &ScanRow, session: bool| -> bool {
+            if session {
+                return window.session(row);
+            }
+            if window.inside(row) {
+                return true;
+            }
+            belongs(row).is_some_and(|key| staying.contains(&key))
+        };
+        self.rows.retain(|row| retain(row) && keeps(row, false));
+        let strings = &mut self.strings;
+        let fresh: Vec<ScanRow> = incoming("rows")
+            .map(|row| ScanRow::from_value(row, strings))
+            .filter(|row| retain(row) && keeps(row, false))
+            .collect();
+        self.rows.extend(fresh);
         fold(&mut self.rows, false);
         fold(&mut self.srows, true);
         self.strings.prune();

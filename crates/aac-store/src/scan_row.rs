@@ -3,7 +3,7 @@ use serde::ser::{SerializeMap, Serializer};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::cell::RefCell;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::sync::Arc;
 
@@ -45,6 +45,35 @@ pub fn shared(text: &str) -> Arc<str> {
         Some(interner) => interner.intern(text),
         None => Arc::from(text),
     })
+}
+
+/// Every file's only session, for the hour rows whose own row names none.
+pub fn only_session_of_file<'a>(srows: impl IntoIterator<Item = &'a ScanRow>) -> HashMap<&'a str, Option<&'a str>> {
+    let mut only: HashMap<&str, Option<&str>> = HashMap::new();
+    for row in srows {
+        let (Some(session), false) = (
+            row.session.as_deref().filter(|session| !session.is_empty()),
+            row.file.is_empty(),
+        ) else {
+            continue;
+        };
+        only.entry(&row.file)
+            .and_modify(|held| {
+                if *held != Some(session) {
+                    *held = None;
+                }
+            })
+            .or_insert(Some(session));
+    }
+    only
+}
+
+/// The session an hour row belongs to: its own, else the only session of its file.
+pub fn session_of_hour<'a>(row: &'a ScanRow, only_of_file: &HashMap<&'a str, Option<&'a str>>) -> Option<&'a str> {
+    row.session
+        .as_deref()
+        .filter(|session| !session.is_empty())
+        .or_else(|| only_of_file.get(&*row.file).copied().flatten())
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]

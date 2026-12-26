@@ -234,22 +234,7 @@ fn assemble_cells<T>(
     pricing: &dyn Pricing,
     mut output: impl FnMut(Slot, &str, &str, f64, f64) -> T,
 ) -> (Vec<T>, u64) {
-    let mut legacy_sessions: HashMap<&str, Option<&str>> = HashMap::new();
-    for row in srows {
-        if let Some(session) = row.session.as_deref()
-            && !row.file.is_empty()
-            && !session.is_empty()
-        {
-            legacy_sessions
-                .entry(&row.file)
-                .and_modify(|only| {
-                    if *only != Some(session) {
-                        *only = None;
-                    }
-                })
-                .or_insert(Some(session));
-        }
-    }
+    let only_of_file = crate::scan_row::only_session_of_file(srows.iter().copied());
     let limit = now + FUTURE_SLACK_MS;
     let mut hours: HashMap<&str, Option<i64>> = HashMap::new();
     let mut labels: HashMap<(&str, &str, Option<&str>), usize> = HashMap::new();
@@ -413,6 +398,20 @@ struct PricedHours {
     last_at: i64,
 }
 
+/// The unlogged tokens the hours still in the cache cover, and the ones they do not.
+fn covered_by_hours(unlogged: [f64; 4], hours: Option<&PricedHours>) -> ([f64; 4], [f64; 4]) {
+    let Some(hours) = hours else {
+        return ([0.0; 4], unlogged);
+    };
+    let mut covered = [0.0; 4];
+    let mut rest = [0.0; 4];
+    for index in 0..4 {
+        covered[index] = hours.weights[index].min(unlogged[index]);
+        rest[index] = unlogged[index] - covered[index];
+    }
+    (covered, rest)
+}
+
 fn weighted_rates(hours: &PricedHours, last: Rates) -> Rates {
     let last = [last.input, last.output, last.cache_creation, last.cache_read];
     let mut out = [0.0; 4];
@@ -434,22 +433,7 @@ fn unlogged_by_hour(
     resolved: &mut HashMap<(Option<String>, Arc<str>), PricingResolution>,
     by_hour: &mut HashMap<(String, (Option<String>, Arc<str>)), PricedHours>,
 ) {
-    let mut legacy_sessions: HashMap<&str, Option<&str>> = HashMap::new();
-    for row in srows {
-        if let Some(session) = row.session.as_deref()
-            && !row.file.is_empty()
-            && !session.is_empty()
-        {
-            legacy_sessions
-                .entry(&row.file)
-                .and_modify(|only| {
-                    if *only != Some(session) {
-                        *only = None;
-                    }
-                })
-                .or_insert(Some(session));
-        }
-    }
+    let only_of_file = crate::scan_row::only_session_of_file(srows.iter().copied());
     let mut hours: HashMap<&str, Option<i64>> = HashMap::new();
     let mut dated: HashMap<(&str, &str, Option<&str>), Option<(Option<String>, Arc<str>)>> = HashMap::new();
     let mut dated_models: HashSet<&str> = HashSet::new();
@@ -478,10 +462,7 @@ fn unlogged_by_hour(
         if !dated_models.contains(&*row.model) || known_cost(row) {
             continue;
         }
-        let session = row
-            .session
-            .as_deref()
-            .or_else(|| legacy_sessions.get(&*row.file).copied().flatten());
+        let session = crate::scan_row::session_of_hour(row, &only_of_file);
         let Some(session) = session else {
             continue;
         };
@@ -610,11 +591,12 @@ fn each_session(rows: &[&ScanRow], srows: &[&ScanRow], pricing: &dyn Pricing, mu
                 .or_insert_with(|| pricing.resolve(name, provider.as_deref()));
             let hours = by_hour.get(&(session_id.to_owned(), model.key.clone()));
             let at = hours.map_or(model.last_ms, |hours| hours.last_at);
-            let rates = match hours {
-                None => resolution.price.at(at),
-                Some(hours) => weighted_rates(hours, resolution.price.at(at)),
-            };
-            let listed = listed(model.unlogged, rates);
+            let late = resolution.price.at(at);
+            let (covered, rest) = covered_by_hours(model.unlogged, hours);
+            let mut listed = listed(rest, resolution.price.at(bucket.first_ms));
+            if let Some(hours) = hours {
+                listed += listed(covered, weighted_rates(hours, late));
+            }
             let cost = model.logged + listed;
             let fallback = if resolution.source == "fallback" { listed } else { 0.0 };
             let mut breakdown = Map::new();
