@@ -1944,6 +1944,7 @@ fn project(
         prices: Vec<Held>,
         tools: Vec<String>,
     }
+    #[derive(Clone)]
     struct Held {
         price: Price,
         source: String,
