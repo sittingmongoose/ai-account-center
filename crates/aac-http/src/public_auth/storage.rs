@@ -553,14 +553,16 @@ impl Session {
     }
 
     fn roll(&mut self, now: i64, default_idle: i64) -> i64 {
-        let expiry = now.saturating_add(
-            self.cookie
-                .original_max_age
-                .or(self.idle_lifetime_ms)
-                .unwrap_or(default_idle),
-        );
+        let lifetime = self
+            .cookie
+            .original_max_age
+            .or(self.idle_lifetime_ms)
+            .unwrap_or(default_idle);
+        let expiry = now.saturating_add(lifetime);
         if self.remembers() {
             self.cookie.expires = iso(expiry);
+        } else {
+            self.idle_lifetime_ms = Some(lifetime);
         }
         expiry
     }
@@ -603,8 +605,19 @@ impl Sessions {
                 }
             }
         }
+        let open = BTreeSet::new();
+        let epoch = if records.len() > SESSION_CAP {
+            files.epoch().ok()
+        } else {
+            None
+        };
+        let facts = SessionFacts {
+            open: &open,
+            signer: None,
+            epoch,
+        };
         Self {
-            records: index(kept(records.into_values().collect(), at, &BTreeSet::new())),
+            records: index(kept(records.into_values().collect(), at, &facts)),
             watchers: BTreeMap::new(),
             secret,
             last_save: at,
@@ -670,6 +683,7 @@ impl Sessions {
         files: &Files,
         sessions: BTreeMap<String, Stored>,
         at: i64,
+        signer: Option<&str>,
     ) -> Result<(), StoreError> {
         let open: BTreeSet<String> = self
             .watchers
@@ -677,7 +691,17 @@ impl Sessions {
             .filter(|(_, invalidated)| invalidated.receiver_count() > 0)
             .map(|(key, _)| key.clone())
             .collect();
-        let entries = kept(sessions.into_values().collect(), at, &open);
+        let epoch = if sessions.len() > SESSION_CAP {
+            files.epoch().ok()
+        } else {
+            None
+        };
+        let facts = SessionFacts {
+            open: &open,
+            signer,
+            epoch,
+        };
+        let entries = kept(sessions.into_values().collect(), at, &facts);
         files.write_json(SESSIONS, &json!({"version":1,"sessions":entries}))?;
         self.records = index(entries);
         self.watchers
@@ -733,7 +757,8 @@ impl Sessions {
             next.remove(&sha(old));
         }
         insert(&mut next, &id, &session, expiry)?;
-        self.save(files, next, issue.at)?;
+        let key = sha(&id);
+        self.save(files, next, issue.at, Some(&key))?;
         Ok((id, session))
     }
 
@@ -751,21 +776,21 @@ impl Sessions {
         let expiry = session.roll(at, idle);
         let _ = insert(&mut self.records, id, session, expiry);
         if at.saturating_sub(self.last_save) >= 60_000 {
-            let _ = self.save(files, self.records.clone(), at);
+            let _ = self.save(files, self.records.clone(), at, None);
         }
         true
     }
 
     pub(super) fn flush(&mut self, files: &Files) {
         if !self.records.is_empty() {
-            let _ = self.save(files, self.records.clone(), now());
+            let _ = self.save(files, self.records.clone(), now(), None);
         }
     }
 
     pub(super) fn destroy(&mut self, files: &Files, id: &str, at: i64) -> Result<(), StoreError> {
         let mut next = self.records.clone();
         next.remove(&sha(id));
-        self.save(files, next, at)
+        self.save(files, next, at, None)
     }
 
     pub(super) fn cookie(
@@ -811,15 +836,15 @@ pub(super) struct NewSession<'a> {
     pub(super) at: i64,
 }
 
-fn kept(entries: Vec<Stored>, at: i64, open: &BTreeSet<String>) -> Vec<Stored> {
+fn kept(entries: Vec<Stored>, at: i64, facts: &SessionFacts<'_>) -> Vec<Stored> {
     let mut live: Vec<Stored> = entries
         .into_iter()
         .filter(|record| record.expires > at)
         .collect();
     if live.len() > SESSION_CAP {
-        let mut ranked: Vec<((bool, bool, i64), Stored)> = live
+        let mut ranked: Vec<((Standing, i64), Stored)> = live
             .into_iter()
-            .map(|record| (rank(&record, at, open), record))
+            .map(|record| (standing(&record, facts), record))
             .collect();
         ranked.sort_by_key(|entry| entry.0);
         let surplus = ranked.len() - SESSION_CAP;
@@ -830,23 +855,43 @@ fn kept(entries: Vec<Stored>, at: i64, open: &BTreeSet<String>) -> Vec<Stored> {
     live
 }
 
-fn rank(record: &Stored, at: i64, open: &BTreeSet<String>) -> (bool, bool, i64) {
-    let (remembered, last_used) = match serde_json::from_str::<Session>(&record.data) {
-        Ok(session) => (
-            session.remembers(),
-            session
-                .cookie
-                .original_max_age
-                .or(session.idle_lifetime_ms)
-                .map_or(i64::MIN, |lifetime| record.expires.saturating_sub(lifetime)),
-        ),
-        Err(_) => (false, i64::MIN),
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Standing {
+    Ended,
+    SignedInNotRemembered,
+    SignedInRemembered,
+    OpenPage,
+    SigningIn,
+}
+
+struct SessionFacts<'a> {
+    open: &'a BTreeSet<String>,
+    signer: Option<&'a str>,
+    epoch: Option<i64>,
+}
+
+fn standing(record: &Stored, facts: &SessionFacts<'_>) -> (Standing, i64) {
+    let Ok(session) = serde_json::from_str::<Session>(&record.data) else {
+        return (Standing::Ended, i64::MIN);
     };
-    (
-        open.contains(&record.key) || last_used >= at,
-        remembered,
-        last_used,
-    )
+    let last_used = session
+        .cookie
+        .original_max_age
+        .or(session.idle_lifetime_ms)
+        .map_or(i64::MIN, |lifetime| record.expires.saturating_sub(lifetime));
+    let signed_in = session.authenticated && facts.epoch.is_none_or(|epoch| epoch == session.epoch);
+    let standing = if !signed_in {
+        Standing::Ended
+    } else if facts.signer == Some(record.key.as_str()) {
+        Standing::SigningIn
+    } else if facts.open.contains(&record.key) {
+        Standing::OpenPage
+    } else if session.remembers() {
+        Standing::SignedInRemembered
+    } else {
+        Standing::SignedInNotRemembered
+    };
+    (standing, last_used)
 }
 
 fn index(entries: Vec<Stored>) -> BTreeMap<String, Stored> {

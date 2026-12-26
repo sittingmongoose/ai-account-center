@@ -1742,7 +1742,10 @@ async fn parse_body(body: Body, auth: bool) -> Result<(Value, Bytes), Reply> {
 mod tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
-    use super::{policy::Network, storage::sha};
+    use super::{
+        policy::Network,
+        storage::{NewSession, sha},
+    };
     use aac_test_support::tempfile;
     use futures_util::StreamExt;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -2769,6 +2772,107 @@ mod tests {
             "an over-full file drops the longest unused browser that did not ask to be remembered"
         );
         assert_eq!(opened.count_others(None, Ok(epoch), at), CAP);
+    }
+
+    #[test]
+    fn a_browser_used_a_moment_ago_stays_even_though_it_ends_soonest() {
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path().canonicalize().unwrap();
+        let auth = DashboardAuth::open_with(root, Overrides::default(), 4, false).unwrap();
+        let mut runtime = auth.0.runtime.lock().unwrap();
+        let AuthRuntime {
+            files, sessions, ..
+        } = &mut *runtime;
+        let at = now();
+        let connection =
+            Network::default().connection(&HeaderMap::new(), "127.0.0.1".parse().unwrap(), false);
+        let sign_in = |sessions: &mut Sessions, files: &Files, days: i64, at: i64| {
+            let (id, _) = sessions
+                .start(
+                    files,
+                    NewSession {
+                        prior: None,
+                        username: "fixture-admin",
+                        remember: Some(false),
+                        connection: &connection,
+                        days,
+                        at,
+                    },
+                )
+                .unwrap();
+            sha(&id)
+        };
+        let unused_for_long = sign_in(sessions, files, 30, at - 100 * 3_600_000);
+        let used_a_moment_ago = sign_in(sessions, files, 1, at - 3_600_000);
+        for index in 0..498 {
+            sign_in(sessions, files, 1, at - 7_200_000 + index);
+        }
+        sign_in(sessions, files, 1, at);
+
+        assert!(
+            sessions
+                .read_record(&used_a_moment_ago, &connection, at)
+                .is_some(),
+            "a browser used a moment ago stays even though its time ends soonest"
+        );
+        assert!(
+            sessions
+                .read_record(&unused_for_long, &connection, at)
+                .is_none(),
+            "the browser unused longest is the one that goes, not the one whose time ends first"
+        );
+    }
+
+    #[test]
+    fn the_browser_signing_in_never_makes_room_even_with_every_page_open() {
+        const CAP: usize = 500;
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path().canonicalize().unwrap();
+        let auth = DashboardAuth::open_with(root, Overrides::default(), 4, false).unwrap();
+        let mut runtime = auth.0.runtime.lock().unwrap();
+        let AuthRuntime {
+            files, sessions, ..
+        } = &mut *runtime;
+        let at = now();
+        let epoch = files.ensure_epoch().unwrap();
+        let connection =
+            Network::default().connection(&HeaderMap::new(), "127.0.0.1".parse().unwrap(), false);
+        let mut pages = Vec::with_capacity(CAP);
+        for index in 0..CAP as i64 {
+            let (id, _) = sessions
+                .start(
+                    files,
+                    NewSession {
+                        prior: None,
+                        username: "fixture-admin",
+                        remember: Some(true),
+                        connection: &connection,
+                        days: 7,
+                        at: at - 1_000 + index,
+                    },
+                )
+                .unwrap();
+            pages.push(sessions.watch(&id, epoch));
+        }
+        let (id, _) = sessions
+            .start(
+                files,
+                NewSession {
+                    prior: None,
+                    username: "fixture-admin",
+                    remember: Some(false),
+                    connection: &connection,
+                    days: 7,
+                    at,
+                },
+            )
+            .unwrap();
+
+        assert!(
+            sessions.read_record(&sha(&id), &connection, at).is_some(),
+            "the browser signing in now is never the one that goes"
+        );
+        assert_eq!(pages.len(), CAP);
     }
 
     #[tokio::test]
@@ -4236,8 +4340,7 @@ mod rev1_cases {
         let tag = std::env::var("REV1_TAG").unwrap();
         let b = bench();
         let t = now();
-        let epoch = b
-            .auth
+        b.auth
             .0
             .runtime
             .lock()

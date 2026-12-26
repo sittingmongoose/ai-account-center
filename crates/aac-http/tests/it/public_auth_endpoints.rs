@@ -2658,13 +2658,6 @@ async fn auth_a_closed_page_that_was_not_remembered_makes_room_on_a_full_list() 
     let page = open_page(&srv, &opened).await;
     let idle = fill_browsers(&srv, SESSION_CAP - 1, Some(true)).await;
     close_page(page).await;
-    for _ in 0..10 {
-        assert_eq!(
-            browser_answer(&srv, &opened).await,
-            StatusCode::OK,
-            "the browser whose page just closed is still signed in"
-        );
-    }
 
     let latest = srv.login(USERNAME, PASSWORD, Some(false)).await;
 
