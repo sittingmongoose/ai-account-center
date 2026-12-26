@@ -1417,8 +1417,11 @@ mod tests {
             (super::codex::RemoveRollbackState::Restored, "restored"),
             (super::codex::RemoveRollbackState::Unknown, "unknown"),
         ] {
-            let reply =
-                super::saved_error(super::codex::RemoveError::RollbackFailed(state), true, "codex");
+            let reply = super::saved_error(
+                super::codex::RemoveError::RollbackFailed(state),
+                true,
+                "codex",
+            );
             assert_eq!(reply.status().as_u16(), 500);
             assert_eq!(
                 reply
