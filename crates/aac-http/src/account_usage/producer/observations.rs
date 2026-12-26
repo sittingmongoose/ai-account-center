@@ -1,6 +1,65 @@
 use super::{Producer, reading};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
+use std::path::Path;
+use std::sync::{Mutex, OnceLock};
+
+/// One writer of an account's record for the whole process: the saved copy and this writer's copy
+/// are read, compared and written as one step, so a later write never puts an older copy back.
+fn one_writer() -> &'static Mutex<()> {
+    static WRITER: OnceLock<Mutex<()>> = OnceLock::new();
+    WRITER.get_or_init(|| Mutex::new(()))
+}
+
+/// Keep the newer of the saved record and `record`, join `record`'s list into the one kept, and
+/// write it. `None` means the write failed.
+fn write_newer(
+    owners: &aac_files::registry::Owners,
+    root: &Path,
+    key: &str,
+    record: Value,
+) -> Option<Value> {
+    let _one = one_writer().lock().unwrap_or_else(|poison| poison.into_inner());
+    let name = format!("{key}.json");
+    let saved = super::super::provider_caches::load(
+        root,
+        crate::collection_cache::OBSERVATIONS,
+        Some(&name),
+        true,
+    )
+    .ok()
+    .flatten();
+    let mut kept = record;
+    if let Some(saved) = saved {
+        let mine = kept["saved"]
+            .get(crate::account_usage::banked::SLOT)
+            .filter(|slot| slot.is_object())
+            .cloned();
+        if order(&saved).unwrap_or(i64::MIN) > order(&kept).unwrap_or(i64::MIN) {
+            kept = saved;
+        }
+        if let Some(slot) = mine
+            && kept["saved"]
+                .get(crate::account_usage::banked::SLOT)
+                .is_none()
+        {
+            if kept["saved"].is_object() {
+                kept["saved"][crate::account_usage::banked::SLOT] = slot;
+            } else {
+                kept["saved"] = json!({crate::account_usage::banked::SLOT: slot});
+            }
+        }
+    }
+    crate::collection_cache::write(
+        owners,
+        root,
+        crate::collection_cache::OBSERVATIONS,
+        key,
+        &aac_views::js_json::write(&kept),
+    )
+    .ok()
+    .map(|()| kept)
+}
 
 #[derive(Default)]
 pub(super) struct Observations {
@@ -80,19 +139,19 @@ impl Producer {
             let owners = self.owners.clone();
             let root = self.root.clone();
             let name = key.clone();
-            let written = tokio::task::spawn_blocking(move || {
-                crate::collection_cache::write(
-                    &owners,
-                    &root,
-                    crate::collection_cache::OBSERVATIONS,
-                    &name,
-                    &aac_views::js_json::write(&record),
-                )
+            let kept = tokio::task::spawn_blocking(move || {
+                write_newer(&owners, &root, &name, record)
             })
             .await
-            .is_ok_and(|result| result.is_ok());
+            .ok()
+            .flatten();
             if let Some(entry) = entries.get_mut(&key) {
-                entry.written = written;
+                if let Some(kept) = kept {
+                    entry.record = Some(kept);
+                    entry.written = true;
+                } else {
+                    entry.written = false;
+                }
             }
         }
     }
@@ -130,9 +189,8 @@ impl Producer {
         self.write_pending(&mut entries).await;
     }
 
-    /// Keep one read of the list in the account's own record. The newer of what this dashboard
-    /// holds and what is saved is the one that gains the slot, so a newer reading, a forgotten
-    /// account or a refused one is never put back by a list from an earlier round.
+    /// Keep one read of the list in the account's own record. The list is an addition, so the
+    /// account's newer saved copy is the one it joins.
     pub(super) async fn keep_banked(
         &self,
         identity_key: &str,
@@ -145,33 +203,10 @@ impl Producer {
         });
         let key = super::identity_key(&self.root, crate::account_usage::banked::PROVIDER, &identity);
         let mut entries = self.observations.entries.lock().await;
-        let held = self.stored(&mut entries, &key).await;
-        let root = self.root.clone();
-        let file = format!("{key}.json");
-        let saved = tokio::task::spawn_blocking(move || {
-            super::super::provider_caches::load(
-                &root,
-                crate::collection_cache::OBSERVATIONS,
-                Some(&file),
-                true,
-            )
-            .ok()
-            .flatten()
-        })
-        .await
-        .ok()
-        .flatten();
-        let newest = match (held, saved) {
-            (Some(held), Some(saved)) => Some(
-                if order(&saved).unwrap_or(i64::MIN) > order(&held).unwrap_or(i64::MIN) {
-                    saved
-                } else {
-                    held
-                },
-            ),
-            (held, saved) => held.or(saved),
-        };
-        let mut record = newest.unwrap_or_else(|| crate::account_usage::banked::record(&key, &identity));
+        let mut record = self
+            .stored(&mut entries, &key)
+            .await
+            .unwrap_or_else(|| crate::account_usage::banked::record(&key, &identity));
         if !crate::account_usage::banked::join(&mut record, Some(read), now) {
             return;
         }
@@ -262,6 +297,30 @@ mod tests {
             "version":1,"key":key,"identity":null,"primary":null,
             "saved":{"at":at,"found":found,"hosts":[]},"nextAttempt":0
         })
+    }
+
+    #[tokio::test]
+    async fn an_older_record_never_replaces_a_newer_saved_one() {
+        let dir = tempfile::tempdir().expect("fixture root");
+        let owners = super::super::tests::collection_owners();
+        let key = "d".repeat(64);
+        let first = Producer::new(dir.path().to_path_buf(), owners.clone());
+        first
+            .keep_observation(key.clone(), memory(&key, 200, json!(["newer"])))
+            .await;
+        let second = Producer::new(dir.path().to_path_buf(), owners.clone());
+        second
+            .keep_observation(key.clone(), memory(&key, 100, json!(["older"])))
+            .await;
+        let read_back = Producer::new(dir.path().to_path_buf(), owners)
+            .saved_observation(&key)
+            .await
+            .expect("saved");
+        assert_eq!(
+            read_back["saved"]["found"],
+            json!(["newer"]),
+            "a later writer put an older copy back: {read_back}"
+        );
     }
 
     #[tokio::test]
