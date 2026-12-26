@@ -3118,10 +3118,11 @@ async fn a_page_stays_open_through_one_unreadable_config() {
 
     let config = srv.root.join("config.yaml");
     let saved = fs::read(&config).unwrap();
-    write_private(&config, "not a config");
+    write_private(&config, "dashboard_auth: [not closed\n");
+    tokio::time::sleep(Duration::from_millis(250)).await;
 
     srv.auth.events().publish(DashboardEvent::StatusChanged {});
-    match tokio::time::timeout(Duration::from_millis(900), page.next()).await {
+    match tokio::time::timeout(Duration::from_millis(1200), page.next()).await {
         Err(_) => {}
         Ok(other) => {
             panic!("the page was closed or answered while the config could not be read: {other:?}")
