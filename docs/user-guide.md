@@ -206,12 +206,12 @@ signed out from another browser.
   its own revocable device key. The dashboard lists paired trays with Revoke,
   plus Sign out other browsers and Sign out all devices. Keys rotate after
   30 days and expire after 90 days unused.
-- **Signed-in browsers.** The dashboard keeps the last 500 of them. When the
-  list is full, a browser that did not ask to be remembered makes room first,
-  the one that went unused longest; one that asked to be remembered makes room
-  only when all 500 asked to be remembered. The browser signing in now, and one
-  whose dashboard page is open now, is never the one that makes room while
-  another can.
+- **Signed-in browsers.** At most 500 browsers are kept. When the list is full,
+  the browsers that have ended or were signed out make room first, then the
+  signed-in browser left unused longest that did not ask to be remembered, then
+  one that did. A dashboard page that is open now, and the browser signing in,
+  are the last to go: with all 500 pages open, the page left unused longest
+  goes and the sign-in keeps its place.
 - **"Trust this local network"** (Settings > Dashboard sign-in) is off by
   default. When it is on, plain HTTP from a peer in the trusted networks
   counts as secure for password change, LAN first-run setup, device pair and

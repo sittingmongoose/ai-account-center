@@ -300,12 +300,13 @@ Browser sessions survive a dashboard restart: the
 session store keeps them in
 `~/.ccs/auth/sessions.json` (0600, keyed by a SHA-256 of the session id, never the id) and ends
 each one after its lifetime without use, 7 days by default and set in Settings. At most 500 are
-kept: when the list is full, the browser that has gone unused longest and did not ask to be
-remembered makes room, a remembered one only when all 500 are remembered, and the browser
-signing in now, or one whose dashboard page is open now (a watcher with a live receiver),
-never makes room while another can; the file and `Sessions::open`, which knows nobody yet
-watches, decide that by the same rule. A sign-in or
-sign-out is on disk before it is answered; one dashboard process writes the file. A password
+kept, and `Sessions::save` and `Sessions::open` both choose by one order: a record whose
+session has ended (its epoch is no longer `auth/state.json`'s, or it is not signed in, or it
+cannot be read), then a signed-in record that did not ask to be remembered, then one that did,
+then a record whose dashboard socket is open, then the browser signing in; inside a group the
+longest unused goes first. `open` is given no open socket and no signer, so a restart keeps
+what it finds, and an ended record is not removed before its browser has been answered. A
+sign-in or sign-out is on disk before it is answered; one dashboard process writes the file. A password
 changed outside the dashboard (via environment variables or direct `config.yaml` edits) while
 it was down signs every kept session out at the next start (`~/.ccs/auth/credential.json` holds
 a digest of the last known credential; the former `dashboard auth` / `config auth` CLI family
