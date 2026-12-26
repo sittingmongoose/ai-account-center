@@ -946,18 +946,18 @@ mod tests {
             .to_rfc3339();
         let (_dir, home) = fixture_home();
         sign_in(&home, "access-soon", "refresh-a", &soon);
-        prove(&home, &env).await;
+        prove_here(&home, &env).await;
         assert_eq!(
             listed(&home, &env).candidates.len(),
             1,
             "the token in the file is the one confirmed"
         );
-        prove(&home, &env).await;
+        prove_here(&home, &env).await;
         assert_eq!(google.asked(), ["access-soon"], "confirmed once");
 
         let (_dir, home) = fixture_home();
         sign_in(&home, "access-expired", "refresh-a", EARLIER);
-        prove(&home, &env).await;
+        prove_here(&home, &env).await;
         assert_eq!(
             listed(&home, &env).candidates.len(),
             1,
@@ -1010,6 +1010,11 @@ mod tests {
         let binary = directory.join("agy");
         aac_test_support::write_executable(&binary, script.as_bytes(), 0o700).expect("fake agy");
         binary
+    }
+
+    async fn prove_here(home: &Path, env: &SpecialEnv<'_>) {
+        let ccs = home.join(".ccs");
+        prove(home, &ccs, env).await;
     }
 
     async fn read_once(home: &Path, env: &SpecialEnv<'_>) {
@@ -1326,7 +1331,7 @@ mod tests {
             identity: Some(&google),
             ..SpecialEnv::default()
         };
-        prove(&home, &env).await;
+        prove_here(&home, &env).await;
 
         let found = listed(&home, &env);
         let discover = of_the_selectors(&found, "discover");
@@ -1349,7 +1354,7 @@ mod tests {
             identity: Some(&google),
             ..SpecialEnv::default()
         };
-        prove(&home, &env).await;
+        prove_here(&home, &env).await;
 
         let found = listed(&home, &env);
         assert_eq!(
@@ -1386,7 +1391,7 @@ mod tests {
             identity: Some(&google),
             ..SpecialEnv::default()
         };
-        prove(&home, &env).await;
+        prove_here(&home, &env).await;
 
         let found = listed(&home, &env);
         let identity = person_identity()["key"].as_str().expect("key").to_owned();
@@ -1423,7 +1428,7 @@ mod tests {
             identity: Some(&google),
             ..SpecialEnv::default()
         };
-        prove(&home, &env).await;
+        prove_here(&home, &env).await;
 
         let saved = home.join(proofs_file());
         let mode = fs::metadata(&saved)
@@ -1465,7 +1470,7 @@ mod tests {
         assert!(before.candidates.is_empty());
         assert!(before.incomplete_selectors.is_empty());
 
-        prove(&home, &env).await;
+        prove_here(&home, &env).await;
         let after = listed(&home, &env);
         assert_eq!(after.candidates.len(), 1, "{:?}", after.candidates);
         let candidate = &after.candidates[0];
@@ -1479,7 +1484,7 @@ mod tests {
         assert_eq!(parsed.access_token, "access-a");
         assert_eq!(parsed.refresh_token, "refresh-a");
 
-        prove(&home, &env).await;
+        prove_here(&home, &env).await;
         assert_eq!(google.asked(), ["access-a"], "the answer is remembered");
         assert_eq!(fs::read(&file).expect("sign-in"), original);
     }
@@ -1522,7 +1527,7 @@ mod tests {
                 identity: Some(&google),
                 ..SpecialEnv::default()
             };
-            prove(&home, &env).await;
+            prove_here(&home, &env).await;
             let inventory = listed(&home, &env);
             assert!(inventory.candidates.is_empty(), "{why}");
             assert!(inventory.incomplete_selectors.is_empty(), "{why}");
@@ -1545,7 +1550,7 @@ mod tests {
             identity: Some(&google),
             ..SpecialEnv::default()
         };
-        prove(&home, &env).await;
+        prove_here(&home, &env).await;
         assert_eq!(
             listed(&home, &env).candidates.len(),
             1,
@@ -1567,7 +1572,7 @@ mod tests {
             identity: Some(&google),
             ..SpecialEnv::default()
         };
-        prove(&home, &env).await;
+        prove_here(&home, &env).await;
         assert_eq!(listed(&home, &env).candidates.len(), 1);
 
         sign_in(&home, "access-other", "refresh-a", LATER);
@@ -1575,11 +1580,11 @@ mod tests {
             listed(&home, &env).candidates.is_empty(),
             "the earlier answer does not cover a different current token"
         );
-        prove(&home, &env).await;
+        prove_here(&home, &env).await;
         assert!(listed(&home, &env).candidates.is_empty());
 
         sign_in(&home, "access-renewed", "refresh-a", LATER);
-        prove(&home, &env).await;
+        prove_here(&home, &env).await;
         assert_eq!(
             listed(&home, &env).candidates[0]["identity"],
             person_identity()
@@ -1629,7 +1634,7 @@ mod tests {
             identity: Some(&google),
             ..SpecialEnv::default()
         };
-        prove(&home, &env).await;
+        prove_here(&home, &env).await;
         let inventory = listed(&home, &env);
         assert_eq!(inventory.candidates.len(), 1);
         assert!(inventory.incomplete_selectors.is_empty());
@@ -1715,7 +1720,7 @@ mod tests {
             identity: Some(&transport),
             ..SpecialEnv::default()
         };
-        prove(&home, &env).await;
+        prove_here(&home, &env).await;
         let proofs = read_proofs(&home).expect("answers");
         assert_eq!(proofs.len(), 2, "{proofs:?}");
 
@@ -1755,7 +1760,7 @@ mod tests {
             identity: Some(&transport),
             ..SpecialEnv::default()
         };
-        prove(&home, &env).await;
+        prove_here(&home, &env).await;
         let proofs = read_proofs(&home).expect("answers");
         assert_eq!(
             proofs.keys().cloned().collect::<Vec<_>>(),
@@ -1814,7 +1819,7 @@ mod tests {
             ..SpecialEnv::default()
         };
         let started = tokio::time::Instant::now();
-        prove(&home, &env).await;
+        prove_here(&home, &env).await;
         assert!(started.elapsed() <= PROVE_BUDGET, "{:?}", started.elapsed());
         let proofs = read_proofs(&home).expect("answers");
         assert_eq!(proofs.len(), 3, "finished answers are kept: {proofs:?}");
@@ -1833,14 +1838,14 @@ mod tests {
             identity: Some(&google),
             ..SpecialEnv::default()
         };
-        prove(&home, &env).await;
+        prove_here(&home, &env).await;
         sign_in(&home, "access-b", "refresh-b", LATER);
         let unconfirmed = listed(&home, &env);
         assert!(
             unconfirmed.candidates.is_empty(),
             "the old answer is not reused"
         );
-        prove(&home, &env).await;
+        prove_here(&home, &env).await;
         let inventory = listed(&home, &env);
         let packed = json!(["antigravity", "person@example.com", "5678"]).to_string();
         assert_eq!(
@@ -2048,7 +2053,7 @@ mod tests {
             agy_binary: Some(fake_agy(&tools.path().join("bin"), Some("renewed-access"))),
             ..SpecialEnv::default()
         };
-        prove(&home, &env).await;
+        prove_here(&home, &env).await;
         assert_eq!(google.asked(), ["renewed-access"]);
         assert_eq!(
             fs::read_to_string(tools.path().join("bin").join("calls")).expect("agy calls"),
@@ -2073,7 +2078,7 @@ mod tests {
             agy_binary: Some(fake_agy(&tools.path().join("still"), None)),
             ..SpecialEnv::default()
         };
-        prove(&home, &unrenewed).await;
+        prove_here(&home, &unrenewed).await;
         assert_eq!(
             google.asked(),
             ["renewed-access"],
