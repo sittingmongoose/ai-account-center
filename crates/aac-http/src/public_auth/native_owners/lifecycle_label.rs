@@ -271,6 +271,8 @@ pub(super) enum SaveError {
     Write,
     /// The account list's lease was held for the whole wait.
     Busy,
+    /// Claiming or writing the account list was stopped, and what stopped it.
+    Stopped(aac_core::Cause),
 }
 
 fn commit_discovered(
@@ -515,7 +517,7 @@ pub(super) fn claim_registry(
     })
     .map_err(|failure| match failure.cause {
         aac_core::Cause::Busy => SaveError::Busy,
-        _ => SaveError::Write,
+        cause => SaveError::Stopped(cause),
     })?;
     let accounts = match sources::read_registry(root).map_err(|_| SaveError::Write)? {
         sources::Sources::V2(accounts) => accounts,
@@ -556,7 +558,7 @@ pub(super) fn save_registry(
     sources::parse_registry(&bytes).map_err(|_| SaveError::Write)?;
     writer
         .replace_settings(&bytes)
-        .map_err(|_| SaveError::Write)
+        .map_err(|failure| SaveError::Stopped(failure.cause))
 }
 
 fn account_view(root: &Path, source: &sources::Source, secure: bool) -> Option<Value> {

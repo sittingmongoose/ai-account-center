@@ -190,6 +190,8 @@ pub(super) async fn handle(native: &NativeOwners, raw_id: &str, request: Request
     ) {
         return reply;
     }
+    let provider = source.provider.clone();
+    let task_provider = provider.clone();
     let native = native.clone();
     match tokio::spawn(async move {
         native
@@ -203,13 +205,20 @@ pub(super) async fn handle(native: &NativeOwners, raw_id: &str, request: Request
                 Ok(())
             })
             .await
-            .map_err(|_| Refusal::Failed)?
+            .map_err(|_| {
+                removal_failed(
+                    &task_provider,
+                    "the queue that carries this removal refused it",
+                    None,
+                )
+            })?
     })
     .await
     {
         Ok(Ok(())) => removed_reply(),
         Ok(Err(refusal)) => refusal.reply(),
-        Err(_) => Refusal::Failed.reply(),
+        Err(_) => removal_failed(&provider, "the task that removes the account ended early", None)
+            .reply(),
     }
 }
 
@@ -270,6 +279,7 @@ async fn remove_saved(
             ],
         ),
     };
+    let provider = if is_codex { "codex" } else { "antigravity" };
     let name = name.to_owned();
     let (owner, reviewed_name, subject) = (native.clone(), name.clone(), id.to_owned());
     let fingerprint = match tokio::task::spawn_blocking(move || {
@@ -286,8 +296,15 @@ async fn remove_saved(
     .await
     {
         Ok(Ok(fingerprint)) => fingerprint,
-        Ok(Err(reason)) => return saved_error(reason, token.is_some()),
-        Err(_) => return Refusal::Failed.reply(),
+        Ok(Err(reason)) => return saved_error(reason, token.is_some(), provider),
+        Err(_) => {
+            return removal_failed(
+                provider,
+                "the task that reviews the saved login ended early",
+                None,
+            )
+            .reply();
+        }
     };
     if let Some(reply) = approve(
         native,
@@ -318,8 +335,15 @@ async fn remove_saved(
             native.removed(id).await;
             removed_reply()
         }
-        Ok(Err(reason)) => saved_error(reason, true),
-        Err(_) => Refusal::Failed.reply(),
+        Ok(Err(reason)) => saved_error(reason, true, provider),
+        Err(_) => {
+            removal_failed(
+                provider,
+                "the task that deletes the saved login ended early",
+                None,
+            )
+            .reply()
+        }
     }
 }
 
@@ -395,12 +419,15 @@ fn remove_rollback_failed_message(state: codex::RemoveRollbackState) -> &'static
     }
 }
 
-fn saved_error(reason: RemoveError, commit: bool) -> Reply {
+fn saved_error(reason: RemoveError, commit: bool, provider: &str) -> Reply {
     let (code, message) = match reason {
         RemoveError::Missing if !commit => return Refusal::Missing.reply(),
         RemoveError::Missing | RemoveError::Stale => return Refusal::Stale.reply(),
-        RemoveError::Failed => return Refusal::Failed.reply(),
+        RemoveError::Failed => {
+            return removal_failed(provider, "deleting the saved login", None).reply();
+        }
         RemoveError::RollbackFailed(state) => {
+            removal_failed(provider, "putting the saved login back", None);
             return super::rollback_failed(state.word(), remove_rollback_failed_message(state));
         }
         RemoveError::Running => return Refusal::Running.reply(),
@@ -429,10 +456,11 @@ pub(super) fn running(native: &NativeOwners, id: &str) -> bool {
     })
 }
 
-/// What stopped a removal: the answer the caller gets, and the cause the log names when one is
-/// known.
+/// What stopped a removal: the answer the caller gets, the step a log line can name, and the
+/// cause when one is known.
 struct Failed {
     refusal: Refusal,
+    step: &'static str,
     cause: Option<String>,
 }
 
@@ -440,30 +468,52 @@ impl Failed {
     fn of(refusal: Refusal) -> Self {
         Self {
             refusal,
+            step: "the removal",
             cause: None,
         }
     }
 
-    fn unnamed() -> Self {
-        Self::of(Refusal::Failed)
-    }
-
-    fn because(cause: impl std::fmt::Debug) -> Self {
+    fn at(step: &'static str) -> Self {
         Self {
             refusal: Refusal::Failed,
+            step,
+            cause: None,
+        }
+    }
+
+    fn because(step: &'static str, cause: impl std::fmt::Debug) -> Self {
+        Self {
+            refusal: Refusal::Failed,
+            step,
             cause: Some(format!("{cause:?}")),
         }
     }
 
-    fn from_save(error: SaveError) -> Self {
+    fn from_save(step: &'static str, error: SaveError) -> Self {
         match error {
             SaveError::Busy => Self {
                 refusal: Refusal::Failed,
+                step,
                 cause: Some("Busy".to_owned()),
             },
-            _ => Self::unnamed(),
+            SaveError::Stopped(cause) => Self {
+                refusal: Refusal::Failed,
+                step,
+                cause: Some(format!("{cause:?}")),
+            },
+            _ => Self::at(step),
         }
     }
+}
+
+/// Writes the one line a failed removal leaves, and answers "failed" for it. Every road that
+/// answers "failed" comes through here, so no failed removal is silent.
+fn removal_failed(provider: &str, step: &'static str, cause: Option<&str>) -> Refusal {
+    match cause {
+        Some(cause) => tracing::warn!(provider, step, cause, "the removal failed"),
+        None => tracing::warn!(provider, step, "the removal failed"),
+    }
+    Refusal::Failed
 }
 
 async fn remove(native: &NativeOwners, source: &Source) -> Result<(), Refusal> {
@@ -471,13 +521,14 @@ async fn remove(native: &NativeOwners, source: &Source) -> Result<(), Refusal> {
         Ok(()) => Ok(()),
         Err(failed) => {
             if matches!(failed.refusal, Refusal::Failed) {
-                tracing::warn!(
-                    provider = %source.provider,
-                    cause = failed.cause.as_deref().unwrap_or("unnamed"),
-                    "the removal failed"
-                );
+                Err(removal_failed(
+                    &source.provider,
+                    failed.step,
+                    failed.cause.as_deref(),
+                ))
+            } else {
+                Err(failed.refusal)
             }
-            Err(failed.refusal)
         }
     }
 }
@@ -485,7 +536,7 @@ async fn remove(native: &NativeOwners, source: &Source) -> Result<(), Refusal> {
 async fn remove_inner(native: &NativeOwners, source: &Source) -> Result<(), Failed> {
     let key = key_id(source);
     if key.is_some() && !KeyStore::configured(source) {
-        return Err(Failed::unnamed());
+        return Err(Failed::at("the key folder is not set up for this account"));
     }
     if source.provider == "opencode-go"
         && matches!(source.credential, Credential::Discover)
@@ -495,12 +546,12 @@ async fn remove_inner(native: &NativeOwners, source: &Source) -> Result<(), Fail
             .id
             .rsplit_once(':')
             .map(|(_, digest)| digest)
-            .ok_or_else(Failed::unnamed)?;
+            .ok_or_else(|| Failed::at("the discovered account has no key id"))?;
         let slot_id = format!("opencode-go:acct:{digest}");
         let root = native.agents.root();
         let (writer, mut entries) = claim_registry_async(root, &native.owners)
             .await
-            .map_err(Failed::from_save)?;
+            .map_err(|error| Failed::from_save("claiming the account list", error))?;
         if !entries.iter().any(|entry| {
             entry.id == parent_id
                 && entry.provider == "opencode-go"
@@ -523,7 +574,7 @@ async fn remove_inner(native: &NativeOwners, source: &Source) -> Result<(), Fail
                     .count()
                     >= 16
             {
-                return Err(Failed::unnamed());
+                return Err(Failed::at("the account list has no room for this account"));
             }
             entries.push(Source {
                 id: slot_id,
@@ -540,7 +591,8 @@ async fn remove_inner(native: &NativeOwners, source: &Source) -> Result<(), Fail
                 discovered_key: Some("hidden".into()),
             });
         }
-        save_registry(&writer, &entries).map_err(Failed::from_save)?;
+        save_registry(&writer, &entries)
+            .map_err(|error| Failed::from_save("saving the account list", error))?;
         forget_wallet_session(native, &source.id);
         return Ok(());
     }
@@ -548,7 +600,7 @@ async fn remove_inner(native: &NativeOwners, source: &Source) -> Result<(), Fail
     let root = native.agents.root();
     let (writer, entries) = claim_registry_async(root, &native.owners)
         .await
-        .map_err(Failed::from_save)?;
+        .map_err(|error| Failed::from_save("claiming the account list", error))?;
     let mut remaining = entries.clone();
     let position = remaining
         .iter()
@@ -559,7 +611,8 @@ async fn remove_inner(native: &NativeOwners, source: &Source) -> Result<(), Fail
         let (store, writer, entries, remaining) = (&store, &writer, &entries, &remaining);
         async move {
             match step {
-                Effect::Unpublish => save_registry(writer, remaining).map_err(Failed::from_save)?,
+                Effect::Unpublish => save_registry(writer, remaining)
+                    .map_err(|error| Failed::from_save("saving the account list", error))?,
                 Effect::Discard => {
                     if let Some(key) = key {
                         store.delete(key).await.map_err(|failure| {
@@ -568,12 +621,15 @@ async fn remove_inner(native: &NativeOwners, source: &Source) -> Result<(), Fail
                                 reason = ?failure,
                                 "a removed account's stored key was left in place"
                             );
-                            Failed::because(failure)
+                            Failed::because("deleting the stored key", failure)
                         })?;
                     }
                 }
-                Effect::Publish => save_registry(writer, entries).map_err(Failed::from_save)?,
-                Effect::Store | Effect::Probe => return Err(Failed::unnamed()),
+                Effect::Publish => save_registry(writer, entries)
+                    .map_err(|error| Failed::from_save("saving the account list", error))?,
+                Effect::Store | Effect::Probe => {
+                    return Err(Failed::at("a step a removal does not take"));
+                }
             }
             Ok(true)
         }
@@ -1230,6 +1286,27 @@ mod tests {
         jobs.stop().await;
     }
 
+    #[test]
+    fn a_saved_login_whose_removal_failed_names_its_step() {
+        let (_own, log) = removal_log();
+        let reply = super::saved_error(super::codex::RemoveError::Failed, true, "codex");
+        assert_eq!(reply.status(), 500, "the answer is still the failed one");
+        let text = logged_here(&log);
+        let of_the_removal: Vec<&str> = text
+            .lines()
+            .filter(|line| line.contains("the removal failed"))
+            .collect();
+        assert_eq!(
+            of_the_removal.len(),
+            1,
+            "the saved login's own road leaves its line: {text:?}"
+        );
+        assert!(
+            of_the_removal[0].contains("deleting the saved login"),
+            "and names the step: {text:?}"
+        );
+    }
+
     fn source(provider: &str, credential: Credential) -> Source {
         Source {
             id: format!("{provider}:usage"),
@@ -1340,7 +1417,8 @@ mod tests {
             (super::codex::RemoveRollbackState::Restored, "restored"),
             (super::codex::RemoveRollbackState::Unknown, "unknown"),
         ] {
-            let reply = super::saved_error(super::codex::RemoveError::RollbackFailed(state), true);
+            let reply =
+                super::saved_error(super::codex::RemoveError::RollbackFailed(state), true, "codex");
             assert_eq!(reply.status().as_u16(), 500);
             assert_eq!(
                 reply
