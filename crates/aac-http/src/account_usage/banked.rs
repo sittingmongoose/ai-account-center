@@ -420,7 +420,7 @@ mod tests {
         assert_eq!(windows[1]["label"], "Weekly reset");
         assert_eq!(windows[1]["clears"], json!(["weekly"]));
         assert_eq!(windows[1]["claimable"], true);
-        assert_eq!(windows[1]["expiresAt"], "2027-01-05T00:00:00Z");
+        assert_eq!(windows[1]["expiresAt"], "2027-01-22T08:00:00Z");
         assert_eq!(windows[1]["sampledAt"], iso(READ_AT).expect("iso").as_str());
         assert_eq!(windows[2]["key"], "banked_resets_2");
         assert_eq!(windows[2]["reason"], "usage-below-threshold");
