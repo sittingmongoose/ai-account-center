@@ -792,16 +792,24 @@ pub(crate) fn codex_sign_in_home(
         return SignInHome::Unreadable;
     };
     match (signed_out, first) {
-        (Some(SignedOut::NamedForTheAccount(folder)), _)
-        | (_, Some(folder))
-        | (Some(SignedOut::TheOnlyUnnamed(folder)), None) => SignInHome::Found(folder),
+        (Some(SignedOut::ItsOwnHome(folder)), _) | (_, Some(folder)) => SignInHome::Found(folder),
+        (Some(SignedOut::OnlyALastResort(folder)), None) => SignInHome::Found(folder),
         (None, None) => SignInHome::Unknown,
     }
 }
 
 enum SignedOut {
-    NamedForTheAccount(PathBuf),
-    TheOnlyUnnamed(PathBuf),
+    ItsOwnHome(PathBuf),
+    OnlyALastResort(PathBuf),
+}
+
+struct AFreeHome {
+    folder: PathBuf,
+    named_for_the_account: bool,
+    named_and_emptied: bool,
+    unnamed_without_a_file: bool,
+    remembers_the_account: bool,
+    anothers: bool,
 }
 
 fn names_address(label: &str, address: &str) -> Option<bool> {
@@ -823,14 +831,19 @@ fn signed_out_t3_home(
     let now = aac_core::UtcMs::now().ok().map(|clock| clock.get() as i64);
     let read = read_codex_homes(home, ccs, now)?;
     let seen = codex_renew::seen_homes(&home.join(".ccs"));
-    let holds_a_login = read
-        .iter()
-        .any(|read| matches!(&read.state, WhatAHomeHolds::Held(held) if held.identity == identity));
-    let mut remembered = BTreeSet::new();
-    let mut named = BTreeSet::new();
-    let mut unnamed = BTreeSet::new();
+    let holds_a_login = read.iter().any(|read| {
+        of_a_tool(&read.selectors)
+            && matches!(&read.state, WhatAHomeHolds::Held(held) if held.identity == identity)
+    });
+    let written = written_homes(home, ccs);
+    let names_the = |folder: &Path, address: &str| {
+        written
+            .iter()
+            .any(|(written, name)| written == folder && names_address(name, address) == Some(true))
+    };
     let nowhere = WhatAHomeHolds::NoFolder;
-    for (folder, name) in written_homes(home, ccs) {
+    let mut free: Vec<AFreeHome> = Vec::new();
+    for (folder, name) in written.clone() {
         let holds = read
             .iter()
             .find(|read| read.folder == folder)
@@ -838,40 +851,73 @@ fn signed_out_t3_home(
         if !aac_may_write_here(holds, None) {
             continue;
         }
-        match seen.get(&codex_renew::tag_of(&folder.join("auth.json"))) {
-            Some(seen) if seen.identity != identity => continue,
-            Some(_) => {
-                remembered.insert(folder);
-                continue;
-            }
-            None => {}
-        }
-        match names_address(&name, address) {
-            Some(true) => {
-                named.insert(folder);
-            }
-            None if matches!(holds, WhatAHomeHolds::NoFile) => {
-                unnamed.insert(folder);
-            }
-            _ => {}
-        }
+        let remembered = seen.get(&codex_renew::tag_of(&folder.join("auth.json")));
+        let named = names_address(&name, address);
+        let anothers = remembered.is_some_and(|seen| {
+            seen.identity != identity
+                && !(named == Some(true) && !names_the(&folder, &seen.address))
+        });
+        free.push(AFreeHome {
+            folder: folder.clone(),
+            named_for_the_account: named == Some(true),
+            named_and_emptied: named == Some(true) && matches!(holds, WhatAHomeHolds::Empty),
+            unnamed_without_a_file: named.is_none() && matches!(holds, WhatAHomeHolds::NoFile),
+            remembers_the_account: remembered.is_some_and(|seen| seen.identity == identity),
+            anothers,
+        });
     }
-    if !remembered.is_empty() {
-        return (remembered.len() == 1)
-            .then(|| remembered.into_iter().next())
-            .flatten()
-            .map(SignedOut::NamedForTheAccount);
+    let theirs: Vec<&AFreeHome> = free.iter().filter(|home| !home.anothers).collect();
+    let called = choose(&theirs, shares_the_address && holds_a_login).map(SignedOut::ItsOwnHome);
+    if called.is_some() {
+        return called;
     }
-    let (candidates, found): (_, fn(PathBuf) -> SignedOut) =
-        if named.is_empty() || (shares_the_address && holds_a_login) {
-            (unnamed, SignedOut::TheOnlyUnnamed)
+    let all: Vec<&AFreeHome> = free.iter().collect();
+    choose(&all, shares_the_address && holds_a_login).map(SignedOut::OnlyALastResort)
+}
+
+fn choose(homes: &[&AFreeHome], one_address_two_workspaces_holds_a_login: bool) -> Option<PathBuf> {
+    let remembered: Vec<&AFreeHome> = homes
+        .iter()
+        .copied()
+        .filter(|home| home.remembers_the_account)
+        .collect();
+    if remembered.len() == 1 {
+        return Some(remembered[0].folder.clone());
+    }
+    let named_among_the_remembered: Vec<&AFreeHome> = remembered
+        .iter()
+        .copied()
+        .filter(|home| home.named_for_the_account)
+        .collect();
+    if named_among_the_remembered.len() == 1 {
+        return Some(named_among_the_remembered[0].folder.clone());
+    }
+    let named: Vec<&AFreeHome> = homes
+        .iter()
+        .copied()
+        .filter(|home| home.named_for_the_account && !home.named_and_emptied)
+        .collect();
+    let named_only_by_an_emptied_file: Vec<&AFreeHome> = homes
+        .iter()
+        .copied()
+        .filter(|home| home.named_and_emptied)
+        .collect();
+    let named = if named.is_empty() {
+        named_only_by_an_emptied_file
+    } else {
+        named
+    };
+    let candidates: Vec<&AFreeHome> =
+        if named.is_empty() || one_address_two_workspaces_holds_a_login {
+            homes
+                .iter()
+                .copied()
+                .filter(|home| home.unnamed_without_a_file)
+                .collect()
         } else {
-            (named, SignedOut::NamedForTheAccount)
+            named
         };
-    (candidates.len() == 1)
-        .then(|| candidates.into_iter().next())
-        .flatten()
-        .map(found)
+    (candidates.len() == 1).then(|| candidates[0].folder.clone())
 }
 
 pub(crate) struct Captured {
@@ -1054,7 +1100,7 @@ fn what_the_bytes_hold(raw: &Value, now: Option<i64>) -> WhatAHomeHolds {
     let login = match proof::scope_opt(|| codex_principal(raw)) {
         Some(Some(login)) => login,
         Some(None) => return WhatAHomeHolds::Unaccounted,
-        None => return WhatAHomeHolds::Unreadable { replaceable: true },
+        None => return WhatAHomeHolds::Unreadable { replaceable: false },
     };
     let (ends_at, renewable) = login_facts(tokens);
     WhatAHomeHolds::Held(Box::new(HeldHome {
@@ -1074,7 +1120,7 @@ fn what_the_bytes_hold(raw: &Value, now: Option<i64>) -> WhatAHomeHolds {
     }))
 }
 
-fn read_codex_home(folder: &Path, ccs: &Path, now: Option<i64>) -> WhatAHomeHolds {
+fn read_codex_home(folder: &Path, state_folder: &Path, now: Option<i64>) -> WhatAHomeHolds {
     let Some(there) = proof::scope_opt(|| metadata(folder)) else {
         return WhatAHomeHolds::Unreadable { replaceable: false };
     };
@@ -1085,8 +1131,10 @@ fn read_codex_home(folder: &Path, ccs: &Path, now: Option<i64>) -> WhatAHomeHold
     let Some(exists) = proof::scope_opt(|| metadata(&file)) else {
         return WhatAHomeHolds::Unreadable { replaceable: false };
     };
-    if !exists.is_some_and(|meta| meta.is_file()) {
-        return WhatAHomeHolds::NoFile;
+    match exists {
+        None => return WhatAHomeHolds::NoFile,
+        Some(meta) if !meta.is_file() => return WhatAHomeHolds::Unreadable { replaceable: false },
+        Some(_) => {}
     }
     let Some(bytes) = proof::scope_opt(|| present(&file, CORE_CAP, false)).flatten() else {
         return WhatAHomeHolds::Unreadable { replaceable: false };
@@ -1098,7 +1146,7 @@ fn read_codex_home(folder: &Path, ccs: &Path, now: Option<i64>) -> WhatAHomeHold
     if let WhatAHomeHolds::Held(held) = &mut holds {
         held.refused = login_facts(&held.tokens).0.is_some_and(|expires| {
             codex_renew::the_memory_refused_this_login(
-                ccs,
+                state_folder,
                 folder,
                 expires,
                 held.last_refresh.as_deref(),
@@ -1148,7 +1196,7 @@ fn read_codex_homes(home: &Path, ccs: &Path, now: Option<i64>) -> Option<Vec<Rea
                 break;
             }
             let rank = roots.rank(&folder);
-            let state = proof::scope_opt(|| read_codex_home(&folder, ccs, now))
+            let state = proof::scope_opt(|| read_codex_home(&folder, &home.join(".ccs"), now))
                 .unwrap_or(WhatAHomeHolds::Unreadable { replaceable: false });
             homes.push(ReadHome {
                 folder,
@@ -1491,6 +1539,12 @@ pub(crate) struct CodexHomes {
     pub(crate) damaged_saved_home_selectors: Vec<String>,
 }
 
+fn of_a_tool(selectors: &[String]) -> bool {
+    selectors
+        .iter()
+        .any(|selector| selector == "t3" || selector == "discover")
+}
+
 fn unreadable_here(holds: &WhatAHomeHolds) -> bool {
     matches!(
         holds,
@@ -1501,17 +1555,21 @@ fn unreadable_here(holds: &WhatAHomeHolds) -> bool {
 pub(crate) fn aac_may_write_here(holds: &WhatAHomeHolds, identity: Option<&str>) -> bool {
     match holds {
         WhatAHomeHolds::Held(held) => identity == Some(held.identity.as_str()),
-        WhatAHomeHolds::NoFile | WhatAHomeHolds::Empty | WhatAHomeHolds::Unaccounted => true,
+        WhatAHomeHolds::NoFile | WhatAHomeHolds::Empty => true,
         WhatAHomeHolds::Unreadable { replaceable } => *replaceable,
-        WhatAHomeHolds::Keyed | WhatAHomeHolds::NoFolder => false,
+        WhatAHomeHolds::Keyed | WhatAHomeHolds::NoFolder | WhatAHomeHolds::Unaccounted => false,
     }
+}
+
+pub(crate) fn the_object_in(bytes: &[u8]) -> Option<Value> {
+    proof::scope_opt(|| object(bytes, CORE_CAP)).flatten()
 }
 
 pub(crate) fn what_the_file_holds(bytes: Option<&[u8]>) -> WhatAHomeHolds {
     let Some(bytes) = bytes else {
         return WhatAHomeHolds::NoFile;
     };
-    let Some(raw) = proof::scope_opt(|| object(bytes, CORE_CAP)).flatten() else {
+    let Some(raw) = the_object_in(bytes) else {
         return WhatAHomeHolds::Unreadable { replaceable: true };
     };
     what_the_bytes_hold(&raw, None)
@@ -1536,12 +1594,7 @@ fn codex_homes(home: &Path, ccs: &Path, read: Vec<ReadHome>) -> CodexHomes {
     let written = written_homes(home, ccs);
     let mut folders: Vec<PathBuf> = vec![terminal.clone()];
     for read in &read {
-        if read
-            .selectors
-            .iter()
-            .any(|selector| selector == "t3" || selector == "discover")
-            && !folders.contains(&read.folder)
-        {
+        if of_a_tool(&read.selectors) && !folders.contains(&read.folder) {
             folders.push(read.folder.clone());
         }
     }
@@ -1549,7 +1602,7 @@ fn codex_homes(home: &Path, ccs: &Path, read: Vec<ReadHome>) -> CodexHomes {
     let mut unreadable: Vec<String> = Vec::new();
     let mut damaged_saved_home_selectors: Vec<String> = read
         .iter()
-        .filter(|read| unreadable_here(&read.state))
+        .filter(|read| matches!(read.state, WhatAHomeHolds::Unreadable { .. }))
         .flat_map(|read| read.selectors.iter().cloned())
         .collect();
     let mut read: std::collections::BTreeMap<PathBuf, ReadHome> = read
@@ -1560,14 +1613,16 @@ fn codex_homes(home: &Path, ccs: &Path, read: Vec<ReadHome>) -> CodexHomes {
         let Some(here) = read.remove(folder) else {
             continue;
         };
+        let an_instance_writes_here = written.iter().any(|(written, _)| written == folder);
         let seen = seen
             .get(&codex_renew::tag_of(&folder.join("auth.json")))
-            .filter(|_| {
-                written.iter().any(|(written, _)| written == folder)
-                    && aac_may_write_here(&here.state, None)
-            });
+            .filter(|_| an_instance_writes_here && aac_may_write_here(&here.state, None));
         let offer = match (&here.state, seen) {
-            (WhatAHomeHolds::Held(held), _) if held.ended && (held.refused || !held.renewable) => {
+            (WhatAHomeHolds::Held(held), _)
+                if (an_instance_writes_here || *folder == terminal)
+                    && held.ended
+                    && (held.refused || !held.renewable) =>
+            {
                 Some((held.identity.clone(), "login"))
             }
             (_, Some(seen)) => Some((seen.identity.clone(), "memory")),

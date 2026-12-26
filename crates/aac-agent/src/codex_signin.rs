@@ -2,7 +2,7 @@ use crate::{
     codex_reset::installed_codex,
     failover::{
         SignInHome, aac_may_write_here, codex_login_file, codex_sign_in_home,
-        the_home_a_page_named_while_it_still_offers_that_account, what_a_home_holds,
+        the_home_a_page_named_while_it_still_offers_that_account, the_object_in, what_a_home_holds,
         what_the_file_holds,
     },
 };
@@ -211,9 +211,8 @@ impl SignIn {
 }
 
 fn with_saved_accounts(staged: Vec<u8>, current: &[u8]) -> Vec<u8> {
-    let Some(saved) = serde_json::from_slice::<Value>(current)
-        .ok()
-        .and_then(|current| current.get("other_sessions").cloned())
+    let Some(saved) =
+        the_object_in(current).and_then(|current| current.get("other_sessions").cloned())
     else {
         return staged;
     };
