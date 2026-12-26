@@ -2578,7 +2578,8 @@ fn change_time_write(path: &Path, tag: u32, hour: &str) {
 }
 
 fn change_time_pack(path: &Path, tag: u32, hour: &str, input: u64) {
-    let body = zstd::bulk::compress(rollout_body(tag, hour, input).as_bytes(), 3).expect("compress");
+    let body =
+        zstd::bulk::compress(rollout_body(tag, hour, input).as_bytes(), 3).expect("compress");
     std::fs::write(path, body).expect("packed rollout");
     change_time_old_mtime(path, hour);
 }
