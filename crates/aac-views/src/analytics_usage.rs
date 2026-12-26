@@ -218,8 +218,19 @@ pub struct Rate {
     pub other_prices: bool,
     /// The hour this price was last used at, in milliseconds.
     pub used: i64,
-    /// Whether part of the model has no listed price.
+    /// Whether a part of the model has no listed price but was logged with a cost.
     pub unlisted: bool,
+    /// Whether a part of the model has no listed price and no logged cost.
+    pub unlogged: bool,
+}
+
+/// One part of a model's price: a listed price, or the fact that a part has none.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Part {
+    /// The part's listed price, when it has one.
+    pub price: Option<Rate>,
+    /// Whether the usage behind a part with no listed price was logged with a cost.
+    pub logged: bool,
 }
 
 impl Rate {
@@ -237,32 +248,48 @@ impl Rate {
         value
     }
 
-    /// The one price two parts of a model make: the later hour's, with both parts' change moments
-    /// and flags; a part without a listed price keeps the other's and says so.
-    pub fn join(a: Option<Rate>, b: Option<Rate>) -> Option<Rate> {
-        match (a, b) {
-            (None, None) => None,
-            (Some(mut only), None) | (None, Some(mut only)) => {
-                only.unlisted = true;
-                Some(only)
+    /// The one price a model's parts make: the later hour's, with every part's change moments,
+    /// and the flags of the parts that have no listed price.
+    pub fn join(a: Option<Part>, b: Option<Part>) -> Option<Rate> {
+        let mut joined: Option<Rate> = None;
+        let mut unlisted = false;
+        let mut unlogged = false;
+        for part in [a, b].into_iter().flatten() {
+            match part.price {
+                Some(rate) => {
+                    joined = Some(match joined.take() {
+                        None => rate,
+                        Some(held) => held.merge(rate),
+                    });
+                }
+                None if part.logged => unlisted = true,
+                None => unlogged = true,
             }
-            (Some(a), Some(b)) => {
-                let (kept, other) = if b.used > a.used || (b.used == a.used && b.above(&a)) {
-                    (b, a)
-                } else {
-                    (a, b)
-                };
-                let mut changed = kept.changed.clone();
-                changed.extend(other.changed.iter().copied());
-                changed.sort_unstable();
-                changed.dedup();
-                Some(Rate {
-                    changed,
-                    other_prices: kept.other_prices || other.other_prices || kept.differs(&other),
-                    unlisted: kept.unlisted || other.unlisted,
-                    ..kept
-                })
-            }
+        }
+        joined.map(|mut rate| {
+            rate.unlisted |= unlisted;
+            rate.unlogged |= unlogged;
+            rate
+        })
+    }
+
+    fn merge(self, other: Rate) -> Rate {
+        let (kept, other) =
+            if other.used > self.used || (other.used == self.used && other.above(&self)) {
+                (other, self)
+            } else {
+                (self, other)
+            };
+        let mut changed = kept.changed.clone();
+        changed.extend(other.changed.iter().copied());
+        changed.sort_unstable();
+        changed.dedup();
+        Rate {
+            changed,
+            other_prices: kept.other_prices || other.other_prices || kept.differs(&other),
+            unlisted: kept.unlisted || other.unlisted,
+            unlogged: kept.unlogged || other.unlogged,
+            ..kept
         }
     }
 
@@ -336,6 +363,7 @@ pub fn listed_rate(rates: Option<&Value>) -> Option<Rate> {
         other_prices: rates.get("otherPrices").and_then(Value::as_bool) == Some(true),
         used: rates.get("usedAt").and_then(Value::as_i64).unwrap_or(0),
         unlisted: rates.get("unlisted").and_then(Value::as_bool) == Some(true),
+        unlogged: rates.get("unlogged").and_then(Value::as_bool) == Some(true),
     })
 }
 
@@ -428,6 +456,7 @@ pub fn model_split(
             other_prices: false,
             used: at_ms,
             unlisted: false,
+            unlogged: false,
         });
         return if listed.is_some() && reconciled.reconciled {
             Split {
@@ -1637,24 +1666,61 @@ mod tests {
             other_prices: false,
             used: 1_798_800_000_000,
             unlisted: false,
+            unlogged: false,
+        }
+    }
+
+    fn part(rate: Rate) -> Part {
+        Part {
+            price: Some(rate),
+            logged: true,
         }
     }
 
     #[test]
     fn a_part_without_a_listed_price_keeps_the_others_price_and_sets_the_flag() {
-        let joined = Rate::join(Some(priced()), None).expect("the listed price");
+        let logged = Rate::join(part(priced()).into(), None).expect("the listed price");
         assert_eq!(
-            (joined.input, joined.output, joined.cache_read),
+            (logged.input, logged.output, logged.cache_read),
             (4.0, 20.0, 0.2)
         );
-        assert!(joined.unlisted);
-        assert!(!joined.other_prices);
-        assert_eq!(joined.changed, vec![1_798_790_400_000]);
+        assert!(logged.unlisted);
+        assert!(!logged.unlogged);
+        assert!(!logged.other_prices);
+        assert_eq!(logged.changed, vec![1_798_790_400_000]);
         assert_eq!(
-            Rate::join(None, Some(priced())).expect("the same price from either side"),
-            joined
+            Rate::join(
+                Some(Part {
+                    price: None,
+                    logged: true
+                }),
+                Some(part(priced()))
+            )
+            .expect("the same price from either side"),
+            logged
         );
-        assert!(Rate::join(None, None).is_none());
+        let unlogged = Rate::join(
+            Some(Part {
+                price: None,
+                logged: false,
+            }),
+            Some(part(priced())),
+        )
+        .expect("the listed price");
+        assert!(!unlogged.unlisted, "no logged cost to speak of");
+        assert!(unlogged.unlogged);
+        assert_eq!(Rate::join(None, None), None::<Rate>);
+        assert_eq!(
+            Rate::join(
+                Some(Part {
+                    price: None,
+                    logged: true
+                }),
+                None
+            ),
+            None::<Rate>,
+            "one part with no price has no price"
+        );
     }
 
     #[test]
@@ -1663,16 +1729,17 @@ mod tests {
         earlier.used = 1_798_000_000_000;
         earlier.input = 6.0;
         let later = priced();
-        let one = Rate::join(Some(earlier.clone()), Some(later.clone())).expect("a price");
-        let other = Rate::join(Some(later.clone()), Some(earlier.clone())).expect("a price");
+        let one = Rate::join(part(earlier.clone()), part(later.clone())).expect("a price");
+        let other = Rate::join(part(later.clone()), part(earlier.clone())).expect("a price");
         assert_eq!(one, other);
         assert_eq!(one.input, 4.0, "the later hour holds the shown price");
         assert!(one.other_prices, "the two prices differ");
         let mut same = later.clone();
         same.input = 6.0;
-        let tie = Rate::join(Some(same.clone()), Some(later.clone())).expect("a price");
+        let tie = Rate::join(part(same), part(later)).expect("a price");
         assert_eq!(tie.input, 6.0, "at one hour the larger input wins");
     }
+
     use super::*;
 
     #[test]

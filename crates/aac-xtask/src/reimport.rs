@@ -494,9 +494,11 @@ mod tests {
     #[test]
     fn the_price_reimport_files_keeps_every_moment_it_holds_from() {
         let root = tempfile::tempdir().expect("tempdir");
-        let mut resolver = aac_views::pricing::Resolver::over(root.path().join("no-cache.json"));
-        let resolution = resolver.get_model_pricing_with_source("gemini-3.8-flash", None, None);
-        let price = collect::price_of(&resolution.pricing.holdings_of_four());
+        let pricing = Pricer {
+            resolver: Mutex::new(aac_views::pricing::Resolver::new(root.path())),
+            resolved: Mutex::new(HashMap::new()),
+        };
+        let price = pricing.resolve("gemini-3.8-flash", None).price;
         let december = aac_num::ecma::parse_instant("2026-12-01T00:00:00Z").expect("an instant");
         let january = aac_num::ecma::parse_instant("2027-01-02T00:00:00Z").expect("an instant");
         assert_eq!(

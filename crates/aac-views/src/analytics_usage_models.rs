@@ -8,7 +8,9 @@
 
 use crate::analytics_stats::TINY;
 use crate::analytics_time;
-use crate::analytics_usage::{ActivityData, Model, PageState, Rate, TYPES, Tok, by_provider_order};
+use crate::analytics_usage::{
+    ActivityData, Model, PageState, Part, Rate, TYPES, Tok, by_provider_order,
+};
 use crate::analytics_usage_head::{and_list, money_text, share1, share2, tokc, tokx};
 use crate::analytics_usage_providers::mark_of;
 use crate::analytics_view;
@@ -27,6 +29,7 @@ pub fn is_free_rate(rate: Option<&Rate>) -> bool {
         r.source != "fallback"
             && !r.other_prices
             && !r.unlisted
+            && !r.unlogged
             && r.input == 0.0
             && r.output == 0.0
             && r.cache_write == 0.0
@@ -151,7 +154,10 @@ pub fn page_models(data: &ActivityData, state: &PageState) -> Vec<PageModel> {
             };
             let rate = parts
                 .iter()
-                .map(|m| m.rate.clone())
+                .map(|m| Part {
+                    price: m.rate.clone(),
+                    logged: m.logged.is_some(),
+                })
                 .reduce(Rate::join)
                 .flatten();
             let unreconciled = parts.iter().any(|m| {
@@ -341,6 +347,11 @@ fn rate_text(m: &PageModel, zone: &Zone) -> String {
         if rate.unlisted {
             said.push_str(
                 " Some of its usage has no listed price; that cost was logged with the usage.",
+            );
+        }
+        if rate.unlogged {
+            said.push_str(
+                " Some of its usage has no listed price and no logged cost, so it is not logged. It is never counted as $0.",
             );
         }
         if (changed || other) && m.mode == "rates" {
@@ -1574,6 +1585,133 @@ mod card_tests {
             "{text}"
         );
         assert!(text.contains("The price changed on Dec 1."), "{text}");
+    }
+
+    fn facts_with_no_listing(route: &str) -> ::serde_json::Value {
+        let mut table = facts_of(&[("google", 1.0, "builtin")]);
+        table.as_object_mut().expect("table").insert(
+            format!("gemini-4-argon\0{route}"),
+            ::serde_json::Value::Null,
+        );
+        table
+    }
+
+    #[test]
+    fn a_route_on_the_stand_in_beside_a_listed_one_shows_the_listed_price() {
+        for (listed_at, stand_in_at) in [
+            ("2026-12-10T12:00:00Z", "2026-12-11T12:00:00Z"),
+            ("2026-12-11T12:00:00Z", "2026-12-10T12:00:00Z"),
+        ] {
+            let rows = [
+                row_of(at(listed_at), 0, Some(0), TOKENS, None),
+                row_of(at(stand_in_at), 0, Some(1), TOKENS, None),
+            ];
+            let (card, text) = card_of(
+                &["omp"],
+                &["google", "vivgrid"],
+                &rows,
+                facts_of(&[("google", 1.0, "builtin"), ("vivgrid", 0.5, "fallback")]),
+            );
+            let rate = card.rate.as_ref().expect("the listed route's price");
+            assert_eq!((rate.input, rate.output), (4.0, 20.0), "{text}");
+            assert!(
+                !text.contains("CCS lists no rate for this model"),
+                "a price was listed: {text}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_model_on_the_stand_in_alone_keeps_its_stand_in_price() {
+        let rows = [row_of(at("2026-12-10T12:00:00Z"), 0, None, TOKENS, None)];
+        let (card, text) = card_of(
+            &["antigravity"],
+            &[],
+            &rows,
+            facts_of(&[("vivgrid", 1.0, "fallback")]),
+        );
+        assert!(card.rate.is_none(), "{text}");
+        assert!(
+            text.contains("CCS lists no rate for this model"),
+            "the stand-in is no listed rate: {text}"
+        );
+    }
+
+    #[test]
+    fn a_stand_in_route_beside_a_listed_one_says_the_price_was_logged() {
+        let rows = [
+            row_of(at("2026-12-10T12:00:00Z"), 0, None, TOKENS, Some(8.0)),
+            row_of(at("2026-12-11T12:00:00Z"), 1, Some(0), TOKENS, Some(4.0)),
+        ];
+        let (card, text) = card_of(
+            &["antigravity", "omp"],
+            &["google"],
+            &rows,
+            facts_of(&[("google", 1.0, "fallback")]),
+        );
+        assert_eq!(
+            card.rate.as_ref().expect("the listed price").input,
+            4.0,
+            "{text}"
+        );
+        assert!(
+            text.contains(
+                "Some of its usage has no listed price; that cost was logged with the usage."
+            ),
+            "{text}"
+        );
+        assert!(!text.contains("no logged cost"), "{text}");
+    }
+
+    #[test]
+    fn a_part_with_no_listed_price_and_no_logged_cost_says_it_is_not_logged() {
+        let rows = [
+            row_of(at("2026-12-10T12:00:00Z"), 0, Some(0), TOKENS, None),
+            row_of(at("2026-12-11T12:00:00Z"), 0, Some(1), TOKENS, None),
+        ];
+        let (card, text) = card_of(
+            &["omp"],
+            &["google", "vivgrid"],
+            &rows,
+            facts_with_no_listing("vivgrid"),
+        );
+        assert_eq!(
+            card.rate.as_ref().expect("the listed price").input,
+            4.0,
+            "{text}"
+        );
+        assert!(
+            text.contains(
+                "Some of its usage has no listed price and no logged cost, so it is not logged. It is never counted as $0."
+            ),
+            "{text}"
+        );
+        assert!(!text.contains("that cost was logged"), "{text}");
+    }
+
+    #[test]
+    fn a_tool_with_no_listed_price_and_no_logged_cost_says_it_is_not_logged() {
+        let rows = [
+            row_of(at("2026-12-10T12:00:00Z"), 0, None, TOKENS, None),
+            row_of(at("2026-12-11T12:00:00Z"), 1, Some(0), TOKENS, None),
+        ];
+        let (card, text) = card_of(
+            &["antigravity", "omp"],
+            &["vivgrid"],
+            &rows,
+            facts_with_no_listing("vivgrid"),
+        );
+        assert_eq!(
+            card.rate.as_ref().expect("the listed price").input,
+            4.0,
+            "{text}"
+        );
+        assert!(
+            text.contains(
+                "Some of its usage has no listed price and no logged cost, so it is not logged."
+            ),
+            "{text}"
+        );
     }
 
     #[test]

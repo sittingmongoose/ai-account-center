@@ -11,7 +11,7 @@
 //! ASCII, extended to a total order for any UTF-8 so non-ASCII activity labels answer instead of
 //! declining; every zone word comes from the envelope's proven offset segments. Anything else is a
 //! named [`Decline`], and the TS computation answers.
-use crate::analytics_usage::Rate;
+use crate::analytics_usage::{Part, Rate};
 use crate::analytics_usage_tokens::CacheSavings;
 use crate::decline::Decline;
 use crate::pricing::resolver::Price;
@@ -611,6 +611,9 @@ fn served_rate(rate: Rate) -> Value {
         }
         if rate.unlisted {
             fields.insert("unlisted".into(), json!(true));
+        }
+        if rate.unlogged {
+            fields.insert("unlogged".into(), json!(true));
         }
     }
     out
@@ -2547,22 +2550,27 @@ fn project(
                 }
             }
             if let Some(target) = out.as_object_mut() {
+                let listed = row.prices.iter().any(|held| held.source != "fallback");
                 let rate = row
                     .prices
                     .iter()
-                    .map(|held| {
-                        let rates = held.price.at(held.last_at);
-                        Rate {
-                            input: rates.input_per_million,
-                            output: rates.output_per_million,
-                            cache_write: rates.cache_creation_per_million,
-                            cache_read: rates.cache_read_per_million,
-                            source: held.source.clone(),
-                            changed: held.price.changes_between(held.first_at, held.last_at),
-                            other_prices: false,
-                            used: held.last_at,
-                            unlisted: false,
-                        }
+                    .map(|held| Part {
+                        price: (held.source != "fallback" || !listed).then(|| {
+                            let rates = held.price.at(held.last_at);
+                            Rate {
+                                input: rates.input_per_million,
+                                output: rates.output_per_million,
+                                cache_write: rates.cache_creation_per_million,
+                                cache_read: rates.cache_read_per_million,
+                                source: held.source.clone(),
+                                changed: held.price.changes_between(held.first_at, held.last_at),
+                                other_prices: false,
+                                used: held.last_at,
+                                unlisted: false,
+                                unlogged: false,
+                            }
+                        }),
+                        logged: true,
                     })
                     .map(Some)
                     .reduce(Rate::join)
