@@ -302,7 +302,12 @@ fn unlogged_by_hour(hourly: &[Value], pricing: &dyn Pricing, into: &mut HashMap<
             count(&entry["cacheReadTokens"]) as f64,
         ];
         let resolution = pricing.resolve(&model_name, provider.as_deref(), at);
-        let rates = [rates.input, rates.output, rates.cache_creation, rates.cache_read];
+        let rates = [
+            resolution.rates.input,
+            resolution.rates.output,
+            resolution.rates.cache_creation,
+            resolution.rates.cache_read,
+        ];
         let priced = into.entry((session.to_string(), model_key)).or_default();
         for (((weight, sum), tokens), rate) in priced
             .weights

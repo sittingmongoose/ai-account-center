@@ -461,7 +461,12 @@ fn unlogged_by_hour(
             .or_insert_with(|| pricing.resolve(&row.model, key.0.as_deref(), at))
             .clone();
         let tokens = entry_tokens(row).map(|value| value as f64);
-        let rates = [rates.input, rates.output, rates.cache_creation, rates.cache_read];
+        let rates = [
+            resolution.rates.input,
+            resolution.rates.output,
+            resolution.rates.cache_creation,
+            resolution.rates.cache_read,
+        ];
         let priced = by_hour.entry((session.to_owned(), key)).or_default();
         for (((weight, sum), tokens), rate) in priced
             .weights
