@@ -429,6 +429,7 @@ impl Producer {
 
 #[cfg(test)]
 pub(super) mod tests {
+    use crate::account_usage::banked;
     use crate::account_usage::producer::Producer;
     use serde_json::{Value, json};
     use std::path::{Path, PathBuf};
