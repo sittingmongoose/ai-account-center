@@ -10,8 +10,6 @@ use serde_json::{Map, Value};
 use std::path::Path;
 use std::sync::Mutex;
 
-/// The moment the corpus' answers were recorded at: the December the table's then-current prices
-/// held in, after the one dated change of that month and before the next one.
 const CORPUS_MOMENT: i64 = 1_797_724_800_000;
 
 #[derive(serde::Deserialize)]

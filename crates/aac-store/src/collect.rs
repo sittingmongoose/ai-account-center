@@ -392,8 +392,6 @@ struct ModelSlot {
     last_ms: i64,
 }
 
-/// The hours a session's unlogged tokens were written in: the token weight of those hours and the
-/// sum of `weight * rate` per token type, so one weighted rate prices the session's own tokens.
 #[derive(Default)]
 struct PricedHours {
     weight: f64,
@@ -792,8 +790,6 @@ mod tests {
         }
     }
 
-    /// A price that doubles at one moment, the way a maker's does. The change is the same for every
-    /// model, so what the tests below show is the moment each record brings, not a model's name.
     struct StepChange {
         from: i64,
     }
