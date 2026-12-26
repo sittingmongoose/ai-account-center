@@ -1703,6 +1703,8 @@ mod tests {
                     home,
                     vec![other_proof(FOLDER, "refresh-a", "1234", "access-a")],
                     Vec::new(),
+                    &[],
+                    false,
                     now_unix_secs(None) * 1000.0,
                 )
             }),
@@ -1741,6 +1743,8 @@ mod tests {
                         "access-c",
                     )],
                     Vec::new(),
+                    &[],
+                    false,
                     now_unix_secs(None) * 1000.0,
                 );
             }),
@@ -1931,7 +1935,8 @@ mod tests {
             ..SpecialEnv::default()
         };
         paused_runtime().block_on(async {
-            let proving = prove_within(&home, &home.join(".ccs"), &env, budget);
+            let ccs = home.join(".ccs");
+            let proving = prove_within(&home, &ccs, &env, budget);
             tokio::pin!(proving);
             tokio::select! {
                 () = &mut proving => {}
@@ -1986,12 +1991,8 @@ mod tests {
             renewal_clock: Some(Arc::new(move || now)),
             ..SpecialEnv::default()
         };
-        paused_runtime().block_on(prove_within(
-            &home,
-            &home.join(".ccs"),
-            &env,
-            Duration::from_secs(1),
-        ));
+        let ccs = home.join(".ccs");
+        paused_runtime().block_on(prove_within(&home, &ccs, &env, Duration::from_secs(1)));
         assert_eq!(read_proofs(&home).expect("answers").len(), 1);
     }
 
@@ -2023,12 +2024,8 @@ mod tests {
             renewal_clock: None,
             ..SpecialEnv::default()
         };
-        paused_runtime().block_on(prove_within(
-            &home,
-            &home.join(".ccs"),
-            &env,
-            Duration::from_secs(1),
-        ));
+        let ccs = home.join(".ccs");
+        paused_runtime().block_on(prove_within(&home, &ccs, &env, Duration::from_secs(1)));
         assert!(
             !finished.exists(),
             "a stalled renewal on the product clock outlasted its deadline and let agy finish"
