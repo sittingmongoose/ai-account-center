@@ -2924,37 +2924,6 @@ async fn a_damaged_state_file_leaves_the_page_check_and_sign_in_working() {
         "the browser must not be told it was signed out"
     );
 
-    let fresh = srv
-        .req(Method::POST, "/api/auth/login")
-        .header(header::COOKIE, &kept)
-        .header(header::ORIGIN, srv.origin())
-        .json(&json!({
-            "username": USERNAME,
-            "password": PASSWORD,
-            "rememberMe": true
-        }))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(
-        fresh.status(),
-        StatusCode::OK,
-        "the browser that was locked out signs in again and repairs the file"
-    );
-    let renewed = extract_cookie(&fresh).expect("the sign-in answers with a session");
-    assert_eq!(
-        status_of(&srv, "/api/auth/session", Some(&renewed)).await,
-        StatusCode::OK,
-        "the browser the sign-in answered is served"
-    );
-    let repaired: Value =
-        serde_json::from_str(&fs::read_to_string(state_file(&srv)).unwrap()).unwrap();
-    assert_eq!(
-        repaired["version"],
-        json!(1),
-        "the sign-in repairs the file"
-    );
-
     fs::write(state_file(&srv), &saved).unwrap();
 }
 
@@ -3174,5 +3143,49 @@ async fn another_epoch_still_ends_the_browser_for_good() {
     assert_eq!(
         status_of(&srv, "/api/auth/session", Some(&renewed)).await,
         StatusCode::UNAUTHORIZED
+    );
+}
+
+#[tokio::test]
+async fn the_browser_that_was_locked_out_signs_in_and_repairs_the_file() {
+    let srv = InProcessServer::start_with_doc(configured_auth_doc(None)).await;
+    write_state(&srv, 1);
+    let kept = srv.login(USERNAME, PASSWORD, Some(true)).await;
+    assert_eq!(
+        status_of(&srv, "/api/auth/session", Some(&kept)).await,
+        StatusCode::OK
+    );
+
+    fs::write(state_file(&srv), b"not a state").unwrap();
+
+    let fresh = srv
+        .req(Method::POST, "/api/auth/login")
+        .header(header::COOKIE, &kept)
+        .header(header::ORIGIN, srv.origin())
+        .json(&json!({
+            "username": USERNAME,
+            "password": PASSWORD,
+            "rememberMe": true
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        fresh.status(),
+        StatusCode::OK,
+        "the browser that was locked out signs in again and is answered"
+    );
+    let renewed = extract_cookie(&fresh).expect("the sign-in answers with a session");
+    assert_eq!(
+        status_of(&srv, "/api/auth/session", Some(&renewed)).await,
+        StatusCode::OK,
+        "the browser the sign-in answered is served"
+    );
+    let repaired: Value =
+        serde_json::from_str(&fs::read_to_string(state_file(&srv)).unwrap()).unwrap();
+    assert_eq!(
+        repaired["version"],
+        json!(1),
+        "the sign-in repairs the file"
     );
 }
