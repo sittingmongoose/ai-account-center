@@ -1099,7 +1099,7 @@ mod tests {
     }
 
     #[test]
-    fn a_session_without_hourly_rows_still_costs_its_tokens() {
+    fn a_session_without_hourly_rows_is_priced_at_its_first_moment() {
         let session = ScanRow {
             first: Some(CHANGE - HOUR),
             last: Some(CHANGE + 60_000),
@@ -1114,7 +1114,7 @@ mod tests {
             &StepChange { from: CHANGE },
         );
         let breakdown = &worker["session"][0]["modelBreakdowns"][0];
-        assert_eq!(breakdown["cost"], 2.0);
+        assert_eq!(breakdown["cost"], 1.0);
     }
 
     #[test]

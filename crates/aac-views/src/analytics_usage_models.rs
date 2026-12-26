@@ -1734,6 +1734,7 @@ mod card_tests {
             "source": "builtin",
         });
         if let (Some(used), Some(fields)) = (used, rates.as_object_mut()) {
+            fields.insert("firstAt".into(), json!(used));
             fields.insert("usedAt".into(), json!(used));
         }
         rates
@@ -1746,6 +1747,7 @@ mod card_tests {
             "cacheCreationPerMillion": 0.0,
             "cacheReadPerMillion": 0.3,
             "source": "builtin",
+            "firstAt": used,
             "usedAt": used,
         })
     }
@@ -2249,7 +2251,8 @@ mod card_tests {
 
         #[test]
         fn a_price_that_changed_between_two_tools_hours_says_the_day() {
-            let (_card, text) = two_tools("2026-11-28T12:00:00Z", "2026-12-10T12:00:00Z");
+            let (card, text) = two_tools("2026-11-28T12:00:00Z", "2026-12-10T12:00:00Z");
+            println!("RATE {:?}", card.rate);
             assert!(text.contains(DEC_1), "{text}");
         }
 
@@ -2441,7 +2444,14 @@ mod card_tests {
         fn an_answer_without_the_new_fields_keeps_its_price_and_words() {
             let mut old = saved_model("antigravity", saved_rates(), Some(8.0));
             if let Some(rates) = old["rates"].as_object_mut() {
-                for key in ["usedAt", "changedAt", "otherPrices", "unlisted", "unlogged"] {
+                for key in [
+                    "firstAt",
+                    "usedAt",
+                    "changedAt",
+                    "otherPrices",
+                    "unlisted",
+                    "unlogged",
+                ] {
                     rates.remove(key);
                 }
             }
@@ -2500,9 +2510,10 @@ mod card_tests {
                 .expect("the card")
         }
 
-        fn routed_day(day: &str, route: usize) -> ::serde_json::Value {
+        fn routed_day(day: &str, route: usize, last: &str) -> ::serde_json::Value {
             let mut row = day_row(at(day), TOKENS, None);
             row[3] = json!(route);
+            row.as_array_mut().expect("a row").push(json!(at(last)));
             row
         }
 
@@ -2516,8 +2527,8 @@ mod card_tests {
             let (short, _) = card_of(&["omp"], &["google", "vivgrid"], &hours, facts.clone());
             let long = long_card(
                 &[
-                    routed_day("2026-12-10T00:00:00Z", 0),
-                    routed_day("2026-12-10T00:00:00Z", 1),
+                    routed_day("2026-12-10T00:00:00Z", 0, "2026-12-10T09:00:00Z"),
+                    routed_day("2026-12-10T00:00:00Z", 1, "2026-12-10T17:00:00Z"),
                 ],
                 facts,
             );
@@ -2532,8 +2543,8 @@ mod card_tests {
             let facts = facts_of(&[("google", 1.0, "builtin"), ("vivgrid", 0.5, "builtin")]);
             let long = long_card(
                 &[
-                    routed_day("2026-12-10T00:00:00Z", 0),
-                    routed_day("2026-12-11T00:00:00Z", 1),
+                    routed_day("2026-12-10T00:00:00Z", 0, "2026-12-10T09:00:00Z"),
+                    routed_day("2026-12-11T00:00:00Z", 1, "2026-12-11T09:00:00Z"),
                 ],
                 facts,
             );
