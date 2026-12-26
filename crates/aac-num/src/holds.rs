@@ -92,6 +92,7 @@ impl<T: Copy> Holds<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use alloc::vec;
 
     #[test]
     fn a_value_that_never_changed_holds_at_every_moment() {
