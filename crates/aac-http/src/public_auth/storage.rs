@@ -606,16 +606,7 @@ impl Sessions {
             }
         }
         let open = BTreeSet::new();
-        let epoch = if records.len() > SESSION_CAP {
-            files.epoch().ok()
-        } else {
-            None
-        };
-        let facts = SessionFacts {
-            open: &open,
-            signer: None,
-            epoch,
-        };
+        let facts = facts(files, records.len(), &open, None);
         Self {
             records: index(kept(records.into_values().collect(), at, &facts)),
             watchers: BTreeMap::new(),
@@ -691,16 +682,7 @@ impl Sessions {
             .filter(|(_, invalidated)| invalidated.receiver_count() > 0)
             .map(|(key, _)| key.clone())
             .collect();
-        let epoch = if sessions.len() > SESSION_CAP {
-            files.epoch().ok()
-        } else {
-            None
-        };
-        let facts = SessionFacts {
-            open: &open,
-            signer,
-            epoch,
-        };
+        let facts = facts(files, sessions.len(), &open, signer);
         let entries = kept(sessions.into_values().collect(), at, &facts);
         files.write_json(SESSIONS, &json!({"version":1,"sessions":entries}))?;
         self.records = index(entries);
@@ -868,6 +850,26 @@ struct SessionFacts<'a> {
     open: &'a BTreeSet<String>,
     signer: Option<&'a str>,
     epoch: Option<i64>,
+}
+
+/// The facts the list is judged by, for a list of `len` records: the pages open
+/// now, the browser signing in, and the current epoch — read only when the list
+/// is too long, and an epoch that cannot be read ends nobody.
+fn facts<'a>(
+    files: &Files,
+    len: usize,
+    open: &'a BTreeSet<String>,
+    signer: Option<&'a str>,
+) -> SessionFacts<'a> {
+    SessionFacts {
+        open,
+        signer,
+        epoch: if len > SESSION_CAP {
+            files.epoch().ok()
+        } else {
+            None
+        },
+    }
 }
 
 fn standing(record: &Stored, facts: &SessionFacts<'_>) -> (Standing, i64) {
