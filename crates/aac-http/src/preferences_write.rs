@@ -25,20 +25,22 @@ pub(crate) fn retry_busy_lease<T>(
     deadline: Instant,
     mut claim: impl FnMut() -> Result<T, Decline>,
 ) -> Result<T, Decline> {
-    loop {
-        match claim() {
-            Err(Decline::Busy) => {
-                let remaining = deadline.saturating_duration_since(Instant::now());
-                if remaining.is_zero() {
-                    return Err(Decline::Busy);
-                }
-                std::thread::sleep(remaining.min(Duration::from_millis(5)));
-                if Instant::now() >= deadline {
-                    return Err(Decline::Busy);
-                }
+    let within = deadline.saturating_duration_since(Instant::now());
+    let mut declined = None;
+    let answer = aac_files::wait_while_busy(within, || {
+        claim().map_err(|decline| {
+            if decline == Decline::Busy {
+                aac_core::Failure::new(Cause::Busy, "the lease is held")
+            } else {
+                declined = Some(decline);
+                aac_core::Failure::new(Cause::Refused, "the lease was refused")
             }
-            result => return result,
-        }
+        })
+    });
+    match answer {
+        Ok(value) => Ok(value),
+        Err(failure) if failure.cause == Cause::Busy => Err(Decline::Busy),
+        Err(_) => Err(declined.unwrap_or(Decline::Unsupported)),
     }
 }
 
