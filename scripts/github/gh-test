@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 import argparse
 import datetime
+import fnmatch
 import json
 import math
 import os
@@ -12,6 +13,8 @@ import sys
 import tempfile
 import time
 
+import yaml
+
 REPO = "sittingmongoose/ai-account-center"
 POLL_SECONDS = int(os.environ.get("GH_TEST_POLL_SECONDS", 150))
 START_SECONDS = min(15, POLL_SECONDS)
@@ -19,6 +22,7 @@ RUNNERS = {"linux": "ubuntu-latest", "windows": "windows-latest", "mac": "macos-
 LANE_MINUTES = float(os.environ.get("GH_TEST_MINUTES", 55))
 SETUP_MINUTES = 35
 REHEARSAL_MINUTES = 350
+STEP_MINUTES = 120
 CLOSE_TO_LIMIT = 0.8
 LANE_RUNNER = pathlib.Path(__file__).resolve().parent / "lane-runner.py"
 PUSH_CI_SECTIONS = {"name", "on", "permissions", "concurrency", "jobs"}
@@ -147,6 +151,38 @@ def spent_minutes(job):
     return (end - start).total_seconds() / 60
 
 
+def limit_every_step(text):
+    lines = text.splitlines()
+    kept = []
+    steps = 0
+    index = 0
+    while index < len(lines):
+        if not re.match(r"^      - ", lines[index]):
+            kept.append(lines[index])
+            index += 1
+            continue
+        block = [lines[index]]
+        index += 1
+        while index < len(lines) and not re.match(r"^      - |^  \S", lines[index]):
+            block.append(lines[index])
+            index += 1
+        steps += 1
+        while block and not block[-1].strip():
+            block.pop()
+        own = [at for at, inner in enumerate(block) if re.match(r"^        timeout-minutes: \d+$", inner)]
+        if own:
+            for at in own:
+                if int(block[at].split(": ")[1]) > STEP_MINUTES:
+                    block[at] = f"        timeout-minutes: {STEP_MINUTES}"
+        else:
+            block.append(f"        timeout-minutes: {STEP_MINUTES}")
+        kept.extend(block)
+        kept.append("")
+    while kept and not kept[-1].strip():
+        kept.pop()
+    return "\n".join(kept) + "\n", steps
+
+
 def rehearsal(head, branch):
     text = git("show", f"{head}:.github/workflows/push-ci.yml") + "\n"
     sections = set(re.findall(r"^([\w-]+):", text, re.M))
@@ -170,13 +206,45 @@ def rehearsal(head, branch):
         if re.search(r"^    strategy:", job, re.M):
             limits.append((pattern[:-1] + r" \(.+\)$", int(found[0])))
     text, limited = re.subn(r"^    timeout-minutes: .*$", f"    timeout-minutes: {REHEARSAL_MINUTES}", text, flags=re.M)
+    text, limited_steps = limit_every_step(text)
     text, marked = re.subn(r"^    runs-on: .*$", r"\g<0>\n    continue-on-error: true", text, flags=re.M)
     text, pinned = re.subn(r"^( +)persist-credentials: false$", rf"\g<0>\n\1ref: {head}", text, flags=re.M)
     if gates != 1 or not names or marked != len(names) or pinned < len(names) or limited != len(names):
         refuse(f"push-ci.yml changed its shape: {gates} gates, {len(names)} other jobs, "
                  f"{marked} runners, {pinned} checkouts, {limited} limits")
+    if limited_steps != len(re.findall(r"^      - ", text, re.M)):
+        refuse(f"push-ci.yml changed its shape: {limited_steps} steps limited out of "
+                 f"{len(re.findall(r'^      - ', text, re.M))}")
     return (f"name: {branch}\n\non:\n  push:\n    branches: ['{branch}']\n\n"
             f"permissions:\n  contents: read\n\n{text}"), computers, limits
+
+
+def starts_on_push(workflow, branch):
+    try:
+        sections = yaml.safe_load(workflow)
+    except yaml.YAMLError:
+        return False
+    if not isinstance(sections, dict):
+        return False
+    events = sections.get(True, sections.get("on"))
+    if isinstance(events, str):
+        return events == "push"
+    if isinstance(events, list):
+        return "push" in events
+    if not isinstance(events, dict) or "push" not in events:
+        return False
+    patterns = (events["push"] or {}).get("branches", ["*"])
+    return any(fnmatch.fnmatch(branch, pattern) for pattern in patterns)
+
+
+def refuse_other_runs(head, branch):
+    folder = ".github/workflows/"
+    paths = git("ls-tree", "--full-tree", "--name-only", head, folder).splitlines()
+    others = [path.removeprefix(folder) for path in paths if starts_on_push(git("show", f"{head}:{path}"), branch)]
+    if others:
+        refuse(f"GitHub would also start {', '.join(others)} of this commit on the lane, and a red run mails the "
+               "repository's owner. Is this the folder you meant? Start gh-test in your own checkout, on a commit "
+               "whose workflows start by themselves only on main")
 
 
 def push_lane(branch, head, files):
@@ -259,6 +327,8 @@ def main():
     head = git("rev-parse", "HEAD")
     ticket = secrets.token_hex(4)
     branch = f"lane/{args.name}-{ticket}"
+    print(f"testing {git('rev-parse', '--show-toplevel')}: {git('log', '-1', '--format=%h %s', head)}", flush=True)
+    refuse_other_runs(head, branch)
     if args.push_ci:
         workflow, expected, limits = rehearsal(head, branch)
         files = {workflow_path(branch): workflow}

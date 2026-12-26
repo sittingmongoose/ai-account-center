@@ -33,6 +33,14 @@ function git(cwd: string, ...args: string[]): string {
   return done.stdout.trim();
 }
 
+function addWorkflow(lab: Lab, name: string, source: string): Lab {
+  fs.writeFileSync(path.join(lab.checkout, '.github/workflows', name), source);
+  git(lab.checkout, 'add', '.');
+  git(lab.checkout, 'commit', '--quiet', '-m', `the ${name} workflow`);
+  lab.head = git(lab.checkout, 'rev-parse', 'HEAD');
+  return lab;
+}
+
 function makeLab(pushCi = pushCiSource): Lab {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'aac-gh-test-'));
   labs.push(root);
@@ -238,6 +246,38 @@ describe('an outdated run', () => {
   });
 });
 
+describe('the workflows that start by themselves', () => {
+  const another = (branches: string) =>
+    [
+      'name: Another',
+      'on:',
+      '  push:',
+      `    branches: ${branches}`,
+      'jobs:',
+      '  work:',
+      '    runs-on: ubuntu-latest',
+      '    steps:',
+      "      - run: 'true'",
+      '',
+    ].join('\n');
+
+  test('refuses a commit whose own workflow would also start on the lane, before anything is pushed', async () => {
+    const lab = addWorkflow(makeLab(), 'lab-start.yml', another("['**']"));
+    const done = await runTool(lab, 'push-ci');
+    expect(done.status, done.stdout).toBe(2);
+    expect(done.stderr).toContain('GitHub would also start lab-start.yml of this commit on the lane');
+    expect(done.run, 'nothing was pushed').toBeUndefined();
+    expect(branchesOf(lab).split('\n').filter((ref) => ref.includes('/lane/'))).toEqual([]);
+  });
+
+  test('lets a workflow that starts only on main be, and runs as usual', async () => {
+    const lab = addWorkflow(makeLab(), 'lab-main.yml', another('[main]'));
+    const done = await runTool(lab, 'push-ci');
+    expect(done.status, done.stderr).toBe(0);
+    expect(done.results.filter((line) => !line.endsWith('PASSED'))).toEqual([]);
+  });
+});
+
 describe('the rehearsal of Push CI', () => {
   const official = Bun.YAML.parse(pushCiSource) as AnyWorkflow;
   const officialJobs = Object.keys(official.jobs).filter((name) => name !== 'ci-gate');
@@ -270,10 +310,52 @@ describe('the rehearsal of Push CI', () => {
       }
       const officialJob = structuredClone(official.jobs[name]);
       delete officialJob['timeout-minutes'];
+      for (const step of officialJob.steps as unknown as { 'timeout-minutes'?: number }[]) {
+        delete step['timeout-minutes'];
+      }
+      for (const step of job.steps as unknown as { 'timeout-minutes'?: number }[]) {
+        delete step['timeout-minutes'];
+      }
       expect(job, name).toEqual(officialJob);
     }
     expect(done.run!.workflow.on).toEqual({ push: { branches: [done.run!.branch] } });
     expect(done.run!.workflow.permissions).toEqual({ contents: 'read' });
+  });
+
+  test('every step of the rehearsal ends by a limit of its own, 120 minutes unless it asks for less', async () => {
+    const done = await runTool(makeLab(), 'push-ci');
+    expect(done.status, done.stderr).toBe(0);
+    const rehearsed = done.run!.workflow as unknown as AnyWorkflow;
+    let counted = 0;
+    for (const [name, job] of Object.entries(rehearsed.jobs)) {
+      const source = official.jobs[name];
+      expect(job.steps.length, name).toBe(source.steps.length);
+      job.steps.forEach((step, at) => {
+        counted += 1;
+        const own = (source.steps[at] as unknown as { 'timeout-minutes'?: number })['timeout-minutes'];
+        expect(step['timeout-minutes'], `${name} step ${at}`).toBe(Math.min(own ?? 120, 120));
+      });
+      expect(job['timeout-minutes'], `${name} keeps the rehearsal limit`).toBe(350);
+    }
+    expect(counted, 'the whole workflow is covered').toBeGreaterThan(30);
+  });
+
+  test('a step that asks for more than 120 minutes is held to 120, and one that asks for less keeps its own', async () => {
+    const edited = pushCiSource
+      .replace('      - name: Checkout code\n', '      - name: Checkout code\n        timeout-minutes: 3\n')
+      .replace(
+        '      - name: Setup pinned Rust toolchain\n',
+        '      - name: Setup pinned Rust toolchain\n        timeout-minutes: 400\n'
+      );
+    const done = await runTool(makeLab(edited), 'push-ci');
+    expect(done.status, done.stderr).toBe(0);
+    const steps = Object.values((done.run!.workflow as unknown as AnyWorkflow).jobs).flatMap(
+      (job) => job.steps as unknown as { 'timeout-minutes'?: number }[]
+    );
+    expect(steps.filter((step) => step['timeout-minutes'] === 3).length, 'the small one stays').toBe(1);
+    expect(steps.filter((step) => step['timeout-minutes'] === 400).length, 'none escapes 120').toBe(0);
+    expect(steps.every((step) => (step['timeout-minutes'] ?? 0) > 0)).toBe(true);
+    expect(steps.every((step) => (step['timeout-minutes'] ?? 0) <= 120)).toBe(true);
   });
 
   test('a job that fails leaves the run green and ends 1; one that never ran ends 2', async () => {
