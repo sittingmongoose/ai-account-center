@@ -211,9 +211,8 @@ pub struct Rate {
     pub cache_read: f64,
     /// `source` (`"builtin"` when the row carries none).
     pub source: String,
-    /// Every moment the price's own table changed at, in order, as the parts give them; `join` keeps
-    /// the ones between the earliest and the latest hour it joined. Empty when the table never
-    /// changed, which is also what a model CCS lists no rate for carries.
+    /// Every moment the price's own table changed at, in order, as the parts and the row give them.
+    /// Empty when the table never changed, which is also what a model CCS lists no rate for carries.
     pub changed: Vec<i64>,
     /// Whether other hours of the model have other prices than this one.
     pub other_prices: bool,
@@ -257,23 +256,24 @@ pub fn join(parts: impl IntoIterator<Item = Part>) -> Option<Rate> {
             }
         }
     }
-    kept.map(|rate| {
-        let (first, used) = (rate.first, rate.used);
-        let changed = rate
-            .changed
-            .into_iter()
-            .filter(|at| *at > first && *at <= used)
-            .collect();
-        Rate {
-            changed,
-            unlisted: rate.unlisted || unlisted,
-            unlogged: rate.unlogged || unlogged,
-            ..rate
-        }
+    kept.map(|rate| Rate {
+        unlisted: rate.unlisted || unlisted,
+        unlogged: rate.unlogged || unlogged,
+        ..rate
     })
 }
 
 impl Rate {
+    /// The days the price changed at between the earliest and the latest hour it was used at, in
+    /// order: the moments of its own table that fall in `(first, used]`.
+    pub fn days(&self) -> Vec<i64> {
+        self.changed
+            .iter()
+            .copied()
+            .filter(|at| *at > self.first && *at <= self.used)
+            .collect()
+    }
+
     /// The JSON the view writes (`{in, out, cw, cr, source}`).
     pub fn to_json(&self) -> Value {
         let mut value = json!({ "in": self.input, "out": self.output, "cw": self.cache_write, "cr": self.cache_read, "source": self.source });

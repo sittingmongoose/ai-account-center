@@ -27,7 +27,7 @@ pub const FREE: &str = "Free";
 pub fn is_free_rate(rate: Option<&Rate>) -> bool {
     rate.is_some_and(|r| {
         r.source != "fallback"
-            && r.changed.is_empty()
+            && r.days().is_empty()
             && !r.other_prices
             && !r.unlisted
             && !r.unlogged
@@ -329,7 +329,7 @@ fn rate_text(m: &PageModel, zone: &Zone) -> String {
             rate_source(&rate.source)
         );
         let days = rate
-            .changed
+            .days()
             .iter()
             .filter_map(|at| analytics_view::md_txt(zone, *at))
             .collect::<Vec<_>>();
@@ -2251,15 +2251,8 @@ mod card_tests {
 
         #[test]
         fn a_price_that_changed_between_two_tools_hours_says_the_day() {
-            let (card, text) = two_tools("2026-11-28T12:00:00Z", "2026-12-10T12:00:00Z");
-            let facts = facts_of(&[("google", 1.0, "builtin")]);
-            let mut seen = format!("rate {:?};", card.rate);
-            for (key, row) in facts.as_object().expect("table") {
-                if key.starts_with("gemini-4-argon") {
-                    seen.push_str(&format!(" {key} holdsFrom {};", row["holdsFrom"]));
-                }
-            }
-            assert!(text.contains(DEC_1), "{text} || {seen}");
+            let (_card, text) = two_tools("2026-11-28T12:00:00Z", "2026-12-10T12:00:00Z");
+            assert!(text.contains(DEC_1), "{text}");
         }
 
         #[test]
