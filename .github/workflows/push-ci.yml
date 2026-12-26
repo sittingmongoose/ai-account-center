@@ -899,7 +899,7 @@ jobs:
       - name: Test the agent's sign-in sessions on Windows
         if: ${{ !cancelled() }}
         run: |
-          cargo test --locked -p aac-agent --lib signin_session:: --no-fail-fast
+          cargo test --locked -p aac-agent --lib signin_session --no-fail-fast
 
       - name: Test the whole Update all run on Windows
         if: ${{ !cancelled() }}
