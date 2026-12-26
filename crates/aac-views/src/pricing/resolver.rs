@@ -1041,7 +1041,9 @@ mod tests {
         }
     }
 
-    fn over_priced_rows(rows: &[(&str, &[(&str, f64, f64)])]) -> (tempfile::TempDir, Resolver) {
+    type DevRow<'a> = (&'a str, &'a [(&'a str, f64, f64)]);
+
+    fn over_priced_rows(rows: &[DevRow<'_>]) -> (tempfile::TempDir, Resolver) {
         let providers: Map<String, Value> = rows
             .iter()
             .map(|(provider, models)| {

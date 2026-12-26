@@ -251,11 +251,11 @@ mod tests {
             cache_read_per_million: 0.15,
         };
         assert_eq!(
-            dated_price_of(&flash, newest, FLASH_DAY - 1).map(|rates| rates.input_per_million),
+            dated_price_of(flash, newest, FLASH_DAY - 1).map(|rates| rates.input_per_million),
             Some(0.75)
         );
         assert_eq!(
-            dated_price_of(&flash, newest, FLASH_DAY).map(|rates| rates.input_per_million),
+            dated_price_of(flash, newest, FLASH_DAY).map(|rates| rates.input_per_million),
             Some(1.5)
         );
     }
@@ -269,7 +269,7 @@ mod tests {
             cache_creation_per_million: 0.0,
             cache_read_per_million: 0.105,
         };
-        assert!(dated_price_of(&flash, reseller, FLASH_DAY).is_none());
+        assert!(dated_price_of(flash, reseller, FLASH_DAY).is_none());
         let plain = Table::get().direct("claude-sonnet-4-6").expect("row");
         let newest = Rates {
             input_per_million: 1.5,
@@ -277,6 +277,6 @@ mod tests {
             cache_creation_per_million: 0.0,
             cache_read_per_million: 0.15,
         };
-        assert!(dated_price_of(&plain, newest, FLASH_DAY).is_none());
+        assert!(dated_price_of(plain, newest, FLASH_DAY).is_none());
     }
 }
