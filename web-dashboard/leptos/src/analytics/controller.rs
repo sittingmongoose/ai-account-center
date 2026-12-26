@@ -623,6 +623,9 @@ impl Analytics {
             answer.remove(SCENE_COPY);
         }
         let mut s = self.0.st.borrow_mut();
+        if s.scene == Scene::Drawing && !draws_scene(&answer) {
+            s.scene = Scene::Waiting;
+        }
         s.answer = Some(answer);
         s.restored = true;
         if s.dashboard.is_none()
@@ -1257,7 +1260,7 @@ impl Analytics {
         }
         if !has && self.restore() {
             self.render_head();
-            self.render("static");
+            self.draw_what_is_kept();
             self.spawn_refresh(false, "morph", Opts::default());
             return;
         }

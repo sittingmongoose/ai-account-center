@@ -213,14 +213,16 @@ test('step wraps and travel remembers stable reading IDs through reordered refre
   assert.equal(current().id, chosen.id);
   assert.equal(ui.value.textContent, '0%');
   assert.deepEqual(marked(), ['0%']);
-  chart.travel(-1);
+  chart.travel(1);
   assert.equal(current().id, 'daily-1');
+  chart.travel(-1);
+  assert.equal(current().id, chosen.id);
   chart.travel(-1);
   const [, place, total] = ui.chartCount.textContent.match(/^(\d+) of (\d+)$/);
   assert.equal(place, total);
   assert.equal(rowsOf(ui.chartList).at(-1).chosen, true);
   chart.travel(1);
-  assert.equal(current().id, 'daily-1');
+  assert.equal(current().id, chosen.id);
 });
 
 test('quota detail selection follows the account when its position, label and reading change', t => {
@@ -630,4 +632,94 @@ test('the chart list on Home keeps the services together, ahead of the usage cha
   assert.ok(charts.length > 2);
   assert.deepEqual(names.slice(0, charts.length), charts);
   assert.deepEqual(names.slice(charts.length, charts.length + usageCharts.length), usageCharts.map(e => e.label));
+});
+
+const changed = (fields, ...ids) => ({
+  ...usageView, spatial: {
+    ...usageView.spatial, exhibits: usageView.spatial.exhibits.map(e => ids.includes(e.id) ? { ...e, ...fields(e) } : e),
+  },
+});
+const without = (...ids) => changed(() => ({ max: 1, items: [] }), ...ids);
+const place = ({ ui }) => [ui.chartName.textContent, ui.chartCount.textContent];
+const swipeTo = (shown, id) => {
+  for (const { id: passed } of lap(shown)) {
+    if (passed === id) return;
+    shown.chart.travel(1);
+  }
+  assert.fail(id + ' never came round');
+};
+
+test('a usage chart whose readings run out keeps its place, its filters and its neighbours', t => {
+  for (const page of ['home', 'analytics']) {
+    for (const id of ['models', 'donut']) {
+      const shown = panel(t, { page });
+      if (page === 'home') shown.update(homeOf(crowd));
+      shown.update(usageView, 'analytics');
+      const order = lap(shown).map(e => e.id);
+      swipeTo(shown, id);
+      const before = place(shown);
+      shown.update({ ...without(id), state: { ...usageView.state, range: '24h' } }, 'analytics');
+      if (page === 'home') assert.deepEqual(place(shown), before);
+      assert.equal(shown.ui.chartName.textContent, id);
+      assert.equal(shown.ui.empty.textContent, 'No readings in this view');
+      assert.equal(shown.ui.filtersOpen.hidden, false);
+      shown.update(usageView, 'analytics');
+      assert.equal(shown.current().exhibit.id, id);
+      assert.deepEqual(place(shown), before);
+      swipeTo(shown, order[0]);
+      assert.deepEqual(lap(shown).map(e => e.id), order);
+    }
+  }
+});
+
+test('the way back leads to the chart left behind although another one has run out of readings', t => {
+  const home = panel(t, { page: 'home' });
+  home.update(homeOf(crowd));
+  home.update(usageView, 'analytics');
+  for (const { id } of lap(home)) {
+    home.update(usageView, 'analytics');
+    swipeTo(home, id);
+    const left = home.ui.chartName.textContent;
+    home.chart.travel(1);
+    home.update(without('donut'), 'analytics');
+    home.chart.travel(-1);
+    assert.equal(home.ui.chartName.textContent, left);
+  }
+});
+
+test('a usage chart comes to Home with its first readings', t => {
+  const home = panel(t, { page: 'home' });
+  const listed = () => rowsOf(home.ui.chartList).map(row => row.name);
+  home.update(homeOf(crowd));
+  home.update(without('models'), 'analytics');
+  assert.equal(listed().includes('models'), false);
+  assert.equal(listed().includes('donut'), true);
+  home.update(usageView, 'analytics');
+  assert.equal(listed().includes('models'), true);
+});
+
+test('eight turns show all eight scenes from the chart the view opens on', t => {
+  const zero = e => ({ max: 1, items: e.items.map(i => ({ ...i, text: '0', value: 0 })) });
+  for (const [quiet, first] of [[[], 'trend'], [['trend'], 'trend-cost'], [['trend', 'trend-cost'], 'models']]) {
+    const analytics = panel(t);
+    analytics.update(changed(zero, ...quiet));
+    const whole = lap(analytics);
+    assert.equal(whole[0].id, first);
+    assert.deepEqual(whole.slice(0, 8).map(sceneOf).sort(), everyScene);
+    analytics.update(usageView);
+    assert.deepEqual(lap(analytics).map(e => e.id), whole.map(e => e.id));
+  }
+});
+
+test('Home offers filters and names a range on the charts they change, Analytics on every chart', t => {
+  for (const page of ['home', 'analytics']) {
+    const shown = panel(t, { page });
+    if (page === 'home') shown.update(homeOf(crowd));
+    shown.update(usageView, 'analytics');
+    for (const [id, follows] of [['info-agenda', page === 'analytics'], ['trend', true]]) {
+      swipeTo(shown, id);
+      assert.equal(shown.ui.filtersOpen.hidden, !follows, page + ' ' + id);
+      assert.equal(shown.ui.fresh.textContent.startsWith(usageView.usage.head.date), follows, page + ' ' + id);
+    }
+  }
 });

@@ -1,5 +1,5 @@
 import { write } from './assist.js';
-import { aged, catalogue, historyId, inTurn, joinsHome } from './catalog.js';
+import { aged, catalogue, followsFilters, historyId, inTurn, joinsHome } from './catalog.js';
 import { pigment } from './layout.js';
 import { compareWindows, acceptedShares, readingText } from './guides.js';
 import { chartList, condition, inked, lettered, plate, readingList, readingTitle } from './listing.js';
@@ -47,10 +47,11 @@ export function createReadings(page, panel, { render, action, inspect, dark, pre
   const sources = Object.fromEntries((page === 'home' ? ['home', 'analytics'] : [page])
     .map(name => [name, { view: {}, latest: {}, kept: false }]));
   const usage = () => (chart?.page ?? page) === 'analytics';
-  let exhibits = [], listed = [], chart, item, scope;
+  const filtered = () => usage() && (page === 'analytics' || followsFilters(chart));
+  const joined = new Set();
+  let exhibits = [], listed = [], chart, item, scope, opener;
   let pendingFocus, revision=0;
   const selected = new Map();
-  let first = true;
   const tint = i => pigment(i, tintIndex(chart, i), dark(), chart.kind);
   const lists = { charts: chartList(ui, turnTo), readings: readingList(ui, { tint, select }) };
 
@@ -65,7 +66,7 @@ export function createReadings(page, panel, { render, action, inspect, dark, pre
     const trouble = analytics ? load?.error || (fresh?.stale || fresh?.failed) && (fresh.note || 'Not up to date')
       : load || lead && (lead === 'Updated' ? aged(age) : lead !== 'Refreshing') && join(lead, age);
     const overdue = chart?.items.filter(i => i !== item && i.overdue).length;
-    write(ui.fresh, analytics ? join(range, state) : load || join([lead, age].filter(Boolean).join(' '), fresh?.statusMore));
+    write(ui.fresh, analytics ? join(filtered() && range, state) : load || join([lead, age].filter(Boolean).join(' '), fresh?.statusMore));
     ui.stale.textContent = trouble || (overdue ? overdue + (overdue === 1 ? ' reading is' : ' readings are') + ' not up to date' : '');
     ui.fresh.classList.toggle('hx-warn', Boolean(trouble));
   }
@@ -129,7 +130,7 @@ export function createReadings(page, panel, { render, action, inspect, dark, pre
     lists.charts.show(listed, chart);
     lists.readings.show(chart, item);
     ui.account.hidden = usage() || !item?.accountId;
-    ui.filtersOpen.hidden = !usage();
+    ui.filtersOpen.hidden = !filtered();
     if (usage()) filters();
     status();
     render(item ? chart : null, item?.id, reason, direction);
@@ -207,10 +208,15 @@ export function createReadings(page, panel, { render, action, inspect, dark, pre
     return source.page === 'analytics' ? [storm, skyline] : [skyline, storm];
   }
 
+  function joins(chart) {
+    if (joinsHome(chart) && chart.items.length) joined.add(chart.id);
+    return joined.has(chart.id);
+  }
+
   function charts(source) {
     const { latest, kept } = sources[source];
     const found = catalogue(source, latest, kept);
-    const shown = source === 'home' ? compareWindows(found) : source === page ? found : found.filter(joinsHome);
+    const shown = source === 'home' ? compareWindows(found) : source === page ? found : found.filter(joins);
     return shown.map(inked).flatMap(e => looks({
       ...e.id === 'donut' ? acceptedShares(e, latest.usage) : e, page: source,
     }));
@@ -222,7 +228,7 @@ export function createReadings(page, panel, { render, action, inspect, dark, pre
     const upcoming = Object.keys(sources).flatMap(charts);
     const { state, usage: used } = sources.analytics?.latest ?? {};
     const filter = JSON.stringify([state, used?.head?.custom && used.head.date]);
-    const reason = first ? 'entry' : usage() && filter !== scope ? 'filter' : 'refresh';
+    const reason = !opener ? 'entry' : usage() && filter !== scope ? 'filter' : 'refresh';
     if (prepare && reason === 'refresh' && !pendingFocus && item) {
       const candidate = upcoming.find(e => e.id === chart.id && e.kind === chart.kind);
       if (candidate?.items.some(i => i.id === item.id)) {
@@ -240,21 +246,21 @@ export function createReadings(page, panel, { render, action, inspect, dark, pre
       const account = history || item?.accountId;
       for (const [name, view] of next) sources[name].view = view;
       listed = upcoming;
-      exhibits = inTurn(upcoming);
       scope = filter;
       const accepted = pendingFocus && sources.analytics?.view.quota?.focus?.find(f => f.id === pendingFocus.account);
       const focus = accepted && (pendingFocus.compare == null || accepted.compare === pendingFocus.compare)
-        && forAccount(exhibits, accepted.id);
-      const retained = exhibits.find(e => e.id === chart?.id);
-      const quota = account && usage() && (exhibits.find(e => e.id === 'quota' && e.items.some(i => i.accountId === account))
-        || exhibits.find(e => e.id === 'info-quota'));
-      const target = focus || (retained ?? forAccount(exhibits, history) ?? (quota || undefined)
-        ?? exhibits.find(e => e.items.some(i => i.value > 0)) ?? exhibits.find(e => e.items.length) ?? exhibits[0]);
+        && forAccount(listed, accepted.id);
+      const retained = listed.find(e => e.id === chart?.id);
+      const quota = account && usage() && (listed.find(e => e.id === 'quota' && e.items.some(i => i.accountId === account))
+        || listed.find(e => e.id === 'info-quota'));
+      const target = focus || (retained ?? forAccount(listed, history) ?? (quota || undefined)
+        ?? listed.find(e => e.items.some(i => i.value > 0)) ?? listed.find(e => e.items.length) ?? listed[0]);
       if (usage() && target && account) {
         const matching = target.items.find(i => i.accountId === account);
         if (matching) selected.set(target.sourceId || target.id, matching.id);
       }
-      if (target?.items.length) first = false;
+      if (target?.items.length) opener ??= target.id;
+      exhibits = inTurn(listed, opener);
       if (focus) pendingFocus = undefined;
       exhibit(target, focus && reason === 'refresh' ? 'exhibit' : reason);
     }

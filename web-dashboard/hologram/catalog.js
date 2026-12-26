@@ -307,17 +307,19 @@ const charts = new Map([
 ]);
 export const sceneOf = chart => chart?.id === 'models' && chart.kind === 'stack' ? 'beams' : chart?.kind;
 
-export function inTurn(exhibits) {
+export function inTurn(exhibits, opener) {
   const scenes = new Map();
-  for (const chart of exhibits) scenes.set(sceneOf(chart), [...scenes.get(sceneOf(chart)) ?? [], chart]);
+  for (const chart of [...exhibits].sort((a, b) => (b.id === opener) - (a.id === opener))) {
+    scenes.set(sceneOf(chart), [...scenes.get(sceneOf(chart)) ?? [], chart]);
+  }
   return [...scenes.values()]
     .flatMap((shown, scene) => shown.map((chart, i) => ({ chart, scene, turn: i ? i / shown.length : -1 })))
     .sort((a, b) => a.turn - b.turn || a.scene - b.scene)
     .map(({ chart }) => chart);
 }
 
-export const joinsHome = chart => chart.items.length > 0
-  && (chart.id === 'info-agenda' || charts.has(chart.id) && chart.id !== 'quota');
+export const followsFilters = chart => charts.has(chart.id);
+export const joinsHome = chart => chart.id === 'info-agenda' || followsFilters(chart) && chart.id !== 'quota';
 
 const states = new Set(['measured', 'projected', 'over', 'partial', 'cached', 'unavailable']);
 const blockFields = new Set(['version', 'snapshot', 'exhibits', 'recentKeys']);
