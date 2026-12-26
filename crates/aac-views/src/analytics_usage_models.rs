@@ -1034,7 +1034,7 @@ mod card_tests {
             refreshing: false,
             refreshing_remote: json!([]),
         };
-        let zone = intl::Zone::utc();
+        let zone = intl::Zone::proven(0, aac_num::ecma::MAX_TIME, &[[0, 0]]).expect("UTC zone");
         let pricing = crate::analytics_activity::Pricing::decode(Some(&facts()))
             .expect("the filed facts decode");
         let now = to;
@@ -1088,7 +1088,7 @@ mod card_tests {
         let payload = answer(&argon_hours(), from, read);
         let data = activity_data(&payload, read).expect("activity");
         let state = page();
-        let zone = intl::Zone::utc();
+        let zone = intl::Zone::proven(0, aac_num::ecma::MAX_TIME, &[[0, 0]]).expect("UTC zone");
         let models = models_shown(&data, &state);
         let argon = models
             .iter()
@@ -1122,7 +1122,7 @@ mod card_tests {
         let payload = answer(&hours, from, read);
         let data = activity_data(&payload, read).expect("activity");
         let state = page();
-        let zone = intl::Zone::utc();
+        let zone = intl::Zone::proven(0, aac_num::ecma::MAX_TIME, &[[0, 0]]).expect("UTC zone");
         let models = models_shown(&data, &state);
         let argon = models
             .iter()
