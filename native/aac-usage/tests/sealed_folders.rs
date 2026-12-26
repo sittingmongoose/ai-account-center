@@ -412,6 +412,8 @@ fn sealed_folders_backfill_records_for_all_sealing_tools_and_skip_recorded_neigh
             .unwrap()
             .set_modified(UNIX_EPOCH + Duration::from_millis(OLD as u64))
             .unwrap();
+        let settle = Duration::from_millis(60);
+        std::thread::sleep(settle);
     };
     let scan_kind = |kind: &str, home: &Path, ccs: &Path, previous: Option<&Value>| {
         let mut prints = json!({"_store": {"settledBefore": {kind: cutoff}, "settledSlot": slot}});

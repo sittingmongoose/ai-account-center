@@ -58,6 +58,8 @@ fn settled_rollout_resumes_within_one_cadence() {
         .unwrap();
     let old_size = file.metadata().unwrap().len();
     drop(file);
+    let settle = Duration::from_millis(60);
+    std::thread::sleep(settle);
     let slot = NOW / SLOT_MS;
     let first = scan(home.path(), None, slot);
     assert_eq!(input(&first), 100);

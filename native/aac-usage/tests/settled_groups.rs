@@ -23,6 +23,8 @@ fn write_at(path: &Path, lines: &[Value], mtime_ms: i64) {
         .unwrap()
         .set_modified(UNIX_EPOCH + Duration::from_millis(mtime_ms as u64))
         .unwrap();
+    let settle = Duration::from_millis(60);
+    std::thread::sleep(settle);
 }
 
 fn write_old(path: &Path, lines: &[Value]) {
