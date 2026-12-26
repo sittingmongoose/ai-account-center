@@ -183,19 +183,20 @@ has no entry for it and the rows are reported under Other, as any usage no
 provider claims. Its models (`swe-2-1-max`, `swe-2-1-high`) are the table's
 `swe-2-1` row, so their cost is a listed rate: $0.50 per million input, $2.50
 output and $0.05 cache read through the end of January 30, 2027 Pacific time,
-and $2.00 / $10.00 / $0.20 from that day on. A model with no listed rate is "not
-logged", never zero and never a guessed price; totals that include one say
-partial.
+and $2.00 / $10.00 / $0.20 from January 31, 2027 on. A model with no listed rate
+is "not logged", never zero and never a guessed price; totals that include one
+say partial.
 
-A price that changed is chosen by the hour, not by the reading: every cost is
-the listed rate that held at the hour its tokens belong to, so a month that
-spans a change is right on both sides of it and a record filed later costs what
-it would have cost on its own day. Three models carry a dated price: Gemini 4
-Argon from December 1, 2026, Gemini 3.8 Flash from January 1, 2027, and
-`swe-2-1` from January 31, 2027. They read the same way in filing, reimport,
-backfill and the hours the page prices itself. A session whose price changed
-inside its span names no cost by token type, because its totals cannot say
-which side of the change each token was on; an hour always does.
+A price that changed is chosen by the hour, not by the reading. An hour with no
+saved cost, and a record filed from now on, costs the listed rate that held at
+the hour its tokens belong to; a cost the tool logged itself stays exactly as
+logged. So a month that spans a change is right on both sides of it, and a
+record filed later costs what it would have cost on its own day. Three models
+carry a dated price: Gemini 4 Argon from December 1, 2026, Gemini 3.8 Flash
+from January 1, 2027, and `swe-2-1` from January 31, 2027. They read the same
+way in filing, reimport, backfill and the hours the page prices itself, and a
+model whose hours held two prices shows the last of them beside the cost it
+explains, with the day the price changed.
 
 A dashboard from before Devin was an Analytics tool reads the same store: the
 Devin hours stay there and are only left out of its totals again.
