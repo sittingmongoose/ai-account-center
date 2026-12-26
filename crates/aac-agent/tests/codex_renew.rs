@@ -435,47 +435,60 @@ fn a_refused_reading_is_renewed_although_days_are_left() {
     assert_eq!(fixture.launched(), 1);
 }
 
-fn renew_work_beside(bytes: &str) -> (Value, bool) {
+#[test]
+fn a_login_beside_tokens_without_an_account_is_still_renewed() {
     let fixture = Fixture::new();
     fixture.write_login(ACCOUNT, NOW + DAY_MS, NOW - 9 * DAY_MS, "chatgpt");
-    fixture.write_beside("spare", bytes);
-    fixture.install("renew", NOW + 10 * DAY_MS, &stamp(NOW));
-    let answer = fixture.ask(&fixture.request(), NOW);
-    let claim = matches!(
-        aac_agent::codex_tool_login(
-            &fixture.home,
-            &fixture.home.join(".ccs"),
-            &identity(ACCOUNT)
-        ),
-        aac_agent::ToolLogin::Found(_)
+    fixture.write_beside(
+        "spare",
+        r#"{"auth_mode":"chatgpt","tokens":{"refresh_token":"theirs"}}"#,
     );
-    (answer, claim)
+    fixture.install("renew", NOW + 10 * DAY_MS, &stamp(NOW));
+
+    let answer = fixture.ask(&fixture.request(), NOW);
+
+    assert_eq!(answer["outcome"], "renewed", "{answer}");
+    assert_eq!(fixture.launched(), 1);
 }
 
 #[test]
-fn a_renewal_beside_a_cut_off_file_neither_renews_nor_claims() {
-    let (answer, claim) = renew_work_beside("{\"tokens\":");
+fn a_login_beside_an_empty_object_is_still_renewed() {
+    let fixture = Fixture::new();
+    fixture.write_login(ACCOUNT, NOW + DAY_MS, NOW - 9 * DAY_MS, "chatgpt");
+    fixture.write_beside("spare", "{}");
+    fixture.install("renew", NOW + 10 * DAY_MS, &stamp(NOW));
+
+    let answer = fixture.ask(&fixture.request(), NOW);
+
+    assert_eq!(answer["outcome"], "renewed", "{answer}");
+    assert_eq!(fixture.launched(), 1);
+}
+
+#[test]
+fn a_login_beside_a_cut_off_login_is_not_renewed() {
+    let fixture = Fixture::new();
+    let before = fixture.write_login(ACCOUNT, NOW + DAY_MS, NOW - 9 * DAY_MS, "chatgpt");
+    fixture.write_beside("spare", "{\"tokens\":");
+    fixture.install("renew", NOW + 10 * DAY_MS, &stamp(NOW));
+
+    let answer = fixture.ask(&fixture.request(), NOW);
 
     assert_eq!(answer["outcome"], "failed", "{answer}");
     assert_eq!(answer["reason"], "not-listed", "{answer}");
-    assert!(!claim, "the claim's lookup listed through the cut-off file");
+    assert_eq!(fixture.launched(), 0);
+    assert_eq!(std::fs::read_to_string(fixture.login()).unwrap(), before);
 }
 
 #[test]
-fn a_renewal_beside_tokens_without_an_account_still_renews() {
-    let (answer, claim) =
-        renew_work_beside(r#"{"auth_mode":"chatgpt","tokens":{"refresh_token":"theirs"}}"#);
+fn the_claims_lookup_beside_a_cut_off_login_is_not_listed() {
+    let fixture = Fixture::new();
+    fixture.write_login(ACCOUNT, NOW + 9 * DAY_MS, NOW - DAY_MS, "chatgpt");
+    fixture.write_beside("spare", "{\"tokens\":");
+    let ccs = fixture.home.join(".ccs");
 
-    assert_eq!(answer["outcome"], "renewed", "{answer}");
-    assert!(claim);
-}
+    let found = aac_agent::codex_tool_login(&fixture.home, &ccs, &identity(ACCOUNT));
 
-#[test]
-fn a_renewal_beside_an_empty_file_still_renews() {
-    let (answer, claim) = renew_work_beside("{}");
-
-    assert_eq!(answer["outcome"], "renewed", "{answer}");
-    assert!(claim);
+    assert_eq!(found, aac_agent::ToolLogin::NotListed);
 }
 
 #[test]
