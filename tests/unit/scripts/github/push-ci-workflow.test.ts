@@ -1355,6 +1355,14 @@ describe('push ci workflow coverage', () => {
     expect(commandsOf(mac)).not.toContain('test-limit.py');
   });
 
+  test('a Mac step that ends at its limit leaves the steps after it to run', () => {
+    const steps = jobs['mac-tests'].steps.filter((candidate) => candidate.run);
+    expect(steps.length).toBeGreaterThan(1);
+    for (const candidate of steps.slice(1)) {
+      expect(candidate.if, candidate.name).toBe('${{ !cancelled() }}');
+    }
+  });
+
   test('the Mac job runs in the land check and its rehearsal, never on main or a pull request', () => {
     const runsOn = (eventName: string, ref: string, author = '') =>
       truthy(
