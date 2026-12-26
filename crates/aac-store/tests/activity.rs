@@ -217,6 +217,53 @@ fn the_same_report_twice_writes_nothing() {
 }
 
 #[test]
+fn a_day_named_dense_comes_back_hour_by_hour_and_the_others_as_days() {
+    let dir = temp_dir("act-dense-days");
+    let engine = open(&dir);
+    let read = T0 + 40 * D;
+    let first_day = (read - 3 * D) / D * D;
+    let second_day = first_day + D;
+    ingest(
+        &engine,
+        vec![complete(
+            "ubuntu",
+            read,
+            vec![
+                cell(first_day + 10 * H, Some(SESSION_A), "gpt-6", 100),
+                cell(first_day + 12 * H, Some(SESSION_A), "gpt-6", 200),
+                cell(second_day + 9 * H, Some(SESSION_A), "gpt-6", 300),
+            ],
+        )],
+    );
+    let answer = call(
+        &engine,
+        "activityRange",
+        json!({
+            "fromMs": first_day,
+            "toMs": second_day + D - 1,
+            "resolution": "day",
+            "dayStarts": [first_day, second_day, second_day + D],
+            "denseDays": [first_day],
+        }),
+    );
+    let rows = answer["rows"].as_array().expect("rows");
+    let buckets: Vec<(u64, u64)> = rows
+        .iter()
+        .map(|row| {
+            (
+                row[0].as_u64().expect("a bucket"),
+                row[14].as_u64().expect("a resolution"),
+            )
+        })
+        .collect();
+    assert_eq!(
+        buckets,
+        vec![(first_day + 10 * H, 0), (first_day + 12 * H, 0), (second_day, 1)],
+        "the dense day keeps its hours and the other day stays one row"
+    );
+}
+
+#[test]
 fn a_reread_replaces_and_never_adds() {
     let dir = temp_dir("act-replace");
     let engine = open(&dir);
