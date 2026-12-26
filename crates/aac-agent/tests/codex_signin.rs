@@ -1,3 +1,4 @@
+//! The `codex` sign-in run against a stand-in program, on the platforms that can host it.
 #![cfg(target_os = "linux")]
 #![allow(clippy::unwrap_used, clippy::expect_used, missing_docs)]
 
