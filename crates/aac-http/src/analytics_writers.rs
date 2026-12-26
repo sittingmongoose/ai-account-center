@@ -90,20 +90,12 @@ impl ResolverPricing {
 }
 
 fn price_of(pricing: &aac_views::pricing::Pricing) -> Price {
-    let rates = |rates: aac_views::pricing::Rates| Rates {
+    pricing.holdings().map(|rates| Rates {
         input: rates.input_per_million,
         output: rates.output_per_million,
         cache_creation: rates.cache_creation_per_million,
         cache_read: rates.cache_read_per_million,
-    };
-    let (first, later) = pricing.holdings();
-    Price::new(
-        rates(first),
-        later
-            .into_iter()
-            .map(|(from, found)| (from, rates(found)))
-            .collect(),
-    )
+    })
 }
 
 impl Pricing for ResolverPricing {

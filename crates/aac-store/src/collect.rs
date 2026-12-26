@@ -96,36 +96,8 @@ pub struct Rates {
     pub cache_read: f64,
 }
 
-#[derive(Clone, Debug, PartialEq)]
-pub struct Price {
-    first: Rates,
-    later: Vec<(i64, Rates)>,
-}
-
-impl Price {
-    pub fn one(rates: Rates) -> Price {
-        Price {
-            first: rates,
-            later: Vec::new(),
-        }
-    }
-
-    pub fn new(first: Rates, later: Vec<(i64, Rates)>) -> Price {
-        Price { first, later }
-    }
-
-    pub fn at(&self, at: i64) -> Rates {
-        self.later
-            .iter()
-            .rev()
-            .find(|(from, _)| *from <= at)
-            .map_or(self.first, |(_, rates)| *rates)
-    }
-
-    pub fn changed(&self) -> bool {
-        !self.later.is_empty()
-    }
-}
+/// The price a model holds from each moment, the endless rate first.
+pub type Price = aac_num::holds::Holds<Rates>;
 
 #[derive(Clone, Debug)]
 pub struct PricingResolution {

@@ -6,6 +6,7 @@
 use std::collections::HashMap;
 use std::path::Path;
 
+use aac_num::holds::Holds;
 use serde_json::{Map, Value};
 
 use super::models_dev::{
@@ -39,50 +40,7 @@ impl Rates {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) struct Price {
-    first: Rates,
-    later: Vec<(i64, Rates)>,
-}
-
-impl Price {
-    pub(crate) fn one(rates: Rates) -> Price {
-        Price {
-            first: rates,
-            later: Vec::new(),
-        }
-    }
-
-    pub(crate) fn new(first: Rates, later: Vec<(i64, Rates)>) -> Price {
-        Price { first, later }
-    }
-
-    pub(crate) fn first(&self) -> Rates {
-        self.first
-    }
-
-    pub(crate) fn at(&self, at_ms: i64) -> Rates {
-        self.later
-            .iter()
-            .rev()
-            .find(|(from, _)| *from <= at_ms)
-            .map_or(self.first, |(_, rates)| *rates)
-    }
-
-    pub(crate) fn changed(&self) -> bool {
-        !self.later.is_empty()
-    }
-
-    pub(crate) fn changes_between(&self, first_ms: i64, last_ms: i64) -> bool {
-        self.later
-            .iter()
-            .any(|(from, _)| *from > first_ms && *from <= last_ms)
-    }
-
-    pub(crate) fn later(&self) -> &[(i64, Rates)] {
-        &self.later
-    }
-}
+pub(crate) type Price = Holds<Rates>;
 
 /// `ModelPricing`: rates plus the optional per-service-tier overrides.
 #[derive(Clone, Debug)]
@@ -93,9 +51,9 @@ pub struct Pricing {
 }
 
 impl Pricing {
-    /// The endless rate, then each later one with the moment it holds from.
-    pub fn holdings(&self) -> (Rates, Vec<(i64, Rates)>) {
-        (self.price.first(), self.price.later().to_vec())
+    /// The price itself: the endless rate, then each later one with the moment it holds from.
+    pub fn holdings(&self) -> &Holds<Rates> {
+        &self.price
     }
 }
 

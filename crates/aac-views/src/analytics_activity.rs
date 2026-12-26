@@ -1429,7 +1429,7 @@ fn price_breakdowns(
             source: row.source.clone(),
         });
         let straddles = span.is_some_and(|(first, last)| {
-            found.is_some_and(|row| row.price.changes_between(first, last))
+            found.is_some_and(|row| row.price.changes_within(first, last))
         });
         let list_rate = rates.as_ref().filter(|rates| rates.source != "fallback");
         let parts = list_rate.filter(|_| !straddles).map(|rate| {
