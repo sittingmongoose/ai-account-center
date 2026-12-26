@@ -392,11 +392,13 @@ struct ModelSlot {
     last_ms: i64,
 }
 
+/// The hours a session's unlogged tokens were written in: the token weight of those hours and the
+/// sum of `weight * rate` per token type, so one weighted rate prices the session's own tokens.
 #[derive(Default)]
 struct PricedHours {
-    cost: f64,
-    tokens: [f64; 4],
-    fallback: f64,
+    weight: f64,
+    rates: [f64; 4],
+    last_at: i64,
 }
 
 fn unlogged_by_hour(
@@ -447,13 +449,19 @@ fn unlogged_by_hour(
             .or_insert_with(|| pricing.resolve(&row.model, key.0.as_deref(), at))
             .clone();
         let tokens = entry_tokens(row).map(|value| value as f64);
-        let listed = listed(tokens, resolution.rates);
+        let weight: f64 = tokens.iter().sum();
+        let rates = resolution.rates;
         let priced = by_hour.entry((session.to_owned(), key)).or_default();
-        priced.cost += listed;
-        priced.fallback += if resolution.source == "fallback" { listed } else { 0.0 };
-        for (total, value) in priced.tokens.iter_mut().zip(tokens) {
-            *total += value;
+        priced.weight += weight;
+        for (sum, rate) in
+            priced
+                .rates
+                .iter_mut()
+                .zip([rates.input, rates.output, rates.cache_creation, rates.cache_read])
+        {
+            *sum += weight * rate;
         }
+        priced.last_at = priced.last_at.max(at);
     }
 }
 
@@ -546,25 +554,23 @@ fn each_session(rows: &[&ScanRow], srows: &[&ScanRow], pricing: &dyn Pricing, mu
         let mut breakdowns: Vec<(f64, Value)> = Vec::new();
         for model in bucket.models {
             let (provider, name) = &model.key;
-            let priced = by_hour.get(&(session_id.to_owned(), model.key.clone()));
-            let mut unlogged = model.unlogged;
-            let mut cost = model.logged;
-            let mut fallback = 0.0;
-            if let Some(priced) = priced {
-                cost += priced.cost;
-                fallback += priced.fallback;
-                for (pending, done) in unlogged.iter_mut().zip(priced.tokens) {
-                    *pending = (*pending - done).max(0.0);
-                }
-            }
+            let hours = by_hour.get(&(session_id.to_owned(), model.key.clone()));
+            let at = hours.map_or(model.last_ms, |hours| hours.last_at);
             let resolution = resolved
-                .entry((model.key.clone(), model.last_ms))
-                .or_insert_with(|| pricing.resolve(name, provider.as_deref(), model.last_ms));
-            let listed = listed(unlogged, resolution.rates);
-            cost += listed;
-            if resolution.source == "fallback" {
-                fallback += listed;
-            }
+                .entry((model.key.clone(), at))
+                .or_insert_with(|| pricing.resolve(name, provider.as_deref(), at));
+            let rates = match hours.filter(|hours| hours.weight > 0.0) {
+                None => resolution.rates,
+                Some(hours) => Rates {
+                    input: hours.rates[0] / hours.weight,
+                    output: hours.rates[1] / hours.weight,
+                    cache_creation: hours.rates[2] / hours.weight,
+                    cache_read: hours.rates[3] / hours.weight,
+                },
+            };
+            let listed = listed(model.unlogged, rates);
+            let cost = model.logged + listed;
+            let fallback = if resolution.source == "fallback" { listed } else { 0.0 };
             let mut breakdown = Map::new();
             breakdown.insert("modelName".into(), json!(&**name));
             if let Some(provider) = provider {
@@ -862,6 +868,7 @@ mod tests {
             first: Some(CHANGE - HOUR),
             last: Some(CHANGE + 60_000),
             hour: None,
+            tokens: [2_000_000, 0, 0, 0],
             ..changed_hour(CHANGE)
         };
         let worker = worker_from_rows(
@@ -872,7 +879,7 @@ mod tests {
             &StepChange { from: CHANGE },
         );
         let breakdown = &worker["session"][0]["modelBreakdowns"][0];
-        assert_eq!(breakdown["inputTokens"], 1_000_000);
+        assert_eq!(breakdown["inputTokens"], 2_000_000);
         assert_eq!(breakdown["cost"], 3.0);
     }
 
@@ -884,6 +891,7 @@ mod tests {
             first: Some(CHANGE - 3 * HOUR),
             last: Some(CHANGE - 60_000),
             hour: None,
+            tokens: [2_000_000, 0, 0, 0],
             ..changed_hour(CHANGE - HOUR)
         };
         let worker = worker_from_rows(
@@ -894,7 +902,7 @@ mod tests {
             &StepChange { from: CHANGE },
         );
         let breakdown = &worker["session"][0]["modelBreakdowns"][0];
-        assert_eq!(breakdown["inputTokens"], 1_000_000);
+        assert_eq!(breakdown["inputTokens"], 2_000_000);
         assert_eq!(breakdown["cost"], 2.0);
     }
 

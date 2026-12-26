@@ -260,9 +260,9 @@ struct SessionBucket {
 
 #[derive(Default)]
 struct OracleHours {
-    cost: f64,
-    tokens: [f64; 4],
-    fallback: f64,
+    weight: f64,
+    rates: [f64; 4],
+    last_at: i64,
 }
 
 fn unlogged_by_hour(hourly: &[Value], pricing: &dyn Pricing, into: &mut HashMap<(String, String), OracleHours>) {
@@ -289,18 +289,18 @@ fn unlogged_by_hour(hourly: &[Value], pricing: &dyn Pricing, into: &mut HashMap<
         ];
         let resolution = pricing.resolve(&model_name, provider.as_deref(), at);
         let rates = resolution.rates;
-        let listed = (tokens[0] / 1_000_000.0) * rates.input
-            + (tokens[1] / 1_000_000.0) * rates.output
-            + (tokens[2] / 1_000_000.0) * rates.cache_creation
-            + (tokens[3] / 1_000_000.0) * rates.cache_read;
+        let weight: f64 = tokens.iter().sum();
         let priced = into.entry((session.to_string(), model_key)).or_default();
-        priced.cost += listed;
-        if resolution.source == "fallback" {
-            priced.fallback += listed;
+        priced.weight += weight;
+        for (sum, rate) in
+            priced
+                .rates
+                .iter_mut()
+                .zip([rates.input, rates.output, rates.cache_creation, rates.cache_read])
+        {
+            *sum += weight * rate;
         }
-        for (total, value) in priced.tokens.iter_mut().zip(tokens) {
-            *total += value;
-        }
+        priced.last_at = priced.last_at.max(at);
     }
 }
 
@@ -399,32 +399,29 @@ pub fn aggregate_sessions(rows: &[Value], hourly: &[Value], pricing: &dyn Pricin
         for (model_key, mut model) in bucket.models {
             let model_name = model["modelName"].as_str().unwrap_or("").to_string();
             let provider = model.get("provider").and_then(Value::as_str);
-            let priced = by_hour.get(&(session_id.clone(), model_key.clone()));
+            let hours = by_hour.get(&(session_id.clone(), model_key.clone()));
             let last_ms = bucket.last.get(&model_key).copied().unwrap_or(bucket.last_ms);
-            let mut unlogged = bucket.unlogged.get(&model_key).copied().unwrap_or([0.0; 4]);
-            let mut cost = bucket.logged.get(&model_key).copied().unwrap_or(0.0);
-            let mut fallback = 0.0;
-            if let Some(priced) = priced {
-                cost += priced.cost;
-                fallback += priced.fallback;
-                for (pending, done) in unlogged.iter_mut().zip(priced.tokens) {
-                    *pending = (*pending - done).max(0.0);
-                }
-            }
+            let at = hours.map_or(last_ms, |hours| hours.last_at);
             let resolved = cache
-                .entry((model_key.clone(), last_ms))
-                .or_insert_with(|| pricing.resolve(&model_name, provider, last_ms))
+                .entry((model_key.clone(), at))
+                .or_insert_with(|| pricing.resolve(&model_name, provider, at))
                 .clone();
-            let rates = resolved.rates;
-            let [input, output, write, read] = unlogged;
+            let rates = match hours.filter(|hours| hours.weight > 0.0) {
+                None => resolved.rates,
+                Some(hours) => Rates {
+                    input: hours.rates[0] / hours.weight,
+                    output: hours.rates[1] / hours.weight,
+                    cache_creation: hours.rates[2] / hours.weight,
+                    cache_read: hours.rates[3] / hours.weight,
+                },
+            };
+            let [input, output, write, read] = bucket.unlogged.get(&model_key).copied().unwrap_or([0.0; 4]);
             let listed = (input / 1_000_000.0) * rates.input
                 + (output / 1_000_000.0) * rates.output
                 + (write / 1_000_000.0) * rates.cache_creation
                 + (read / 1_000_000.0) * rates.cache_read;
-            cost += listed;
-            if resolved.source == "fallback" {
-                fallback += listed;
-            }
+            let cost = bucket.logged.get(&model_key).copied().unwrap_or(0.0) + listed;
+            let fallback = if resolved.source == "fallback" { listed } else { 0.0 };
             model.insert("cost".into(), json!(cost));
             if fallback > 0.0 {
                 model.insert("fallbackCost".into(), json!(fallback));
