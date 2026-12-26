@@ -2,7 +2,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 use crate::signin_session::process::{Command, ProcessEvent, spawn};
 use std::collections::BTreeMap;
-use std::io::Write as _;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
@@ -152,7 +151,9 @@ async fn a_stop_while_the_relay_is_starting_is_a_seen_end() {
         ),
     )
     .expect("startup fixture module");
-    let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("relay fixture socket");
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+        .await
+        .expect("relay fixture socket");
     let port = listener
         .local_addr()
         .expect("a port for the fixture")
@@ -168,14 +169,14 @@ async fn a_stop_while_the_relay_is_starting_is_a_seen_end() {
         env,
         pty: true,
     });
-    let accepting = tokio::task::spawn_blocking(move || listener.accept());
-    let (mut relay, _) = tokio::time::timeout(START_WITHIN, accepting)
+    let (mut relay, _) = tokio::time::timeout(START_WITHIN, listener.accept())
         .await
         .expect("the relay is starting")
-        .expect("the fixture socket")
         .expect("the relay connected");
     handle.kill();
-    relay.write_all(b"go").expect("the relay may go on");
+    tokio::io::AsyncWriteExt::write_all(&mut relay, b"go")
+        .await
+        .expect("the relay may go on");
     let seen = handle.stop().await;
     assert!(seen, "the end was not seen");
 }
