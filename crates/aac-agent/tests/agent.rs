@@ -1049,7 +1049,7 @@ fn live_shaped_codex_checkpoint_memory(legacy: bool) {
                     let (p0, p1, p2, p3) = (mix(b + 12), mix(b + 13), mix(b + 14), mix(b + 15));
                     let _ = write!(
                         self.buf,
-                        ",\"{k0:016x}{k1:016x}{k2:016x}{k3:016x}\":{{\"newestUsageMs\":{ms},\"size\":{sz},\"mtimeMs\":{ms},\"head\":\"{h0:016x}{h1:016x}{h2:016x}{h3:016x}\",\"tail\":\"{t0:016x}{t1:016x}{t2:016x}{t3:016x}\",\"pathKey\":\"{p0:016x}{p1:016x}{p2:016x}{p3:016x}\",\"fileIdentity\":\"fd00:{i:x}\",\"settledCheckedSlot\":2991000,\"appendState\":{{\"head\":\"{h0:016x}{h1:016x}{h2:016x}{h3:016x}\",\"tail\":\"{t0:016x}{t1:016x}{t2:016x}{t3:016x}\",\"parser\":{{\"model\":\"gpt-6.1-sol\",\"provider\":\"openai\",\"previous\":[{inp}.0,{out}.0,{cr}.0,0.0],\"sessionDigest\":\"{k0:016x}\"}}}}}}",
+                        ",\"{k0:016x}{k1:016x}{k2:016x}{k3:016x}\":{{\"newestUsageMs\":{ms},\"size\":{sz},\"mtimeMs\":{ms},\"head\":\"{h0:016x}{h1:016x}{h2:016x}{h3:016x}\",\"tail\":\"{t0:016x}{t1:016x}{t2:016x}{t3:016x}\",\"pathKey\":\"{p0:016x}{p1:016x}{p2:016x}{p3:016x}\",\"fileIdentity\":\"fd00:{i:x}\",\"changeStamp\":\"1\",\"settledCheckedSlot\":2991000,\"appendState\":{{\"head\":\"{h0:016x}{h1:016x}{h2:016x}{h3:016x}\",\"tail\":\"{t0:016x}{t1:016x}{t2:016x}{t3:016x}\",\"parser\":{{\"model\":\"gpt-6.1-sol\",\"provider\":\"openai\",\"previous\":[{inp}.0,{out}.0,{cr}.0,0.0],\"sessionDigest\":\"{k0:016x}\"}}}}}}",
                         ms = self.old_ms,
                         sz = 4096u64 + u64::from(i),
                         inp = 10_000 + (i % 50_000),
@@ -1099,6 +1099,10 @@ fn live_shaped_codex_checkpoint_memory(legacy: bool) {
         "tail": settled_fp.tail,
         "pathKey": settled_path_key,
         "fileIdentity":format!("{:x}:{:x}", meta.dev(), meta.ino()),
+        "changeStamp": aac_usage::fsx::identity_and_change_stamp(&settled_file, &meta)
+            .expect("settled change stamp")
+            .1
+            .to_string(),
         "settledCheckedSlot":2_991_000,
         "appendState":{
             "head": settled_fp.head,
