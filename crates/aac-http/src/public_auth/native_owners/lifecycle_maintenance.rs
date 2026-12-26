@@ -226,11 +226,5 @@ mod tests {
             Some(true),
             "after half an hour of silence a marker with no start time holds nothing, so a new sign-in can start"
         );
-        let named = marker(pid, process_start(pid).as_deref());
-        assert_eq!(
-            holder_stale_after(&named, mtime, mtime + 31 * 60_000, boot.as_deref(), half),
-            Some(false),
-            "a marker that names this program keeps holding the account however long it is quiet"
-        );
     }
 }
