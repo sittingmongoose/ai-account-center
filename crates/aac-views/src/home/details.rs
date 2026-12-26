@@ -58,7 +58,7 @@ fn claude_grant(key: &str) -> Option<&'static str> {
     (!number.is_empty() && number.bytes().all(|b| b.is_ascii_digit())).then_some(state)
 }
 
-fn codex_banked(key: &str) -> bool {
+fn banked_key(key: &str) -> bool {
     let chars: Vec<char> = key.chars().collect();
     ci_at(&chars, 0, "banked")
         && (ci_at(&chars, 6, "resets")
@@ -85,7 +85,7 @@ pub fn is_reset_window(account: Acc, w: &Win) -> bool {
     let key = w.key().unwrap_or("");
     match text(account.get("provider")) {
         "claude" => key == "reset_credits_available" || claude_grant(key).is_some(),
-        "codex" => codex_banked(key),
+        "codex" | "antigravity" => banked_key(key),
         "zai" => zai_pack(key).is_some(),
         _ => false,
     }
@@ -116,6 +116,14 @@ fn refill_words(w: &Win) -> R<String> {
     }
     let joined = words.split(" + ").collect::<Vec<_>>().join(", ");
     title_word(&joined)
+}
+
+fn banked_words(provider: &str) -> &'static str {
+    match provider {
+        "codex" => "Eligible Codex usage windows",
+        "antigravity" => "Eligible Antigravity usage windows",
+        _ => "",
+    }
 }
 
 /// reset-rows.mjs `resetRowsOf`: one row per reset the reading lists, `windows` being the account's visible ones.
@@ -155,17 +163,27 @@ pub fn reset_rows_of(account: Acc, windows: &[Win]) -> R<Vec<ResetRow>> {
                 sampled_at_ms,
                 sampled: String::new(),
             });
-        } else if provider == "codex" && codex_banked(key) {
+        } else if matches!(provider, "codex" | "antigravity") && banked_key(key) {
             let Some(left) = count(w.get("remaining")) else {
                 continue;
             };
             if left == 0 {
                 continue;
             }
+            let granted = refill_words(w)?;
             rows.push(ResetRow {
                 key: format!("{id}|{key}"),
-                refills: "Eligible Codex usage windows".into(),
-                state: "ready".into(),
+                refills: if granted.is_empty() {
+                    banked_words(provider).into()
+                } else {
+                    granted
+                },
+                state: if provider == "antigravity" && w.get("claimable") != Some(&Value::Bool(true))
+                {
+                    "saved".into()
+                } else {
+                    "ready".into()
+                },
                 left,
                 count: left,
                 expires_at_ms: expires(w.get("expiresAt"))?,
@@ -980,6 +998,41 @@ mod tests {
             acc(&json!({"id":"z","provider":"zai"})),
             &wins(&json!({"windows":[{"key":"5h"}]}))[0]
         ));
+    }
+
+    #[test]
+    fn antigravity_banked_resets_are_read_as_rows_with_their_own_refill_words() {
+        let account = json!({"id":"antigravity:b","provider":"antigravity","windows":[
+          {"key":"banked_resets","kind":"balance","remaining":2,"unit":"resets","claimable":true,
+           "clears":["weekly"],"expiresAt":"2026-11-16T14:47:00Z","sampledAt":"2026-11-09T14:47:00Z"},
+          {"key":"banked_resets_2","kind":"balance","remaining":1,"unit":"resets",
+           "reason":"usage-below-threshold"},
+          {"key":"gemini-5h","kind":"rate_limit","usedPercent":12.0}
+        ]});
+        let rows = reset_rows_of(acc(&account), &wins(&account)).expect("rows");
+        assert_eq!(rows.len(), 2, "{rows:?}");
+        assert_eq!(
+            (
+                rows[0].state.as_str(),
+                rows[0].left,
+                rows[0].refills.as_str()
+            ),
+            ("ready", 2, "Weekly")
+        );
+        assert_eq!(rows[0].expires_at_ms, Some(1_794_840_420_000.0));
+        assert_eq!(
+            (
+                rows[1].state.as_str(),
+                rows[1].refills.as_str(),
+                rows[1].expires_at_ms
+            ),
+            ("saved", "Eligible Antigravity usage windows", None)
+        );
+        assert!(is_reset_window(acc(&account), &wins(&account)[0]));
+        assert!(
+            !is_reset_window(acc(&account), &wins(&account)[2]),
+            "a meter is not a reset"
+        );
     }
 
     #[test]
