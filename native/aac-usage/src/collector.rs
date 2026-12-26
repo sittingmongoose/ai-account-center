@@ -466,6 +466,10 @@ fn indexes_known_paths(kind: &str) -> bool {
     kind == "codex"
 }
 
+fn settles_with_change_stamp(kind: &str) -> bool {
+    kind == "codex"
+}
+
 fn saved_codex_print_without_change_stamp(value: &Value) -> Option<Print> {
     let map = value.as_object()?;
     let string = |name: &str| map.get(name).and_then(Value::as_str).map(str::to_owned);
@@ -587,7 +591,10 @@ impl Collector {
             let Some(prints) = prior.kinds.get(kind) else {
                 continue;
             };
-            let by_path = path_index(prints, |print| print.is_settled(*cutoff));
+            let stamps_change = settles_with_change_stamp(kind);
+            let by_path = path_index(prints, |print| {
+                print.is_settled(*cutoff) && (!stamps_change || print.change_stamp().is_some())
+            });
             if !by_path.is_empty() {
                 settled_paths.insert(kind.clone(), by_path);
             }
