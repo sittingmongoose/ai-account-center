@@ -2794,13 +2794,12 @@ fn refused_login_is_offered_under(data_folder: &str) -> usize {
         json!({"version":1,"action":"inventory","provider":"codex",
             "homeDir":computer.home,"ccsDir":computer.home.join(data_folder)}),
     );
-    let offered = answered["homes"]
+    answered["homes"]
         .as_array()
         .unwrap()
         .iter()
         .filter(|home| !home["offers"].as_array().unwrap().is_empty())
-        .count();
-    offered
+        .count()
 }
 
 #[test]
