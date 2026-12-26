@@ -1153,11 +1153,13 @@ mod tests {
             Some(&world.ccs),
             &SpecialEnv::default(),
         );
-        assert_eq!(
-            antigravity_logins_of(&found.candidates, &identity()).len(),
-            1,
-            "two files, one account: {found:?}"
-        );
+        assert_eq!(found.candidates.len(), 2, "both files are read: {found:?}");
+        let keys: std::collections::BTreeSet<&str> = found
+            .candidates
+            .iter()
+            .filter_map(|candidate| candidate["identity"]["key"].as_str())
+            .collect();
+        assert_eq!(keys.len(), 1, "two files, one account: {found:?}");
     }
 
     async fn signs_in_beside_agys_own_file(text: &str) -> Value {
