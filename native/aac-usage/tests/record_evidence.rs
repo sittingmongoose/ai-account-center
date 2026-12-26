@@ -849,7 +849,12 @@ fn a_deleted_antigravity_conversation_needs_only_the_record_index_to_keep_its_us
         let cache = lab.ccs.path().join("antigravity-dbs-v1");
         match lost {
             "entry" => {
-                fs::remove_file(cache.join(format!("{}.agy", util::filekey("antigravity", &util::realpath(&one)))))
+                let walked = if cfg!(windows) {
+                    one.clone()
+                } else {
+                    util::realpath(&one)
+                };
+                fs::remove_file(cache.join(format!("{}.agy", util::filekey("antigravity", &walked))))
                     .unwrap()
             }
             _ => fs::remove_dir_all(&cache).unwrap(),
