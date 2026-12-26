@@ -279,11 +279,9 @@ const appUpdates = [
   'cargo test --locked -p aac-agent --test apps_update --features parity-fixtures --no-fail-fast',
 ];
 const macLimited = [
-  'python3 scripts/github/test-limit.py 120 480 signin cargo test --locked -p aac-agent --lib -- signin_session',
-  'python3 scripts/github/test-limit.py 120 180 cancel cargo test --locked -p aac-agent --test signin_cancel --test antigravity_verb',
-  'python3 scripts/github/test-limit.py 120 240 jobs cargo test --locked -p aac-http --lib -- lifecycle_jobs signin_callbacks',
-  'python3 scripts/github/test-limit.py 120 300 apps cargo test --locked -p aac-agent --lib -- apps::',
+  'python3 scripts/github/test-limit.py 180 1500 suite cargo test --locked -p aac-agent',
   'python3 scripts/github/test-limit.py 240 480 update cargo test --locked -p aac-agent --test apps_update --features parity-fixtures',
+  'python3 scripts/github/test-limit.py 120 240 jobs cargo test --locked -p aac-http --lib -- lifecycle_jobs signin_callbacks',
 ];
 const everyEventJobs = sourceJobs.filter(([name]) => name !== preLandJob);
 
