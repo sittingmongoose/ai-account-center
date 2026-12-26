@@ -1802,11 +1802,12 @@ fn a_started_sign_in_can_finish(text: Option<&str>) {
     );
 }
 
-fn the_saved_accounts_survive_a_new_login(held: &str) {
+fn the_saved_accounts_stay_after_a_sign_in(mut current: Value) {
     let computer = Computer::new();
     computer.name_instances(&[("work", "work@example.test")]);
-    computer.sign_in_instance("work", held);
-    let kept = json!([{"account_id": "account-other", "refresh_token": "theirs"}]);
+    let kept = json!([{"label": "kept"}]);
+    current["other_sessions"] = kept.clone();
+    computer.sign_in_instance("work", &current.to_string());
     file(&computer.home.join("issued.json"), &login("work", "new"));
 
     let reply = computer.step("prepare", "work", JOB);
@@ -1822,27 +1823,18 @@ fn the_saved_accounts_survive_a_new_login(held: &str) {
 }
 
 #[test]
-fn a_signed_out_file_keeps_the_other_accounts_codex_saved() {
-    the_saved_accounts_survive_a_new_login(
-        r#"{"auth_mode":"chatgpt","tokens":null,"other_sessions":[{"account_id":"account-other","refresh_token":"theirs"}]}"#,
-    );
+fn a_signed_out_file_keeps_the_saved_accounts() {
+    the_saved_accounts_stay_after_a_sign_in(json!({"auth_mode":"chatgpt","tokens":null}));
 }
 
 #[test]
-fn a_file_without_an_account_keeps_the_other_accounts_codex_saved() {
-    the_saved_accounts_survive_a_new_login(
-        r#"{"auth_mode":"chatgpt","tokens":{"refresh_token":"theirs"},"other_sessions":[{"account_id":"account-other","refresh_token":"theirs"}]}"#,
-    );
+fn a_login_without_an_account_keeps_the_saved_accounts() {
+    the_saved_accounts_stay_after_a_sign_in(serde_json::from_str(&no_email_login()).unwrap());
 }
 
 #[test]
-fn neighbour_the_own_login_keeps_the_other_accounts_codex_saved() {
-    let own = json!({
-        "auth_mode": "chatgpt",
-        "tokens": serde_json::from_str::<Value>(&login("work", "own")).unwrap()["tokens"].clone(),
-        "other_sessions": [{"account_id": "account-other", "refresh_token": "theirs"}],
-    });
-    the_saved_accounts_survive_a_new_login(&own.to_string());
+fn neighbour_the_own_login_keeps_the_saved_accounts() {
+    the_saved_accounts_stay_after_a_sign_in(serde_json::from_str(&login("work", "old")).unwrap());
 }
 
 fn no_email_login() -> String {
