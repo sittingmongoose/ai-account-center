@@ -1940,7 +1940,7 @@ fn project(
         model: String,
         provider: String,
         totals: Accumulator,
-        rates: Option<Rates>,
+        rates: Option<HourRate>,
         rates_seen: bool,
         tools: Vec<String>,
     }

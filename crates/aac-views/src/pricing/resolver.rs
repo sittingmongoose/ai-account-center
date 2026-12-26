@@ -530,7 +530,8 @@ impl Resolver {
             }
             if let Some(found) = self.resolve_models_dev(model, provider)
                 && (!found.rates.all_zero()
-                    || ccs_static_pricing(table, model).is_none_or(|maker| maker.rates.all_zero()))
+                    || ccs_static_pricing(table, model)
+                        .is_none_or(|maker| maker.price.first().all_zero()))
             {
                 return models_dev_resolution(table, model, found.rates);
             }
