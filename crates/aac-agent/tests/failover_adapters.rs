@@ -2814,6 +2814,30 @@ async fn additional_plans_kimi_zai_go_qwen_edge_cases() {
 
 #[cfg(target_os = "linux")]
 #[test]
+fn a_proxy_line_is_no_answer_from_google_about_a_login() {
+    use aac_agent::agy_usage::{AgyUsageOutcome, parse_agy_usage_output};
+
+    assert_eq!(
+        parse_agy_usage_output(Some(1), b"", b"Proxy Authentication Required"),
+        AgyUsageOutcome::Unavailable,
+        "a proxy that wants a password says nothing about the login"
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn the_sentence_agy_writes_when_nobody_is_signed_in_is_a_definite_no() {
+    use aac_agent::agy_usage::{AgyUsageOutcome, parse_agy_usage_output};
+
+    assert_eq!(
+        parse_agy_usage_output(Some(1), b"", b"Error: Authentication required."),
+        AgyUsageOutcome::NotSignedIn,
+        "agy's own sentence about the login is a definite no"
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
 fn agy_usage_staged_home_policy_timeout_and_version_checks() {
     use aac_agent::agy_usage::{
         AgyUsageOutcome, agy_version_supports_usage, parse_agy_usage_output, remaining_timeout_ms,

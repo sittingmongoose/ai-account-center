@@ -405,7 +405,7 @@ fn classify_error_text(exit_code: Option<i32>, text: &str) -> AgyUsageOutcome {
     if lower.contains("please sign in")
         || lower.contains("sign in to view account usage")
         || lower.contains("not signed in")
-        || lower.contains("authentication required")
+        || lower.contains("error: authentication required")
         || lower.contains("unauthenticated")
         || lower.contains("invalid_grant")
     {

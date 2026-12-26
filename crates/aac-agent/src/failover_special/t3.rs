@@ -18,6 +18,7 @@ use std::{
 };
 
 const HOMES: &str = ".t3/userdata/providers/antigravity";
+pub(crate) const NATIVE_PLACE: &str = "native";
 const TOKEN: &str = "antigravity-acp/antigravity-oauth-token";
 const PROOFS: &str = "antigravity-t3-identities.json";
 const PROOFS_LOCK: &str = "antigravity-t3-identities.lock";
@@ -72,9 +73,13 @@ impl IdentityTransport for GoogleUserinfo {
 }
 
 struct Login {
-    folder: Option<String>,
+    place: String,
     raw: Vec<u8>,
     value: Value,
+}
+
+fn key_for(place: &str, grant: &str) -> String {
+    sha256_hex(format!("antigravity-t3:{place}:{grant}"))
 }
 
 fn access_digest(access: &str) -> String {
@@ -86,14 +91,13 @@ impl Login {
         agy_native(&self.value).filter(|credential| !credential.refresh.is_empty())
     }
 
-    fn place(&self) -> &str {
-        self.folder.as_deref().unwrap_or("native")
+    fn t3_folder(&self) -> Option<&str> {
+        (self.place != NATIVE_PLACE).then_some(self.place.as_str())
     }
 
     fn key(&self) -> Option<String> {
-        let place = self.place();
         self.credential()
-            .map(|credential| sha256_hex(format!("antigravity-t3:{place}:{}", credential.refresh)))
+            .map(|credential| key_for(&self.place, &credential.refresh))
     }
 
     fn email(&self) -> Option<String> {
@@ -174,7 +178,7 @@ fn logins(home: &Path, tracker: &mut ReadTracker) -> Vec<Login> {
             }
             Ok(raw) => match decode_strict_json_object(&raw) {
                 Some(value) => found.push(Login {
-                    folder: Some(folder),
+                    place: folder,
                     raw,
                     value,
                 }),
@@ -189,7 +193,7 @@ fn logins(home: &Path, tracker: &mut ReadTracker) -> Vec<Login> {
         && let Some(value) = decode_strict_json_object(&raw)
     {
         found.push(Login {
-            folder: None,
+            place: NATIVE_PLACE.to_owned(),
             raw,
             value,
         });
@@ -200,7 +204,7 @@ fn logins(home: &Path, tracker: &mut ReadTracker) -> Vec<Login> {
 pub(crate) fn native_confirmed(home: &Path, now_ms: f64) -> Option<(String, String, String)> {
     let raw = strict_read(home, Path::new(AGY_NATIVE), 16_384).ok()?;
     let login = Login {
-        folder: None,
+        place: NATIVE_PLACE.to_owned(),
         value: decode_strict_json_object(&raw)?,
         raw,
     };
@@ -221,7 +225,6 @@ pub(crate) enum NativeLogin {
     Confirmed(Box<ConfirmedNative>),
 }
 
-#[allow(missing_docs)]
 pub(crate) struct ConfirmedNative {
     pub raw: Vec<u8>,
     pub credential: Credential,
@@ -243,7 +246,7 @@ pub(crate) fn native_login(home: &Path, env: &SpecialEnv<'_>) -> NativeLogin {
         return NativeLogin::NotALogin;
     };
     let login = Login {
-        folder: None,
+        place: NATIVE_PLACE.to_owned(),
         value,
         raw: raw.clone(),
     };
@@ -414,10 +417,9 @@ fn write_proofs(directory: &Path, proofs: &BTreeMap<String, Proof>) {
 
 fn merge_answers(
     home: &Path,
+    ccs: &Path,
     verified: Vec<(String, Proof)>,
     refused: Vec<(String, String)>,
-    staged: &[String],
-    staged_unreadable: bool,
     at_ms: f64,
 ) {
     let Ok(directory) = crate::agy_usage::private_cache_dir(home) else {
@@ -441,15 +443,10 @@ fn merge_answers(
             .into_iter()
             .map(|(key, digest)| (key, Refusal { digest, at_ms })),
     );
-    let mut tracker = ReadTracker::default();
-    let mut current: Vec<String> = logins(home, &mut tracker)
-        .iter()
-        .filter_map(Login::key)
-        .collect();
-    current.extend(staged.iter().cloned());
-    if tracker.total_failures() == 0 && !staged_unreadable {
-        proofs.retain(|key, _| current.contains(key));
-        refusals.retain(|key, _| current.contains(key) && !answered.contains(key));
+    let (kept, whole) = kept_keys(home, ccs);
+    if whole {
+        proofs.retain(|key, _| kept.contains(key));
+        refusals.retain(|key, _| kept.contains(key) && !answered.contains(key));
     } else {
         refusals.retain(|key, _| !answered.contains(key));
     }
@@ -568,27 +565,36 @@ pub(super) async fn prove(home: &Path, ccs: &Path, env: &SpecialEnv<'_>) {
     prove_within(home, ccs, env, PROVE_BUDGET).await;
 }
 
-/// The answers of this computer's T3 logins, and of the sign-ins still staged for it: a staged
-/// credential is not among the logins yet, so its answer must not read as one of a login that is
-/// gone.
-fn staged_keys(ccs: &Path) -> (Vec<String>, bool) {
-    let (raw, unreadable) = aac_files::profile_staging::staged_credentials(
+/// The answers this computer keeps: those of T3's own logins and of the credentials the sign-ins
+/// still staged for it, in one list, and whether every one of them could be read. A staged
+/// credential that is half written or cannot be read says the list is not whole.
+fn kept_keys(home: &Path, ccs: &Path) -> (Vec<String>, bool) {
+    let mut tracker = ReadTracker::default();
+    let mut keys: Vec<String> = logins(home, &mut tracker)
+        .iter()
+        .filter_map(Login::key)
+        .collect();
+    let (staged, unreadable) = aac_files::profile_staging::staged_credentials(
         ccs,
         aac_files::profile_staging::SignInTool::Antigravity,
     );
-    let keys = raw
-        .into_iter()
-        .filter_map(|raw| {
-            let value = decode_strict_json_object(&raw)?;
-            Login {
-                folder: None,
-                raw,
-                value,
+    let mut whole = !unreadable;
+    for raw in staged {
+        match decode_strict_json_object(&raw) {
+            Some(value) => {
+                let staged = Login {
+                    place: NATIVE_PLACE.to_owned(),
+                    raw,
+                    value,
+                };
+                if let Some(key) = staged.key() {
+                    keys.push(key);
+                }
             }
-            .key()
-        })
-        .collect();
-    (keys, unreadable)
+            None => whole = false,
+        }
+    }
+    (keys, whole && tracker.total_failures() == 0)
 }
 
 async fn prove_within(home: &Path, ccs: &Path, env: &SpecialEnv<'_>, budget: Duration) {
@@ -628,19 +634,13 @@ async fn prove_within(home: &Path, ccs: &Path, env: &SpecialEnv<'_>, budget: Dur
             remembered.contains(key) && !verified.iter().any(|(answered, _)| answered == key)
         })
         .collect();
-    let (staged, staged_unreadable) = staged_keys(ccs);
-    let live: Vec<String> = found
-        .iter()
-        .filter_map(Login::key)
-        .chain(staged.iter().cloned())
-        .collect();
-    let stale = tracker.total_failures() == 0
-        && !staged_unreadable
-        && proofs.keys().any(|key| !live.contains(key));
+    let (kept, whole) = kept_keys(home, ccs);
+    let stale = whole && proofs.keys().any(|key| !kept.contains(key));
     if !verified.is_empty() || !refused.is_empty() || stale {
         let home = home.to_path_buf();
+        let ccs = ccs.to_path_buf();
         let _ = tokio::task::spawn_blocking(move || {
-            merge_answers(&home, verified, refused, &staged, staged_unreadable, now_ms)
+            merge_answers(&home, &ccs, verified, refused, now_ms)
         })
         .await;
     }
@@ -651,33 +651,31 @@ pub(crate) struct Account {
     pub(crate) subject: String,
     pub(crate) identity: String,
     pub(crate) verified_at: String,
-    proof: (String, Proof),
+    grant: String,
+    proof: Proof,
 }
 
 impl Account {
-    pub(crate) fn remember(&self, home: &Path) {
+    /// Keeps the answer this sign-in took for one place its login was written to: T3's folder by
+    /// its name, agy's own login as [`NATIVE_PLACE`].
+    pub(crate) fn remember(&self, home: &Path, ccs: &Path, place: &str) {
         let at_ms = now_unix_secs(None) * 1000.0;
-        merge_answers(
-            home,
-            vec![self.proof.clone()],
-            Vec::new(),
-            &[],
-            false,
-            at_ms,
-        );
+        let verified = vec![(key_for(place, &self.grant), self.proof.clone())];
+        merge_answers(home, ccs, verified, Vec::new(), at_ms);
     }
 }
 
 pub(crate) async fn account_of(home: &Path, env: &SpecialEnv<'_>, raw: &[u8]) -> Option<Account> {
     let login = Login {
-        folder: None,
+        place: NATIVE_PLACE.to_owned(),
         raw: raw.to_vec(),
         value: decode_strict_json_object(raw)?,
     };
     let now_ms = now_unix_secs(env.now_secs) * 1000.0;
     let proofs = read_proofs(home).unwrap_or_default();
-    let (key, proof) = match login.proof(&proofs, now_ms) {
-        Some(proof) => (login.key()?, proof.clone()),
+    let grant = login.credential()?.refresh.clone();
+    let proof = match login.proof(&proofs, now_ms) {
+        Some(proof) => proof.clone(),
         None => {
             let google = GoogleUserinfo;
             let transport: &dyn IdentityTransport = env.identity.unwrap_or(&google);
@@ -689,7 +687,7 @@ pub(crate) async fn account_of(home: &Path, env: &SpecialEnv<'_>, raw: &[u8]) ->
             .await
             .ok()?;
             match verdict {
-                Verdict::Proved(key, proof) => (key, proof),
+                Verdict::Proved(_, proof) => proof,
                 _ => return None,
             }
         }
@@ -700,7 +698,8 @@ pub(crate) async fn account_of(home: &Path, env: &SpecialEnv<'_>, raw: &[u8]) ->
         subject: proof.subject.clone(),
         identity,
         verified_at: proof.verified_at.clone(),
-        proof: (key, proof),
+        grant,
+        proof,
     })
 }
 
@@ -712,12 +711,12 @@ pub(crate) fn login_folder(home: &Path, folder: &str) -> PathBuf {
     home.join(HOMES).join(folder).join("antigravity-acp")
 }
 
-pub(crate) fn unconfirmed_folder_of(home: &Path, email: &str, identity: &str) -> Option<PathBuf> {
+pub(crate) fn unconfirmed_folder_of(home: &Path, email: &str, identity: &str) -> Option<String> {
     let proofs = read_proofs(home).ok()?;
     logins(home, &mut ReadTracker::default())
         .into_iter()
         .filter(|login| {
-            login.folder.is_some()
+            login.t3_folder().is_some()
                 && login.credential().is_some()
                 && login.email().as_deref() == Some(email)
         })
@@ -728,14 +727,14 @@ pub(crate) fn unconfirmed_folder_of(home: &Path, email: &str, identity: &str) ->
                 .and_then(|proof| {
                     agy_identity(Some(&json!(proof.email)), Some(&json!(proof.subject)))
                 });
-            let folder = login.folder?;
+            let folder = login.t3_folder()?.to_owned();
             match confirmed_as {
                 Some((_, key)) if key != identity => None,
                 confirmed => Some(((confirmed.is_none(), locator(&folder)), folder)),
             }
         })
         .min()
-        .map(|(_, folder)| login_folder(home, &folder))
+        .map(|(_, folder)| folder)
 }
 
 pub(super) fn candidates(
@@ -754,7 +753,7 @@ pub(super) fn candidates(
     let now_ms = now_unix_secs(env.now_secs) * 1000.0;
     let mut out = Vec::new();
     for login in found {
-        let Some(folder) = login.folder.clone() else {
+        let Some(folder) = login.t3_folder().map(str::to_owned) else {
             continue;
         };
         let (Some(mut credential), Some(proof)) =
@@ -1044,6 +1043,72 @@ mod tests {
         );
         fs::write(&file, json!({"version": 1, "refused": rows}).to_string()).expect("refusals");
         fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).expect("private refusals");
+    }
+
+    async fn reading_here(home: &Path, env: &SpecialEnv<'_>) -> InventoryResult {
+        crate::failover_special::prepare("antigravity", home, env).await;
+        listed(home, env)
+    }
+
+    fn another_kind_of_login(home: &Path) {
+        let file = home
+            .join(".gemini")
+            .join("antigravity-cli")
+            .join("antigravity-oauth-token");
+        fs::create_dir_all(file.parent().expect("agy home")).expect("agy home");
+        fs::write(
+            &file,
+            r#"{"auth_method":"gcp","token":{"access_token":"g","refresh_token":"r","token_type":"Bearer","expiry":"2026-12-30T00:00:00Z"}}"#,
+        )
+        .expect("agy file");
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).expect("private");
+    }
+
+    #[tokio::test]
+    async fn a_login_of_another_kind_is_no_gap_and_no_account() {
+        let google = Google::new(vec![]);
+        let env = SpecialEnv {
+            now_secs: Some(NOW),
+            identity: Some(&google),
+            ..SpecialEnv::default()
+        };
+        let (_dir, home) = fixture_home();
+        sign_in(&home, "access-t3", "refresh-t3", LATER);
+        another_kind_of_login(&home);
+
+        let found = reading_here(&home, &env).await;
+
+        assert_eq!(found.candidates.len(), 1, "the healthy login stays");
+        assert!(
+            found.incomplete_selectors.is_empty(),
+            "a login of another kind is not a gap: {:?}",
+            found.incomplete_selectors
+        );
+        assert_eq!(found.read_failures, 0);
+    }
+
+    #[tokio::test]
+    async fn a_file_that_cannot_be_read_is_a_gap() {
+        let google = Google::new(vec![]);
+        let env = SpecialEnv {
+            now_secs: Some(NOW),
+            identity: Some(&google),
+            ..SpecialEnv::default()
+        };
+        let (_dir, home) = fixture_home();
+        sign_in(&home, "access-t3", "refresh-t3", LATER);
+        let file = home
+            .join(".gemini")
+            .join("antigravity-cli")
+            .join("antigravity-oauth-token");
+        fs::create_dir_all(file.parent().expect("agy home")).expect("agy home");
+        fs::write(&file, "{").expect("agy file");
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).expect("private");
+
+        let found = reading_here(&home, &env).await;
+
+        assert_eq!(found.candidates.len(), 1);
+        assert_eq!(found.incomplete_selectors, ["discover"]);
     }
 
     #[tokio::test]
@@ -1706,10 +1771,9 @@ mod tests {
             during: Box::new(|home| {
                 merge_answers(
                     home,
+                    &home.join(".ccs"),
                     vec![other_proof(FOLDER, "refresh-a", "1234", "access-a")],
                     Vec::new(),
-                    &[],
-                    false,
                     now_unix_secs(None) * 1000.0,
                 )
             }),
@@ -1741,6 +1805,7 @@ mod tests {
                 );
                 merge_answers(
                     home,
+                    &home.join(".ccs"),
                     vec![other_proof(
                         &"2".repeat(64),
                         "refresh-c",
@@ -1748,8 +1813,6 @@ mod tests {
                         "access-c",
                     )],
                     Vec::new(),
-                    &[],
-                    false,
                     now_unix_secs(None) * 1000.0,
                 );
             }),

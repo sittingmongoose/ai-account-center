@@ -521,8 +521,8 @@ pub fn process_start_ticks(pid: u32) -> Option<String> {
 }
 
 /// The start time of the program that has number `pid` on the Mac, from its own process
-/// information: seconds and microseconds since the epoch, which this boot keeps apart for two
-/// programs that held one number.
+/// information: whole microseconds since the epoch as one number, which this boot keeps apart for
+/// two programs that held one number, and which every reader of a mark takes as digits.
 #[cfg(target_os = "macos")]
 #[allow(unsafe_code)]
 pub fn process_start_ticks(pid: u32) -> Option<String> {
@@ -542,7 +542,7 @@ pub fn process_start_ticks(pid: u32) -> Option<String> {
     }
     let info = unsafe { info.assume_init() };
     (info.pbi_start_tvsec != 0)
-        .then(|| format!("{}.{:06}", info.pbi_start_tvsec, info.pbi_start_tvusec))
+        .then(|| (info.pbi_start_tvsec * 1_000_000 + info.pbi_start_tvusec).to_string())
 }
 
 /// One program of this computer: its number, its start time where the system tells it, and the
@@ -552,7 +552,8 @@ pub fn process_start_ticks(pid: u32) -> Option<String> {
 pub struct ProcessMark {
     /// The process number.
     pub pid: u32,
-    /// The start time in clock ticks since boot, where `/proc` tells it.
+    /// The start time as this computer tells it: clock ticks since boot where `/proc` tells it,
+    /// whole microseconds since the epoch on a Mac.
     pub process_start: Option<String>,
     /// The boot the program ran in, where the system tells it.
     pub boot_id: Option<String>,
@@ -1932,9 +1933,13 @@ mod tests {
             .spawn()
             .expect("a program");
         let mark = ProcessMark::of(child.id());
+        let start = mark
+            .process_start
+            .as_deref()
+            .expect("the mark of a Mac program carries its start time");
         assert!(
-            mark.process_start.is_some(),
-            "the mark of a Mac program carries its start time"
+            (1..=20).contains(&start.len()) && start.bytes().all(|byte| byte.is_ascii_digit()),
+            "the start time is one whole number of microseconds, which every reader takes: {start}"
         );
         assert_eq!(
             mark.whereabouts(),
@@ -1958,7 +1963,6 @@ mod tests {
         );
         let mut unread = mark.clone();
         unread.process_start = None;
-        unread.boot_id = Some("00000000-0000-0000-0000-000000000000".to_owned());
         assert_eq!(
             unread.whereabouts(),
             Whereabouts::CannotTell,

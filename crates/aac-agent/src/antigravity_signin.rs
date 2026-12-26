@@ -247,10 +247,13 @@ impl SignIn {
     ) -> Result<Option<Remark>, ErrorCode> {
         let unreadable = ErrorCode::AgyLoginsUnreadable;
         let row = reading.login.as_deref();
-        let folder = match row.and_then(|location| location.strip_prefix("t3:")) {
-            Some(folder) => Some(t3::login_folder(&self.home, folder)),
-            None => t3::unconfirmed_folder_of(&self.home, &account.email, &account.identity),
-        };
+        let chosen = row
+            .and_then(|location| location.strip_prefix("t3:"))
+            .map(str::to_owned)
+            .or_else(|| t3::unconfirmed_folder_of(&self.home, &account.email, &account.identity));
+        let folder = chosen
+            .as_deref()
+            .map(|folder| t3::login_folder(&self.home, folder));
         let saved = match row {
             Some(location) => location.starts_with("saved:"),
             None => {
@@ -267,7 +270,9 @@ impl SignIn {
         let mut renewed = None;
         if let Some(folder) = &folder {
             replace_token(folder, &account.email, staged)?;
-            account.remember(&self.home);
+            if let Some(place) = &chosen {
+                account.remember(&self.home, &self.ccs, place);
+            }
             renewed = Some("t3:");
         } else if saved {
             renew_saved(&self.ccs, &account.identity, identity, credential)?;
@@ -276,8 +281,12 @@ impl SignIn {
         let mut agy_left = false;
         if native == Ok(true) {
             match replace_token(&self.home.join(NATIVE_FOLDER), &account.email, staged) {
-                Ok(()) if row == Some("native") => renewed = Some("native"),
-                Ok(()) => {}
+                Ok(()) => {
+                    account.remember(&self.home, &self.ccs, t3::NATIVE_PLACE);
+                    if row == Some("native") {
+                        renewed = Some("native");
+                    }
+                }
                 Err(code) if renewed.is_none() => return Err(code),
                 Err(_) => agy_left = true,
             }
@@ -1062,5 +1071,144 @@ mod tests {
         fs::set_permissions(&kept, fs::Permissions::from_mode(0o700)).unwrap();
         assert_eq!(answer["status"], "ok", "{answer}");
         assert_eq!(text(&mine), login("Person@Example.com", "new-access"));
+    }
+
+    struct SilentGoogle;
+
+    impl IdentityTransport for SilentGoogle {
+        fn userinfo<'a>(
+            &'a self,
+            _access_token: &'a str,
+        ) -> Pin<Box<dyn Future<Output = Option<Value>> + Send + 'a>> {
+            Box::pin(async { None })
+        }
+    }
+
+    async fn listed_with(google: &dyn IdentityTransport) -> usize {
+        let world = World::new();
+        world.t3_login("one", "Person@Example.com", "old-access");
+        let answer = world.signed_in("new-access", Some(&identity())).await;
+        assert_eq!(answer["status"], "ok", "{answer}");
+        let env = SpecialEnv {
+            identity: Some(google),
+            ..SpecialEnv::default()
+        };
+        crate::failover_special::prepare("antigravity", &world.home, &env).await;
+        let found = inventory_with("antigravity", &world.home, "ubuntu", Some(&world.ccs), &env);
+        antigravity_logins_of(&found.candidates, &identity()).len()
+    }
+
+    #[tokio::test]
+    async fn the_answer_a_sign_in_took_lists_the_folder_it_wrote() {
+        assert_eq!(
+            listed_with(&SilentGoogle).await,
+            1,
+            "the account the sign-in just confirmed is listed while Google is silent"
+        );
+    }
+
+    #[tokio::test]
+    async fn that_folder_is_listed_when_google_answers_too() {
+        assert_eq!(listed_with(&Google).await, 1);
+    }
+
+    fn answers_of(world: &World) -> Value {
+        fs::read_to_string(
+            world
+                .home
+                .join(".cache/ai-account-center/antigravity-t3-identities.json"),
+        )
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_else(|| json!({"version": 2, "proofs": {}}))
+    }
+
+    fn answer_for(place: &str, access: &str) -> String {
+        sha256_hex(format!("antigravity-t3:{place}:refresh-of-{access}"))
+    }
+
+    #[tokio::test]
+    async fn both_logins_a_sign_in_writes_keep_its_answer_and_are_one_account() {
+        let world = World::new();
+        let t3 = world.t3_login("one", "Person@Example.com", "old-access");
+        let native = world.native_login("Person@Example.com", "native-access");
+
+        let answer = world.signed_in("new-access", Some(&identity())).await;
+
+        assert_eq!(answer["status"], "ok", "{answer}");
+        assert_eq!(text(&t3), login("Person@Example.com", "new-access"));
+        assert_eq!(text(&native), login("Person@Example.com", "new-access"));
+        let answers = answers_of(&world);
+        for place in [sha256_hex("one"), "native".to_owned()] {
+            let key = answer_for(&place, "new-access");
+            assert!(
+                answers["proofs"].get(&key).is_some(),
+                "the answer of place {place} is kept: {answers}"
+            );
+        }
+        let found = inventory_with(
+            "antigravity",
+            &world.home,
+            "ubuntu",
+            Some(&world.ccs),
+            &SpecialEnv::default(),
+        );
+        assert_eq!(found.candidates.len(), 2, "both files are read: {found:?}");
+        let keys: std::collections::BTreeSet<&str> = found
+            .candidates
+            .iter()
+            .filter_map(|candidate| candidate["identity"]["key"].as_str())
+            .collect();
+        assert_eq!(keys.len(), 1, "two files, one account: {found:?}");
+    }
+
+    async fn signs_in_beside_agys_own_file(text: &str) -> Value {
+        let world = World::new();
+        private(
+            &world.home.join(NATIVE_FOLDER).join(TOKEN_NAME),
+            text.as_bytes(),
+        );
+        world.signed_in("new-access", Some(&identity())).await
+    }
+
+    #[tokio::test]
+    async fn a_login_of_another_kind_refuses_no_sign_in() {
+        let answer = signs_in_beside_agys_own_file(
+            r#"{"auth_method":"gcp","token":{"access_token":"g","refresh_token":"r","token_type":"Bearer","expiry":"2026-12-30T00:00:00Z"}}"#,
+        )
+        .await;
+
+        assert_eq!(answer["status"], "ok", "{answer}");
+    }
+
+    #[tokio::test]
+    async fn a_file_that_cannot_be_read_still_refuses_a_sign_in() {
+        let answer = signs_in_beside_agys_own_file("{").await;
+
+        assert_ne!(answer["status"], "ok", "{answer}");
+    }
+
+    #[tokio::test]
+    async fn a_place_a_sign_in_did_not_write_gets_no_answer() {
+        let world = World::new();
+        let t3 = world.t3_login("one", "Person@Example.com", "old-access");
+
+        let answer = world.signed_in("new-access", Some(&identity())).await;
+
+        assert_eq!(answer["status"], "ok", "{answer}");
+        assert_eq!(text(&t3), login("Person@Example.com", "new-access"));
+        let answers = answers_of(&world);
+        assert!(
+            answers["proofs"]
+                .get(&answer_for(&sha256_hex("one"), "new-access"))
+                .is_some(),
+            "the folder it wrote is answered: {answers}"
+        );
+        assert!(
+            answers["proofs"]
+                .get(&answer_for("native", "new-access"))
+                .is_none(),
+            "agy's own login was not written, so it gets no answer: {answers}"
+        );
     }
 }

@@ -130,42 +130,43 @@ or marked "coming" where the server has no flow or route yet.
 | Kimi Code, Z.ai, OpenCode Go, Mistral Vibe | API key in a masked field; only its last 4 are shown afterwards | Replace key | Deletes the stored key |
 | Qwen | Guided browser-extension sign-in on Windows | Guided sign-in, Re-check | With confirmation |
 
-Antigravity add and sign in again run `agy login --no-browser` on the computer
-that keeps the login: the computer the row names when its reading comes from
-there, else the Linux `ubuntu` computer, which can be the dashboard computer
-itself. An account that exists only as that computer's own `agy` login is read
-too, and T3's own login, a saved copy and `agy` itself are one account, never
-three: the account is only read once Google confirms which one the login belongs
-to, and a login that cannot be confirmed is said so rather than guessed. Its
-reading is what the usage rows use. The login `agy` itself holds keeps the row
-the computer's Antigravity entry gives it; every further account the listing
-proves that no saved copy holds gets a row of its own, with the address Google
-confirmed, the computer and the numbers. An account a saved copy already holds
-never gets a second row, and when a copy's own store cannot be read the accounts
-it might hold are left out rather than guessed. Such a row has no Sign in again,
-no Remove and no name of its own: Add on the page saves the account here, and
-from then on its saved row is the one to manage. The page reads
-that computer's own Antigravity entry in the account list; when the list has no
-such entry, no row is made for that computer and nothing is added in its place.
-A login that `agy` says is signed out, that Google refuses with `invalid_grant`,
-or that Google says belongs to another account, is asked about again only after
-ten minutes or once its file has changed, so a dead one does not hold up the
-readings of that computer. A login that could not be answered at all, because
-`agy` hung, Google could not be reached or anything else went wrong, is asked
-about again at the next reading, and that reading can cost up to 8 s. Clicking
-Sign in again while an earlier sign-in is still being cleaned up is accepted and
-waits behind that clean-up; two sign-ins of one account still never run at the same time, and the
-waiting one can be cancelled at once, before it starts anything. The panel shows
-Google's sign-in page and you paste back the code Google gives you. The sign-in is staged in a private temporary home and put in place
-only after Google confirms which account it is. Sign in again refuses another
-account and changes nothing. For the same account it replaces the login the row
-reads on that computer (T3's own first, then a saved profile copy), and the
-computer's own `agy` login when that is the same account; the dashboard then
-saves its own copy. When the row reads a login that belongs to another tool on
-that computer, the panel says that tool keeps its old login until you sign in
-there. An added account is saved as a new profile. That computer
-needs `agy` and a current AAC agent, and the page says so when either is missing
-or the computer cannot be reached.
+Antigravity's **Sign in again** and **Add** start `agy login --no-browser` on the
+computer that keeps the login: the one the row names when its numbers come from
+there, otherwise the Linux `ubuntu` computer, which can be the dashboard itself.
+AAC reads that computer's own `agy` login too, and T3's login, a saved copy and
+`agy`'s own login are one account, never three: an account appears only after
+Google says which account a login belongs to, and a login Google cannot place is
+shown as that instead of guessed. What AAC reads on that computer is what the
+row's numbers show. The login `agy` itself holds keeps the row the computer's
+Antigravity entry gives it; every further account the listing proves that no saved
+copy holds gets a row of its own, with the address Google confirmed, the computer
+and the numbers. An account a saved copy already holds never gets a second row,
+and when a copy's own store cannot be read the accounts it might hold are left out
+rather than guessed. Such a row has no Sign in again, no Remove and no name of its
+own: **Add** on the page saves the account here, and from then on its saved row is
+the one to manage. The dashboard reads that computer's Antigravity entry in the
+list of accounts it keeps itself; when that list has no entry for the computer and
+no copy stands beside it, the row stays and says a sign-in is missing, so the
+provider never disappears from the page. A login that `agy` reports as signed out,
+that Google refuses outright, or that Google says belongs to another account, is
+asked about again only after ten minutes or once its file has changed, so a dead
+login does not hold up the numbers of that computer. A login Google could not
+answer at all, because `agy` stopped responding, because Google could not be
+reached, or because something else went wrong, is asked about again on the next
+read, and that read can take up to 9 seconds. Clicking **Sign in again** while an
+earlier sign-in is still being cleaned up is accepted and waits behind that
+clean-up; two sign-ins of one account never run at once, and the waiting one can be
+cancelled before it starts anything. The panel shows Google's sign-in page and you
+paste back the code Google gives you. The sign-in waits in a private temporary
+folder and is put in place only after Google confirms which account it is.
+**Sign in again** refuses another account and changes nothing. For the same
+account it replaces the login the row reads on that computer (T3's own first, then
+a saved copy), and the computer's own `agy` login when that is the same account;
+the dashboard then saves its own copy. When the row reads a login that belongs to
+another tool on that computer, the panel says that tool keeps its old login until
+you sign in there. **Add** saves the account as a new profile. That computer needs
+`agy` and a current AAC agent, and the page says so when either is missing or the
+computer cannot be reached.
 
 Cancel stops a Codex, Muse or Antigravity sign-in until it changes a login.
 From then on the sign-in finishes and reports what really happened, also when its
