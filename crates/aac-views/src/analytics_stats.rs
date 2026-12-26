@@ -51,7 +51,7 @@ pub struct HourRow {
 pub struct ModelRow {
     /// `model.provider`.
     pub provider: String,
-    /// `model.mode`: `"rates"` when the split is at the model's listed rates.
+    /// `model.mode`: `"shares"` when the split is only token shares, not at the model's listed rates.
     pub mode: String,
     /// `model.total`.
     pub total: f64,
@@ -235,7 +235,7 @@ pub fn type_costs(activity: &Activity, rows: &[HourRow]) -> TypeCosts {
     }
     let inexact_model = activity.models.iter().any(|model| {
         present.contains(&model.provider.as_str())
-            && (model.mode != "rates" || model.unk)
+            && (model.mode == "shares" || model.unk)
             && (model.total > 0.0 || model.logged > 0.0)
     });
     out.exact = out.exact && !inexact_split && !inexact_model && !rows.iter().any(|row| row.unk);

@@ -623,6 +623,204 @@ mod tests {
         assert_eq!(days, [("2026-11-17", 1_600_000), ("2026-11-18", 800_000)]);
     }
 
+    const ARGON_DAY: i64 = 86_400_000;
+
+    fn instant(text: &str) -> i64 {
+        aac_num::ecma::parse_instant(text).expect("an instant")
+    }
+
+    fn argon_store(
+        cells: &[(i64, &str, u64, Option<f64>)],
+        now: i64,
+    ) -> (tempfile::TempDir, Arc<Engine>) {
+        let root = tempfile::tempdir().expect("fixture root");
+        let store = root.path().join("store");
+        let engine = aac_store::ops::open_engine(store.to_str().expect("store path"), None, None)
+            .expect("open fixture store");
+        let engine = Arc::new(engine);
+        let rows: Vec<Value> = cells
+            .iter()
+            .map(|(at, model, input, cost)| {
+                json!({"hour": aac_store::usage::iso(*at), "sessionKey": Value::Null, "route": "",
+                    "modelRaw": model, "inputTokens": input, "outputTokens": 0,
+                    "cacheCreationTokens": 0, "cacheReadTokens": 0,
+                    "costUsd": cost, "events": 2})
+            })
+            .collect();
+        let cover_from = cells.iter().map(|(at, ..)| *at).min().expect("a cell") - ARGON_DAY;
+        let ingested = aac_store::ops::call(
+            &engine,
+            "activityIngest",
+            &json!({"reports": [{
+                "schema": "aac.usage-report.v1", "computer": "ubuntu", "tool": "devin",
+                "readAt": aac_store::usage::iso(now), "state": "ok", "complete": true,
+                "coverFrom": aac_store::usage::iso(cover_from),
+                "cells": rows,
+            }]})
+            .to_string(),
+        )
+        .expect("ingest the priced hours");
+        assert_eq!(ingested["put"], cells.len(), "{ingested}");
+        (root, engine)
+    }
+
+    fn argon_row(answer: &Value) -> Value {
+        let models = answer["activity"]["models"]
+            .as_array()
+            .unwrap_or_else(|| panic!("models in {answer}"));
+        models
+            .iter()
+            .find(|row| row["model"] == "gemini-4-argon")
+            .cloned()
+            .unwrap_or_else(|| panic!("argon in {models:?}"))
+    }
+
+    fn all_time_of(cells: &[(i64, &str, u64, Option<f64>)], tz: &str, now: i64) -> Value {
+        let (root, engine) = argon_store(cells, now);
+        let query = format!("range=all&tz={tz}");
+        compose(
+            engine,
+            root.path(),
+            None,
+            &crate::analytics_live::Live::default(),
+            Some(&query),
+            now,
+        )
+        .expect("the all-time view")
+    }
+
+    #[test]
+    fn a_day_whose_price_changed_counts_its_own_hours_in_the_all_time_view() {
+        let now = instant("2026-12-26T00:00:00Z");
+        let old = now - 200 * ARGON_DAY;
+        let end = instant("2026-12-01T10:00:00Z");
+        for saved in [Some(8.0), None] {
+            let cells = [
+                (old, "swe-9-9-max", 1_000_000, None),
+                (end, "gemini-4-argon", 2_000_000, saved),
+            ];
+            let row = argon_row(&all_time_of(&cells, "UTC", now));
+            assert_eq!(
+                row["costByType"]["input"],
+                json!(8.0),
+                "saved {saved:?}: {row}"
+            );
+            assert_eq!(
+                row["costByTypeReconciled"],
+                json!(true),
+                "saved {saved:?}: {row}"
+            );
+            assert_eq!(
+                row["estimatedCostUsd"],
+                json!(8.0),
+                "saved {saved:?}: {row}"
+            );
+            assert_eq!(row["rates"]["in"], json!(4.0), "saved {saved:?}: {row}");
+        }
+    }
+
+    #[test]
+    fn a_day_whose_price_changed_counts_its_own_hours_in_tokyo() {
+        let now = instant("2026-12-26T00:00:00Z");
+        let old = now - 200 * ARGON_DAY;
+        let cells = [
+            (old, "swe-9-9-max", 1_000_000, None),
+            (
+                instant("2026-12-01T12:00:00Z"),
+                "gemini-4-argon",
+                2_000_000,
+                None,
+            ),
+        ];
+        let row = argon_row(&all_time_of(&cells, "Asia/Tokyo", now));
+        assert_eq!(row["estimatedCostUsd"], json!(8.0), "{row}");
+        assert_eq!(row["costByType"]["input"], json!(8.0), "{row}");
+    }
+
+    #[test]
+    fn a_half_hour_zone_counts_the_hours_of_the_day_the_price_changed_in() {
+        let now = instant("2026-12-26T00:00:00Z");
+        let old = now - 200 * ARGON_DAY;
+        let cells = [
+            (old, "swe-9-9-max", 1_000_000, None),
+            (
+                instant("2026-12-01T10:00:00Z"),
+                "gemini-4-argon",
+                2_000_000,
+                None,
+            ),
+        ];
+        let row = argon_row(&all_time_of(&cells, "Asia/Kolkata", now));
+        assert_eq!(row["estimatedCostUsd"], json!(8.0), "{row}");
+        assert_eq!(row["costByType"]["input"], json!(8.0), "{row}");
+    }
+
+    #[test]
+    fn the_days_beside_the_change_are_priced_as_one_day() {
+        let now = instant("2026-12-26T00:00:00Z");
+        let old = now - 200 * ARGON_DAY;
+        let cells = [
+            (old, "swe-9-9-max", 1_000_000, None),
+            (
+                instant("2026-12-02T10:00:00Z"),
+                "gemini-4-argon",
+                2_000_000,
+                None,
+            ),
+        ];
+        let row = argon_row(&all_time_of(&cells, "UTC", now));
+        assert_eq!(row["costByType"]["input"], json!(8.0), "Dec 2: {row}");
+        let cells = [
+            (old, "swe-9-9-max", 1_000_000, None),
+            (
+                instant("2026-12-01T10:00:00Z"),
+                "gemini-4-argon",
+                2_000_000,
+                None,
+            ),
+        ];
+        let (root, engine) = argon_store(&cells, now);
+        let month = compose(
+            engine,
+            root.path(),
+            None,
+            &crate::analytics_live::Live::default(),
+            Some("range=30d&tz=UTC"),
+            now,
+        )
+        .expect("the 30-day view");
+        let row = argon_row(&month);
+        assert_eq!(row["costByType"]["input"], json!(8.0), "30d: {row}");
+    }
+
+    #[test]
+    fn the_change_day_as_the_last_day_of_the_range_counts_its_own_hours() {
+        let now = instant("2026-12-26T00:00:00Z");
+        let old = instant("2026-06-09T00:00:00Z");
+        let cells = [
+            (old, "swe-9-9-max", 1_000_000, None),
+            (
+                instant("2026-12-01T10:00:00Z"),
+                "gemini-4-argon",
+                2_000_000,
+                None,
+            ),
+        ];
+        let (root, engine) = argon_store(&cells, now);
+        let answer = compose(
+            engine,
+            root.path(),
+            None,
+            &crate::analytics_live::Live::default(),
+            Some("range=custom&from=2026-06-10&to=2026-12-01&tz=UTC"),
+            now,
+        )
+        .expect("the range that ends on the change day");
+        let row = argon_row(&answer);
+        assert_eq!(row["costByType"]["input"], json!(8.0), "{row}");
+        assert_eq!(row["rates"]["in"], json!(4.0), "{row}");
+    }
+
     fn encoded(result: Answer, query: &str) -> Value {
         let (_, bytes) = encode(result, Some(query)).expect("encode");
         serde_json::from_slice(&bytes).expect("json")

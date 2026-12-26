@@ -211,19 +211,24 @@ pub struct Rate {
     pub cache_read: f64,
     /// `source` (`"builtin"` when the row carries none).
     pub source: String,
-    /// The moments the price changed at inside the model's hours, in order; empty when one price
-    /// held throughout, which is also what a model CCS lists no rate for carries.
+    /// The moments the price changed at inside the hours of this price, in order; empty when one
+    /// price held throughout, which is also what a model CCS lists no rate for carries.
     pub changed: Vec<i64>,
+    /// Whether the model was used through routes that have other prices than this one.
+    pub other_prices: bool,
 }
 
 impl Rate {
     /// The JSON the view writes (`{in, out, cw, cr, source}`).
     pub fn to_json(&self) -> Value {
         let mut value = json!({ "in": self.input, "out": self.output, "cw": self.cache_write, "cr": self.cache_read, "source": self.source });
-        if !self.changed.is_empty()
-            && let Value::Object(fields) = &mut value
-        {
-            fields.insert("changedAt".into(), json!(self.changed));
+        if let Value::Object(fields) = &mut value {
+            if !self.changed.is_empty() {
+                fields.insert("changedAt".into(), json!(self.changed));
+            }
+            if self.other_prices {
+                fields.insert("otherPrices".into(), json!(true));
+            }
         }
         value
     }
@@ -272,6 +277,7 @@ pub fn listed_rate(rates: Option<&Value>) -> Option<Rate> {
                     .collect::<Vec<i64>>()
             })
             .unwrap_or_default(),
+        other_prices: rates.get("otherPrices").and_then(Value::as_bool) == Some(true),
     })
 }
 
@@ -311,7 +317,8 @@ impl Tok {
 pub struct Split {
     /// The four type costs.
     pub cost: Tok,
-    /// `"rates"` or `"shares"`.
+    /// `"rates"` when the server split the four parts by the hour, `"shown"` when the tokens at
+    /// the shown price match the logged estimate, and `"shares"` when only token shares do.
     pub mode: &'static str,
     /// The rate, when the row or the mirror has a listed one.
     pub rate: Option<Rate>,
@@ -361,6 +368,7 @@ pub fn model_split(
             cache_read: rate.cache_read,
             source: rate.source.to_owned(),
             changed: Vec::new(),
+            other_prices: false,
         });
         return if listed.is_some() && reconciled.reconciled {
             Split {
@@ -422,7 +430,7 @@ pub fn model_split(
         if (cost.total() - known).abs() <= 0.005_f64.max(known * 1e-6) {
             return Split {
                 cost,
-                mode: "rates",
+                mode: "shown",
                 rate: Some(rate.clone()),
             };
         }
@@ -455,7 +463,7 @@ pub struct Model {
     pub unk: bool,
     /// `cost`: the four type costs.
     pub cost: Tok,
-    /// `mode`: `"rates"` or `"shares"`.
+    /// `mode`: how the four parts were found, as `Split::mode` names it.
     pub mode: &'static str,
     /// `rate`.
     pub rate: Option<Rate>,

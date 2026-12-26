@@ -1941,12 +1941,14 @@ fn project(
         model: String,
         provider: String,
         totals: Accumulator,
-        rates: Option<HourRate>,
-        price: Option<Price>,
+        prices: Vec<Held>,
+        tools: Vec<String>,
+    }
+    struct Held {
+        price: Price,
+        source: String,
         first_at: i64,
         last_at: i64,
-        moved: Vec<i64>,
-        tools: Vec<String>,
     }
     let mut model_buckets: OrderedMap<ModelBucket> = OrderedMap::new();
     let mut day_models: OrderedMap<DayModelRow> = OrderedMap::new();
@@ -2060,22 +2062,14 @@ fn project(
                         model: bucket.model.clone(),
                         provider: bucket.provider.clone(),
                         totals: clone_accumulator(&bucket.totals),
-                        rates: bucket.rates.clone(),
-                        price: bucket.price.clone(),
-                        first_at: bucket.first_at,
-                        last_at: bucket.last_at,
-                        moved: bucket.moved.clone(),
+                        prices: bucket.prices.clone(),
                         tools: bucket.tools.clone(),
                     });
                     let bucket = existing.get_or_insert(ModelBucket {
                         model: name.clone(),
                         provider: source.provider.clone(),
                         totals: Accumulator::new(),
-                        rates: None,
-                        price: None,
-                        first_at: at_ms,
-                        last_at: at_ms,
-                        moved: Vec::new(),
+                        prices: Vec::new(),
                         tools: Vec::new(),
                     });
                     if !bucket.tools.contains(&result.tool) {
@@ -2084,14 +2078,24 @@ fn project(
                     bucket.totals.add_values(&model.values);
                     bucket.totals.add_parts(model.parts.as_ref());
                     if let Some(price) = &model.price {
-                        if bucket.price.as_ref().is_some_and(|held| held != price) {
-                            bucket.moved.push(at_ms);
+                        let source = model
+                            .rates
+                            .as_ref()
+                            .map(|rates| rates.source.clone())
+                            .unwrap_or_else(|| "builtin".to_owned());
+                        match bucket.prices.iter_mut().find(|held| &held.price == price) {
+                            Some(held) => {
+                                held.first_at = held.first_at.min(at_ms);
+                                held.last_at = held.last_at.max(at_ms);
+                            }
+                            None => bucket.prices.push(Held {
+                                price: price.clone(),
+                                source,
+                                first_at: at_ms,
+                                last_at: at_ms,
+                            }),
                         }
-                        bucket.price = Some(price.clone());
                     }
-                    bucket.rates = model.rates.clone();
-                    bucket.first_at = bucket.first_at.min(at_ms);
-                    bucket.last_at = bucket.last_at.max(at_ms);
                     if let Some(bucket) = existing {
                         model_buckets.set(key, bucket);
                     }
@@ -2525,26 +2529,31 @@ fn project(
                 }
             }
             if let Some(target) = out.as_object_mut() {
-                let changed = row
-                    .price
-                    .as_ref()
-                    .map(|price| {
-                        let mut changes = price.changes_between(row.first_at, row.last_at);
-                        changes.extend(row.moved.iter().copied());
-                        changes.sort_unstable();
-                        changes.dedup();
-                        changes
+                let latest = row.prices.iter().max_by_key(|held| held.last_at);
+                let mut changed = row
+                    .prices
+                    .iter()
+                    .flat_map(|held| held.price.changes_between(held.first_at, held.last_at))
+                    .collect::<Vec<i64>>();
+                changed.sort_unstable();
+                changed.dedup();
+                let mut rates = latest
+                    .map(|held| {
+                        Pricing::value(&HourRate {
+                            rates: held.price.at(held.last_at),
+                            source: held.source.clone(),
+                        })
                     })
-                    .unwrap_or_default();
-                let mut rates = row
-                    .rates
-                    .as_ref()
-                    .map(Pricing::value)
                     .unwrap_or(Value::Null);
                 if !changed.is_empty()
                     && let Value::Object(fields) = &mut rates
                 {
                     fields.insert("changedAt".into(), json!(changed));
+                }
+                if row.prices.len() > 1
+                    && let Value::Object(fields) = &mut rates
+                {
+                    fields.insert("otherPrices".into(), json!(true));
                 }
                 target.insert("rates".into(), rates);
                 target.insert(

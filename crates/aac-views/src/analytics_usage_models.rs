@@ -59,7 +59,7 @@ pub struct PageModel {
     pub cost: Tok,
     /// `rate`.
     pub rate: Option<Rate>,
-    /// `"rates"` or `"shares"`.
+    /// How the four parts were found, as `Split::mode` names it.
     pub mode: &'static str,
     /// `unreconciled`.
     pub unreconciled: bool,
@@ -124,7 +124,14 @@ pub fn page_models(data: &ActivityData, state: &PageState) -> Vec<PageModel> {
             let logged: f64 = parts.iter().map(|m| m.logged.unwrap_or(0.0)).sum();
             let unk = parts.iter().any(|m| m.unk);
             let na = parts.iter().any(|m| m.logged.is_none());
-            let exact = !unk && !na && parts.iter().all(|m| m.mode == "rates");
+            let mode = if parts.iter().all(|m| m.mode == "rates") {
+                "rates"
+            } else if parts.iter().any(|m| m.mode == "shares") {
+                "shares"
+            } else {
+                "shown"
+            };
+            let exact = !unk && !na && mode != "shares";
             let cost = if exact {
                 Tok {
                     input: parts.iter().map(|m| m.cost.input).sum(),
@@ -178,7 +185,7 @@ pub fn page_models(data: &ActivityData, state: &PageState) -> Vec<PageModel> {
                 na,
                 cost,
                 rate,
-                mode: if exact { "rates" } else { "shares" },
+                mode,
                 unreconciled,
                 none: (unk || na) && logged <= TINY,
             }
@@ -337,23 +344,32 @@ fn rate_text(m: &PageModel, zone: &Zone) -> String {
                 .iter()
                 .filter_map(|at| analytics_view::md_txt(zone, *at))
                 .collect::<Vec<_>>();
-            if days.is_empty() {
-                String::new()
-            } else {
-                format!(
+            match (days.is_empty(), m.mode) {
+                (true, _) => String::new(),
+                (false, "rates") => format!(
                     " The price changed on {}. Each hour is counted at the price it had then.",
                     and_list(&days)
-                )
+                ),
+                (false, "shown") => format!(
+                    " The price changed on {}, but the logged estimate counts every hour at the price shown.",
+                    and_list(&days)
+                ),
+                (false, _) => format!(" The price changed on {}.", and_list(&days)),
             }
         };
-        return format!(
-            "{base}{changed}{}",
-            if m.mode == "rates" {
-                " The four parts add up to the logged estimate."
-            } else {
-                " These rates do not reconcile with the logged estimate, so the split shows token shares."
-            }
-        );
+        let others = if rate.other_prices {
+            " Other routes of this model have other prices. Each hour is counted at its own route's price."
+        } else {
+            ""
+        };
+        let found = if m.mode == "shares" {
+            " These rates do not reconcile with the logged estimate, so the split shows token shares."
+        } else if m.mode == "shown" && !changed.is_empty() {
+            " The four parts add up to it."
+        } else {
+            " The four parts add up to the logged estimate."
+        };
+        return format!("{base}{others}{changed}{found}");
     }
     if m.none && m.unk {
         return "No cost is logged for this model and CCS lists no rate for it, so its cost is not logged. It is never counted as $0.".to_owned();
@@ -1202,5 +1218,332 @@ mod card_tests {
         let text = rate_text(argon, &zone);
         assert!(!text.contains("The price changed"), "{text}");
         assert!(text.contains("The four parts add up"), "{text}");
+    }
+
+    fn lead_row(
+        hour: i64,
+        tool: usize,
+        route: Option<usize>,
+        tokens: [i64; 4],
+        cost: Option<f64>,
+    ) -> ::serde_json::Value {
+        json!([
+            hour,
+            0,
+            tool,
+            route,
+            0,
+            tokens[0],
+            tokens[1],
+            tokens[2],
+            tokens[3],
+            null_json(),
+            cost.map(|usd| usd * 1e9),
+            0,
+            1,
+            0
+        ])
+    }
+
+    fn null_json() -> ::serde_json::Value {
+        ::serde_json::Value::Null
+    }
+
+    fn lead_card(
+        tools: &[&str],
+        routes: &[&str],
+        rows: &[::serde_json::Value],
+        facts: ::serde_json::Value,
+    ) -> (PageModel, String) {
+        let to = at("2026-12-26T00:00:00Z");
+        let from = to - 30 * 24 * HOUR;
+        let range = json!({
+            "tools": tools, "routes": routes, "models": ["gemini-4-argon"], "rows": rows,
+            "sessions": {"sample": [], "signatures": [], "total": 0, "truncated": false}, "quality": []
+        });
+        let live = LiveState {
+            tz: "UTC".into(),
+            sources: json!([]),
+            refreshing: false,
+            refreshing_remote: json!([]),
+        };
+        let zone = intl::Zone::proven(0, aac_num::ecma::MAX_TIME, &[[0, 0]]).expect("UTC zone");
+        let pricing = crate::analytics_activity::Pricing::decode(Some(&facts)).expect("facts");
+        let answer = store_activity_answer(
+            range,
+            &json!({"computers": [], "sources": []}),
+            json!({"provider": "all", "account": "all"})
+                .as_object()
+                .expect("query"),
+            from as f64,
+            to as f64,
+            &live,
+            Some(&zone),
+            &pricing,
+            Some(to as f64),
+        )
+        .expect("answer");
+        let payload = json!({
+            "range": {"from": aac_num::ecma::to_iso_string(from), "to": aac_num::ecma::to_iso_string(to), "tz": "UTC"},
+            "activity": answer.activity
+        });
+        let data = activity_data(&payload, to).expect("activity");
+        let models = models_shown(&data, &page());
+        let shown: Vec<_> = models
+            .into_iter()
+            .filter(|m| m.model == "gemini-4-argon")
+            .collect();
+        assert_eq!(shown.len(), 1, "one card");
+        let card = shown.into_iter().next().expect("card");
+        let text = rate_text(&card, &zone);
+        println!(
+            "CARD mode {} cost {:?} rate {:?} TEXT {text}",
+            card.mode, card.cost, card.rate
+        );
+        (card, text)
+    }
+
+    fn lead_facts(pairs: &[(&str, f64)]) -> ::serde_json::Value {
+        let mut table = facts();
+        let row = table
+            .as_object()
+            .expect("table")
+            .iter()
+            .find(|(key, _)| key.starts_with("gemini-4-argon"))
+            .expect("argon")
+            .1
+            .clone();
+        let fields = table.as_object_mut().expect("table");
+        for (route, factor) in pairs {
+            let mut own = row.clone();
+            if *factor != 1.0 {
+                own.as_object_mut().expect("row").remove("holdsFrom");
+                for field in ["inputPerMillion", "outputPerMillion", "cacheReadPerMillion"] {
+                    let value = own[field].as_f64().expect("rate") * factor;
+                    own[field] = json!(value);
+                }
+            }
+            fields.insert(format!("gemini-4-argon\0{route}"), own);
+        }
+        table
+    }
+
+    const TOKENS: [i64; 4] = [1_000_000, 100_000, 0, 10_000_000];
+
+    #[test]
+    fn lead_the_price_beside_the_cost_is_the_last_hours_whichever_tool_it_was_in() {
+        for (first, last) in [("antigravity", "omp"), ("omp", "antigravity")] {
+            let route = |tool: &str| (tool == "omp").then_some(0);
+            let rows = [
+                lead_row(at("2026-11-28T12:00:00Z"), 0, route(first), TOKENS, None),
+                lead_row(at("2026-12-10T12:00:00Z"), 1, route(last), TOKENS, None),
+            ];
+            println!("ORDER {first} then {last}");
+            let (card, _) = lead_card(
+                &[first, last],
+                &["google-antigravity"],
+                &rows,
+                lead_facts(&[("google-antigravity", 1.0)]),
+            );
+            let rate = card.rate.as_ref().expect("a rate");
+            println!("LAST {first}>{last} input {}", rate.input);
+        }
+        let rows = |a: &str, b: &str| {
+            let route = |tool: &str| (tool == "omp").then_some(0);
+            [
+                lead_row(at("2026-11-28T12:00:00Z"), 0, route(a), TOKENS, None),
+                lead_row(at("2026-12-10T12:00:00Z"), 1, route(b), TOKENS, None),
+            ]
+        };
+        for (a, b) in [("antigravity", "omp"), ("omp", "antigravity")] {
+            let (card, _) = lead_card(
+                &[a, b],
+                &["google-antigravity"],
+                &rows(a, b),
+                lead_facts(&[("google-antigravity", 1.0)]),
+            );
+            assert_eq!(
+                card.rate.as_ref().expect("a rate").input,
+                4.0,
+                "{a} before Dec 1, {b} after"
+            );
+        }
+    }
+
+    #[test]
+    fn lead_two_routes_with_two_prices_are_no_change_of_price() {
+        let rows = [
+            lead_row(at("2026-12-10T12:00:00Z"), 0, Some(0), TOKENS, None),
+            lead_row(at("2026-12-11T12:00:00Z"), 0, Some(1), TOKENS, None),
+            lead_row(at("2026-12-12T12:00:00Z"), 0, Some(0), TOKENS, None),
+        ];
+        let (_, text) = lead_card(
+            &["omp"],
+            &["google", "vivgrid"],
+            &rows,
+            lead_facts(&[("google", 1.0), ("vivgrid", 0.5)]),
+        );
+        assert!(!text.contains("The price changed"), "{text}");
+    }
+
+    #[test]
+    fn lead_two_routes_with_one_price_show_it() {
+        let rows = [
+            lead_row(at("2026-12-10T12:00:00Z"), 0, Some(0), TOKENS, None),
+            lead_row(at("2026-12-11T12:00:00Z"), 0, Some(1), TOKENS, None),
+        ];
+        let (card, text) = lead_card(
+            &["omp"],
+            &["google", "vivgrid"],
+            &rows,
+            lead_facts(&[("google", 1.0), ("vivgrid", 1.0)]),
+        );
+        assert_eq!(card.rate.as_ref().expect("a rate").input, 4.0);
+        assert!(!text.contains("The price changed"), "{text}");
+    }
+
+    #[test]
+    fn lead_a_cost_saved_at_the_later_price_is_not_called_the_price_of_its_hour() {
+        let rows = [
+            lead_row(at("2026-11-28T12:00:00Z"), 0, None, TOKENS, Some(8.0)),
+            lead_row(at("2026-12-10T12:00:00Z"), 0, None, TOKENS, Some(8.0)),
+        ];
+        let (_, text) = lead_card(&["antigravity"], &[], &rows, facts());
+        assert!(
+            !text.contains("Each hour is counted at the price it had then"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn lead_a_cost_saved_at_each_hours_price_says_so() {
+        let rows = [
+            lead_row(at("2026-11-28T12:00:00Z"), 0, None, TOKENS, Some(4.0)),
+            lead_row(at("2026-12-10T12:00:00Z"), 0, None, TOKENS, Some(8.0)),
+        ];
+        let (_, text) = lead_card(&["antigravity"], &[], &rows, facts());
+        assert!(
+            text.contains("Each hour is counted at the price it had then"),
+            "{text}"
+        );
+        assert!(text.contains("The four parts add up"), "{text}");
+    }
+
+    fn route_facts(routes: &[(&str, f64)]) -> ::serde_json::Value {
+        let mut table = facts();
+        let base = table
+            .as_object()
+            .expect("table")
+            .iter()
+            .find(|(key, _)| key.starts_with("gemini-4-argon"))
+            .expect("argon")
+            .1
+            .clone();
+        let fields = table.as_object_mut().expect("table");
+        for (route, factor) in routes {
+            let mut own = base.clone();
+            for (key, value) in own.as_object_mut().expect("row").iter_mut() {
+                if key == "holdsFrom" {
+                    for segment in value.as_array_mut().expect("segments").iter_mut() {
+                        for (rate, value) in segment.as_object_mut().expect("segment").iter_mut() {
+                            if rate != "at"
+                                && let Some(rate) = value.as_f64()
+                            {
+                                *value = json!(rate * factor);
+                            }
+                        }
+                    }
+                } else if let Some(rate) = value.as_f64() {
+                    *value = json!(rate * factor);
+                }
+            }
+            fields.insert(format!("gemini-4-argon\0{route}"), own);
+        }
+        table
+    }
+
+    #[test]
+    fn the_price_of_the_last_hour_is_shown_whichever_tool_was_composed_first() {
+        for (first, second) in [("antigravity", "omp"), ("omp", "antigravity")] {
+            let route = |tool: &str| (tool == "omp").then_some(0);
+            let rows = [
+                lead_row(at("2026-11-28T12:00:00Z"), 0, route(first), TOKENS, None),
+                lead_row(at("2026-12-10T12:00:00Z"), 1, route(second), TOKENS, None),
+            ];
+            let (card, text) = lead_card(
+                &[first, second],
+                &["google-antigravity"],
+                &rows,
+                route_facts(&[("google-antigravity", 1.0)]),
+            );
+            let rate = card.rate.as_ref().expect("a rate");
+            assert_eq!(rate.input, 4.0, "{first} composed before {second}");
+            assert_eq!(
+                rate.changed,
+                vec![at("2026-12-01T08:00:00Z")],
+                "{first} first"
+            );
+            assert!(!rate.other_prices, "{first} first: one price holds here");
+            assert!(text.contains("The price changed on Dec 1."), "{text}");
+            assert!(!text.contains("Other routes"), "{text}");
+        }
+    }
+
+    #[test]
+    fn other_routes_with_other_prices_say_so_beside_the_change() {
+        let rows = [
+            lead_row(at("2026-11-28T12:00:00Z"), 0, Some(0), TOKENS, None),
+            lead_row(at("2026-12-10T12:00:00Z"), 0, Some(0), TOKENS, None),
+            lead_row(at("2026-12-11T12:00:00Z"), 0, Some(1), TOKENS, None),
+        ];
+        let (card, text) = lead_card(
+            &["omp"],
+            &["google", "vivgrid"],
+            &rows,
+            route_facts(&[("google", 1.0), ("vivgrid", 0.5)]),
+        );
+        let rate = card.rate.as_ref().expect("a rate");
+        assert_eq!(
+            rate.input, 2.0,
+            "Dec 11 through vivgrid is half the google price"
+        );
+        assert!(rate.other_prices, "two routes hold two prices");
+        assert!(
+            text.contains("Other routes of this model have other prices. Each hour is counted at its own route's price."),
+            "{text}"
+        );
+        assert!(text.contains("The price changed on Dec 1."), "{text}");
+        assert!(
+            text.contains("The four parts add up to the logged estimate."),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn a_split_at_the_shown_price_says_the_logged_estimate_counts_every_hour_at_it() {
+        let rows = [
+            lead_row(at("2026-11-28T12:00:00Z"), 0, None, TOKENS, Some(8.0)),
+            lead_row(at("2026-12-10T12:00:00Z"), 0, None, TOKENS, Some(8.0)),
+        ];
+        let (card, text) = lead_card(&["antigravity"], &[], &rows, facts());
+        assert_eq!(card.mode, "shown");
+        assert!(
+            text.contains("The price changed on Dec 1, but the logged estimate counts every hour at the price shown. The four parts add up to it."),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn a_split_of_token_shares_says_the_rates_do_not_reconcile_beside_the_change() {
+        let rows = [
+            lead_row(at("2026-11-28T12:00:00Z"), 0, None, TOKENS, Some(3.0)),
+            lead_row(at("2026-12-10T12:00:00Z"), 0, None, TOKENS, Some(3.0)),
+        ];
+        let (card, text) = lead_card(&["antigravity"], &[], &rows, facts());
+        assert_eq!(card.mode, "shares");
+        assert!(
+            text.contains("The price changed on Dec 1. These rates do not reconcile with the logged estimate, so the split shows token shares."),
+            "{text}"
+        );
     }
 }
