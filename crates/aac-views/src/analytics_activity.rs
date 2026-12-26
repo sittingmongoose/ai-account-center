@@ -590,10 +590,7 @@ impl Pricing {
 
     fn lookup(&self, model: &str, provider: Option<&str>) -> R<Option<&Row>> {
         let key = format!("{model}\0{}", provider.unwrap_or(""));
-        match self.rows.get(&key) {
-            Some(row) => Ok(row.as_ref()),
-            None => Err(Decline::Unsupported),
-        }
+        Ok(self.rows.get(&key).and_then(|row| row.as_ref()))
     }
 
     fn value(rates: &HourRate) -> Value {

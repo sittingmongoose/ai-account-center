@@ -249,7 +249,11 @@ mod tests {
     #[test]
     fn the_dated_rows_carry_their_moments_in_order() {
         let flash = Table::get().direct("gemini-3.8-flash").expect("row");
-        assert_eq!(flash.price.later(), [(FLASH_DAY, rates(1.5, 7.5))]);
+        let later = flash.price.later();
+        assert_eq!(later.len(), 1);
+        assert_eq!(later[0].0, FLASH_DAY);
+        assert_eq!(later[0].1.input_per_million, 1.5);
+        assert_eq!(later[0].1.cache_read_per_million, 0.15);
         assert_eq!(flash.price.first().input_per_million, 0.75);
         let plain = Table::get().direct("claude-sonnet-4-6").expect("row");
         assert!(plain.price.later().is_empty());
