@@ -89,15 +89,6 @@ impl ResolverPricing {
     }
 }
 
-fn price_of(pricing: &aac_views::pricing::Pricing) -> Price {
-    pricing.holdings().clone().map(|rates| Rates {
-        input: rates.input_per_million,
-        output: rates.output_per_million,
-        cache_creation: rates.cache_creation_per_million,
-        cache_read: rates.cache_read_per_million,
-    })
-}
-
 impl Pricing for ResolverPricing {
     fn resolve(&self, model: &str, provider: Option<&str>) -> PricingResolution {
         let key = (model.to_owned(), provider.map(str::to_owned));
@@ -111,7 +102,7 @@ impl Pricing for ResolverPricing {
         }
         let mut resolver = self.resolver.lock().unwrap_or_else(|p| p.into_inner());
         let resolution = resolver.get_model_pricing_with_source(model, provider, None);
-        let price = price_of(&resolution.pricing);
+        let price = collect::price_of(&resolution.pricing.holdings_of_four());
         let found = PricingResolution {
             price,
             source: resolution.source.as_str().to_string(),

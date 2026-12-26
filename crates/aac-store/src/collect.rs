@@ -99,6 +99,17 @@ pub struct Rates {
 /// The price a model holds from each moment, the endless rate first.
 pub type Price = aac_num::holds::Holds<Rates>;
 
+/// The filing price of the segments a resolver answers, each segment's four rates in the order
+/// input, output, cache creation and cache read.
+pub fn price_of(holds: &aac_num::holds::Holds<[f64; 4]>) -> Price {
+    holds.clone().map(|rate| Rates {
+        input: rate[0],
+        output: rate[1],
+        cache_creation: rate[2],
+        cache_read: rate[3],
+    })
+}
+
 #[derive(Clone, Debug)]
 pub struct PricingResolution {
     pub price: Price,
@@ -884,6 +895,16 @@ mod tests {
 
     fn changed_hour(at: i64) -> ScanRow {
         hour_row(at, [1_000_000, 0, 0, 0])
+    }
+
+    #[test]
+    fn price_of_keeps_every_segment_the_resolver_answers() {
+        let holds = aac_num::holds::Holds::new([1.0, 5.0, 0.0, 0.1], vec![(CHANGE, [2.0, 5.0, 0.0, 0.1])]);
+        let price = price_of(&holds);
+        assert_eq!(price.at(CHANGE - 1).input, 1.0, "before the change");
+        assert_eq!(price.at(CHANGE).input, 2.0, "from the change");
+        assert_eq!(price.at(CHANGE).output, 5.0);
+        assert_eq!(price.at(CHANGE).cache_read, 0.1);
     }
 
     #[test]

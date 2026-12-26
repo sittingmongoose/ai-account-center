@@ -55,6 +55,18 @@ impl Pricing {
     pub fn holdings(&self) -> &Holds<Rates> {
         &self.price
     }
+
+    /// The four rates of each segment, as input, output, cache creation and cache read.
+    pub fn holdings_of_four(&self) -> Holds<[f64; 4]> {
+        self.price.clone().map(|rates| {
+            [
+                rates.input_per_million,
+                rates.output_per_million,
+                rates.cache_creation_per_million,
+                rates.cache_read_per_million,
+            ]
+        })
+    }
 }
 
 fn later_rates_value(price: &Price) -> Value {
