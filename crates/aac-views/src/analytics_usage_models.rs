@@ -1000,13 +1000,13 @@ mod card_tests {
         ::serde_json::Value::Object(table)
     }
 
-    fn hour_row(hour: i64, model: &str, tokens: [i64; 4]) -> ::serde_json::Value {
+    fn hour_row(hour: i64, tokens: [i64; 4]) -> ::serde_json::Value {
         json!([
             hour,
             0,
-            "devin",
+            0,
             ::serde_json::Value::Null,
-            model,
+            0,
             tokens[0],
             tokens[1],
             tokens[2],
@@ -1023,7 +1023,7 @@ mod card_tests {
         let range = json!({
             "tools": ["devin"],
             "routes": [],
-            "models": ["gemini-4-argon", "gemini-3.8-flash"],
+            "models": ["gemini-4-argon"],
             "rows": hours,
             "sessions": {"sample": [], "signatures": [], "total": 0, "truncated": false},
             "quality": []
@@ -1076,8 +1076,8 @@ mod card_tests {
     fn argon_hours() -> Vec<::serde_json::Value> {
         let tokens = [1_000_000, 100_000, 0, 10_000_000];
         vec![
-            hour_row(at("2026-11-28T12:00:00Z"), "gemini-4-argon", tokens),
-            hour_row(at("2026-12-10T12:00:00Z"), "gemini-4-argon", tokens),
+            hour_row(at("2026-11-28T12:00:00Z"), tokens),
+            hour_row(at("2026-12-10T12:00:00Z"), tokens),
         ]
     }
 
@@ -1116,8 +1116,8 @@ mod card_tests {
         let from = read - 30 * 24 * HOUR;
         let tokens = [1_000_000, 100_000, 0, 10_000_000];
         let hours = vec![
-            hour_row(at("2026-12-10T12:00:00Z"), "gemini-4-argon", tokens),
-            hour_row(at("2026-12-11T12:00:00Z"), "gemini-4-argon", tokens),
+            hour_row(at("2026-12-10T12:00:00Z"), tokens),
+            hour_row(at("2026-12-11T12:00:00Z"), tokens),
         ];
         let payload = answer(&hours, from, read);
         let data = activity_data(&payload, read).expect("activity");
