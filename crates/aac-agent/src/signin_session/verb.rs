@@ -1027,6 +1027,11 @@ mod tests {
                 0,
                 "a record nobody can tell apart is no job that runs"
             );
+            assert_eq!(
+                journal.get("job_0000000000000001", now_ms())["job"]["state"],
+                "waiting",
+                "a record nobody can tell apart is no record to end"
+            );
             let (_stop, mut controls) = tokio::sync::mpsc::unbounded_channel();
             let (progress, _events) = tokio::sync::mpsc::unbounded_channel();
             let answer = run_session(
