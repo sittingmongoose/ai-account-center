@@ -2,7 +2,7 @@ use crate::scan_row::{Interner, ScanMessage, ScanRow};
 use aac_num::ecma::{parse_instant, to_iso_string};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 const HOUR: i64 = 3_600_000;
@@ -477,8 +477,30 @@ fn unlogged_by_hour(
     }
     let mut hours: HashMap<&str, Option<i64>> = HashMap::new();
     let mut dated: HashMap<(&str, &str, Option<&str>), Option<(Option<String>, Arc<str>)>> = HashMap::new();
+    let mut dated_models: HashSet<&str> = HashSet::new();
+    for row in srows {
+        let dated = dated
+            .entry((&row.kind, &row.model, row.provider.as_deref()))
+            .or_insert_with(|| {
+                let provider = scan_provider(&row.kind, Some(&row.model), row.provider.as_deref());
+                let provider = normalize_provider(Some(routing(row, &provider)));
+                let key: (Option<String>, Arc<str>) = (provider, Arc::clone(&row.model));
+                resolved
+                    .entry(key.clone())
+                    .or_insert_with(|| pricing.resolve(&row.model, key.0.as_deref()))
+                    .price
+                    .changed()
+                    .then_some(key)
+            });
+        if dated.is_some() {
+            dated_models.insert(&row.model);
+        }
+    }
+    if dated_models.is_empty() {
+        return;
+    }
     for row in rows {
-        if known_cost(row) {
+        if !dated_models.contains(&*row.model) || known_cost(row) {
             continue;
         }
         let session = row
@@ -494,19 +516,8 @@ fn unlogged_by_hour(
             continue;
         };
         let Some(key) = dated
-            .entry((&row.kind, &row.model, row.provider.as_deref()))
-            .or_insert_with(|| {
-                let provider = scan_provider(&row.kind, Some(&row.model), row.provider.as_deref());
-                let provider = normalize_provider(Some(routing(row, &provider)));
-                let key: (Option<String>, Arc<str>) = (provider, Arc::clone(&row.model));
-                resolved
-                    .entry(key.clone())
-                    .or_insert_with(|| pricing.resolve(&row.model, key.0.as_deref()))
-                    .price
-                    .changed()
-                    .then_some(key)
-            })
-            .clone()
+            .get(&(&row.kind, &row.model, row.provider.as_deref()))
+            .and_then(|key| key.clone())
         else {
             continue;
         };
