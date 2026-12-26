@@ -429,10 +429,63 @@ pub(super) fn running(native: &NativeOwners, id: &str) -> bool {
     })
 }
 
+/// What stopped a removal: the answer the caller gets, and the cause the log names when one is
+/// known.
+struct Failed {
+    refusal: Refusal,
+    cause: Option<String>,
+}
+
+impl Failed {
+    fn of(refusal: Refusal) -> Self {
+        Self {
+            refusal,
+            cause: None,
+        }
+    }
+
+    fn failed() -> Self {
+        Self::of(Refusal::Failed)
+    }
+
+    fn because(cause: impl std::fmt::Debug) -> Self {
+        Self {
+            refusal: Refusal::Failed,
+            cause: Some(format!("{cause:?}")),
+        }
+    }
+
+    fn from_save(error: SaveError) -> Self {
+        match error {
+            SaveError::Busy => Self {
+                refusal: Refusal::Failed,
+                cause: Some("Busy".to_owned()),
+            },
+            _ => Self::failed(),
+        }
+    }
+}
+
 async fn remove(native: &NativeOwners, source: &Source) -> Result<(), Refusal> {
+    match remove_inner(native, source).await {
+        Ok(()) => Ok(()),
+        Err(failed) => {
+            if matches!(failed.refusal, Refusal::Failed) {
+                tracing::warn!(
+                    provider = %source.provider,
+                    cause = failed.cause.as_deref().unwrap_or("unnamed"),
+                    "the removal failed"
+                );
+            }
+            Err(failed.refusal)
+        }
+    }
+}
+
+async fn remove_inner(native: &NativeOwners, source: &Source) -> Result<(), Failed> {
     let key = key_id(source);
     if key.is_some() && !KeyStore::configured(source) {
-        return Err(Refusal::Failed);
+        return Err(Failed::failed());
     }
     if source.provider == "opencode-go"
         && matches!(source.credential, Credential::Discover)
@@ -442,22 +495,22 @@ async fn remove(native: &NativeOwners, source: &Source) -> Result<(), Refusal> {
             .id
             .rsplit_once(':')
             .map(|(_, digest)| digest)
-            .ok_or(Refusal::Failed)?;
+            .ok_or_else(Failed::failed)?;
         let slot_id = format!("opencode-go:acct:{digest}");
         let root = native.agents.root();
         let (writer, mut entries) = claim_registry_async(root, &native.owners)
             .await
-            .map_err(|_| Refusal::Failed)?;
+            .map_err(Failed::from_save)?;
         if !entries.iter().any(|entry| {
             entry.id == parent_id
                 && entry.provider == "opencode-go"
                 && matches!(entry.credential, Credential::Discover)
         }) {
-            return Err(Refusal::Stale);
+            return Err(Failed::of(Refusal::Stale));
         }
         if let Some(position) = entries.iter().position(|entry| entry.id == slot_id) {
             if sources::discovered_key_metadata(&entries[position]).is_none() {
-                return Err(Refusal::Stale);
+                return Err(Failed::of(Refusal::Stale));
             }
             entries[position].label = None;
             entries[position].email = None;
@@ -470,7 +523,7 @@ async fn remove(native: &NativeOwners, source: &Source) -> Result<(), Refusal> {
                     .count()
                     >= 16
             {
-                return Err(Refusal::Failed);
+                return Err(Failed::failed());
             }
             entries.push(Source {
                 id: slot_id,
@@ -487,7 +540,7 @@ async fn remove(native: &NativeOwners, source: &Source) -> Result<(), Refusal> {
                 discovered_key: Some("hidden".into()),
             });
         }
-        save_registry(&writer, &entries).map_err(|_| Refusal::Failed)?;
+        save_registry(&writer, &entries).map_err(Failed::from_save)?;
         forget_wallet_session(native, &source.id);
         return Ok(());
     }
@@ -495,20 +548,18 @@ async fn remove(native: &NativeOwners, source: &Source) -> Result<(), Refusal> {
     let root = native.agents.root();
     let (writer, entries) = claim_registry_async(root, &native.owners)
         .await
-        .map_err(|_| Refusal::Failed)?;
+        .map_err(Failed::from_save)?;
     let mut remaining = entries.clone();
     let position = remaining
         .iter()
         .position(|entry| key_binding(entry, source))
-        .ok_or(Refusal::Stale)?;
+        .ok_or_else(|| Failed::of(Refusal::Stale))?;
     remaining.remove(position);
     key_lifecycle::run(Workflow::Remove, |step| {
         let (store, writer, entries, remaining) = (&store, &writer, &entries, &remaining);
         async move {
             match step {
-                Effect::Unpublish => {
-                    save_registry(writer, remaining).map_err(|_| Refusal::Failed)?
-                }
+                Effect::Unpublish => save_registry(writer, remaining).map_err(Failed::from_save)?,
                 Effect::Discard => {
                     if let Some(key) = key {
                         store.delete(key).await.map_err(|failure| {
@@ -517,12 +568,12 @@ async fn remove(native: &NativeOwners, source: &Source) -> Result<(), Refusal> {
                                 reason = ?failure,
                                 "a removed account's stored key was left in place"
                             );
-                            Refusal::Failed
+                            Failed::because(failure.cause)
                         })?;
                     }
                 }
-                Effect::Publish => save_registry(writer, entries).map_err(|_| Refusal::Failed)?,
-                Effect::Store | Effect::Probe => return Err(Refusal::Failed),
+                Effect::Publish => save_registry(writer, entries).map_err(Failed::from_save)?,
+                Effect::Store | Effect::Probe => return Err(Failed::failed()),
             }
             Ok(true)
         }
@@ -894,7 +945,6 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn a_removal_waits_for_a_busy_key_folder_and_goes_through() {
-        let _turn = LOG_TURN.lock().await;
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().canonicalize().unwrap();
         #[cfg(unix)]
@@ -923,7 +973,6 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn a_removal_held_past_the_wait_fails_and_changes_nothing() {
-        let _turn = LOG_TURN.lock().await;
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().canonicalize().unwrap();
         #[cfg(unix)]
@@ -978,8 +1027,6 @@ mod tests {
     static REMOVAL_LOG: std::sync::OnceLock<std::sync::Arc<std::sync::Mutex<Vec<u8>>>> =
         std::sync::OnceLock::new();
 
-    static LOG_TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-
     fn removal_log() -> std::sync::Arc<std::sync::Mutex<Vec<u8>>> {
         REMOVAL_LOG
             .get_or_init(|| {
@@ -1008,7 +1055,6 @@ mod tests {
         ready_root(&root, &native).await;
         let held = hold_key_folder(&root, &native.owners, "opencode-go-00000000.json");
 
-        let _turn = LOG_TURN.lock().await;
         let log = removal_log();
         let before = log.lock().expect("removal log").len();
         let answer = remove(&native, &named_key("ubuntu", None)).await;
@@ -1023,10 +1069,7 @@ mod tests {
             text.contains("a removed account's stored key was left in place"),
             "{text}"
         );
-        assert!(
-            text.contains("the stored key folder could not be claimed"),
-            "{text}"
-        );
+        assert!(text.contains("the removal failed"), "{text}");
         assert!(text.contains("Busy"), "the reason is named, {text}");
         assert!(!text.contains("52f3251b"), "no key in the log, {text}");
         assert!(
@@ -1057,7 +1100,6 @@ mod tests {
             )
             .unwrap();
 
-        let _turn = LOG_TURN.lock().await;
         let log = removal_log();
         let before = log.lock().expect("removal log").len();
         let started = std::time::Instant::now();
@@ -1073,6 +1115,52 @@ mod tests {
         assert!(
             text.contains("Busy"),
             "the failed removal left no reason in the log: {text:?}"
+        );
+        jobs.stop().await;
+    }
+
+    #[tokio::test]
+    async fn r1_a_removal_s_own_line_is_not_a_neighbour_s() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let (native, jobs) = start_native(&root).await;
+        ready_root(&root, &native).await;
+        let held = native
+            .owners
+            .claim(
+                aac_files::registry::rows().unwrap(),
+                "account-registry",
+                &root,
+                None,
+            )
+            .unwrap();
+
+        let log = removal_log();
+        let before = log.lock().expect("removal log").len();
+        tracing::warn!(
+            provider = "ubuntu",
+            cause = ?aac_core::Cause::Busy,
+            "the stored key folder could not be claimed"
+        );
+        let answer = remove(&native, &named_key("ubuntu", None)).await;
+        drop(held);
+        let text = {
+            let bytes = log.lock().expect("removal log");
+            String::from_utf8_lossy(&bytes[before..]).to_string()
+        };
+        assert!(matches!(answer, Err(Refusal::Failed)));
+        assert!(
+            text.contains("the stored key folder could not be claimed"),
+            "the neighbour's line stands in the same window, {text}"
+        );
+        assert!(
+            text.contains("the removal failed"),
+            "only the removal writes this line, and it is missing: {text}"
         );
         jobs.stop().await;
     }

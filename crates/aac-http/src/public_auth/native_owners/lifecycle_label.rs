@@ -269,6 +269,8 @@ fn unknown_account() -> Reply {
 pub(super) enum SaveError {
     Missing,
     Write,
+    /// The account list's lease was held for the whole wait.
+    Busy,
 }
 
 fn commit_discovered(
@@ -511,7 +513,10 @@ pub(super) fn claim_registry(
     let writer = aac_files::wait_while_busy(REGISTRY_BUSY_WAIT, || {
         owners.claim(rows, "account-registry", root, None)
     })
-    .map_err(|_| SaveError::Write)?;
+    .map_err(|failure| match failure.cause {
+        aac_core::Cause::Busy => SaveError::Busy,
+        _ => SaveError::Write,
+    })?;
     let accounts = match sources::read_registry(root).map_err(|_| SaveError::Write)? {
         sources::Sources::V2(accounts) => accounts,
         sources::Sources::Legacy => {
