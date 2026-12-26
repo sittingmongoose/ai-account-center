@@ -2,6 +2,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 use crate::signin_session::process::{Command, ProcessEvent, spawn};
 use std::collections::BTreeMap;
+use std::io::Write as _;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
@@ -137,41 +138,29 @@ async fn a_cli_that_has_been_reaped_is_no_longer_signalled_by_its_number() {
 
 const START_WITHIN: Duration = Duration::from_secs(20);
 
-async fn started(dir: &std::path::Path) -> bool {
-    let mark = dir.join("starting");
-    let deadline = tokio::time::Instant::now() + START_WITHIN;
-    loop {
-        if mark.exists() {
-            return true;
-        }
-        if tokio::time::Instant::now() >= deadline {
-            return false;
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-}
-
-fn release(dir: &std::path::Path) {
-    std::fs::write(dir.join("go"), b"").expect("the relay may go on");
-}
-
 #[tokio::test]
 async fn a_stop_while_the_relay_is_starting_is_a_seen_end() {
     let dir = tempfile::tempdir().expect("relay fixture");
     std::fs::write(
         dir.path().join("sitecustomize.py"),
         concat!(
-            "import os, time\n",
-            "_here = os.path.dirname(__file__)\n",
-            "open(os.path.join(_here, 'starting'), 'w').write('1')\n",
-            "while not os.path.exists(os.path.join(_here, 'go')):\n",
-            "    time.sleep(0.005)\n",
+            "import os, socket\n",
+            "_relay = socket.create_connection(\n",
+            "    ('127.0.0.1', int(os.environ['AAC_RELAY_STARTING_PORT']))\n",
+            ")\n",
+            "_relay.recv(1)\n",
         ),
     )
     .expect("startup fixture module");
+    let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("relay fixture socket");
+    let port = listener
+        .local_addr()
+        .expect("a port for the fixture")
+        .port();
     let env = BTreeMap::from([
         ("PATH".into(), std::env::var("PATH").unwrap_or_default()),
         ("PYTHONPATH".into(), dir.path().display().to_string()),
+        ("AAC_RELAY_STARTING_PORT".into(), port.to_string()),
     ]);
     let mut handle = spawn(&Command {
         file: "/bin/sh".into(),
@@ -179,9 +168,14 @@ async fn a_stop_while_the_relay_is_starting_is_a_seen_end() {
         env,
         pty: true,
     });
-    assert!(started(dir.path()).await, "the relay is starting");
+    let accepting = tokio::task::spawn_blocking(move || listener.accept());
+    let (mut relay, _) = tokio::time::timeout(START_WITHIN, accepting)
+        .await
+        .expect("the relay is starting")
+        .expect("the fixture socket")
+        .expect("the relay connected");
     handle.kill();
-    release(dir.path());
+    relay.write_all(b"go").expect("the relay may go on");
     let seen = handle.stop().await;
     assert!(seen, "the end was not seen");
 }
