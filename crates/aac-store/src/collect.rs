@@ -271,11 +271,7 @@ fn assemble_cells<T>(
                         routes.len() - 1
                     })
             });
-        let session = row
-            .session
-            .as_deref()
-            .or_else(|| legacy_sessions.get(&*row.file).copied().flatten())
-            .filter(|key| is_hex16(key));
+        let session = crate::scan_row::session_of_hour(row, &only_of_file).filter(|key| is_hex16(key));
         let hour_ms = at.div_euclid(HOUR) * HOUR;
         let index = *slots.entry((hour_ms, session, route)).or_insert_with(|| {
             order.push(Slot {

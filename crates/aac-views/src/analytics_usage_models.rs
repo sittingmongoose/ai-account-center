@@ -27,6 +27,7 @@ pub const FREE: &str = "Free";
 pub fn is_free_rate(rate: Option<&Rate>) -> bool {
     rate.is_some_and(|r| {
         r.source != "fallback"
+            && r.changed.is_empty()
             && !r.other_prices
             && !r.unlisted
             && !r.unlogged
@@ -339,7 +340,7 @@ fn rate_text(m: &PageModel, zone: &Zone) -> String {
             said.push_str(&format!(" The price changed on {}.", and_list(&days)));
         }
         if other {
-            said.push_str(" Other hours of this model have other prices.");
+            said.push_str(" Other usage of this model has other prices.");
         }
         if rate.unlisted {
             said.push_str(
@@ -1389,7 +1390,7 @@ mod card_tests {
         assert!(card.rate.as_ref().expect("a rate").other_prices, "{text}");
         assert!(!text.contains("The price changed"), "{text}");
         assert!(
-            text.contains("Other hours of this model have other prices."),
+            text.contains("Other usage of this model has other prices."),
             "{text}"
         );
     }
@@ -1474,7 +1475,7 @@ mod card_tests {
         assert_eq!(card.rate.as_ref().expect("a rate").input, 2.0);
         let change = text.find("The price changed on Dec 1.").expect("the day");
         let other = text
-            .find("Other hours of this model have other prices.")
+            .find("Other usage of this model has other prices.")
             .expect("the other hours");
         assert!(change < other, "{text}");
     }
@@ -1492,7 +1493,7 @@ mod card_tests {
             facts_of(&[("google", 1.0, "builtin"), ("vivgrid", 0.5, "builtin")]),
         );
         assert!(
-            text.contains("Other hours of this model have other prices."),
+            text.contains("Other usage of this model has other prices."),
             "{text}"
         );
         assert!(!text.contains("price shown"), "{text}");
@@ -1513,7 +1514,7 @@ mod card_tests {
         );
         assert_eq!(card.mode, "shares");
         assert!(
-            text.contains("Other hours of this model have other prices. These rates do not reconcile with the logged estimate, so the split shows token shares."),
+            text.contains("Other usage of this model has other prices. These rates do not reconcile with the logged estimate, so the split shows token shares."),
             "{text}"
         );
     }
@@ -1533,7 +1534,7 @@ mod card_tests {
         );
         assert!(text.contains("The price changed on Dec 1."), "{text}");
         assert!(
-            text.contains("Other hours of this model have other prices."),
+            text.contains("Other usage of this model has other prices."),
             "{text}"
         );
         assert!(!text.contains("price shown"), "{text}");
@@ -1558,7 +1559,7 @@ mod card_tests {
             "a price was listed: {text}"
         );
         assert!(
-            text.contains("Other hours of this model have other prices."),
+            text.contains("Other usage of this model has other prices."),
             "{text}"
         );
     }
@@ -2109,7 +2110,7 @@ mod card_tests {
         use super::*;
 
         const NO_LIST: &str = "CCS lists no rate for this model";
-        const OTHER: &str = "Other hours of this model have other prices.";
+        const OTHER: &str = "Other usage of this model has other prices.";
         const DEC_1: &str = "The price changed on Dec 1.";
 
         fn flat(price: [f64; 4], source: &str) -> ::serde_json::Value {
