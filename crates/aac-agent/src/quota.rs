@@ -780,6 +780,17 @@ pub struct Refusal {
     pub failure_code: Option<&'static str>,
     /// Whether the refusal carries Retry-After seconds.
     pub retry_after: bool,
+    /// Whether the provider said the key itself has expired.
+    pub expired: bool,
+}
+fn expired_key(body: &[u8]) -> bool {
+    bounded_json(body, CAP).is_some_and(|value| {
+        value
+            .get("error")
+            .and_then(|error| error.get("code"))
+            .and_then(Value::as_str)
+            == Some("api_key_expired")
+    })
 }
 fn entitlement_error(body: &[u8]) -> bool {
     bounded_json(body, CAP).is_some_and(|value| {
@@ -799,6 +810,7 @@ pub fn refusal(url: &str, status: u16, body: &[u8]) -> Option<Refusal> {
             message: "The saved credential was rejected by the usage service.",
             failure_code: None,
             retry_after: false,
+            expired: expired_key(body),
         }),
         403 if entitlement_error(body) => Some(Refusal {
             credential_rejected: false,
@@ -806,6 +818,7 @@ pub fn refusal(url: &str, status: u16, body: &[u8]) -> Option<Refusal> {
             message: "The configured account subscription is inactive.",
             failure_code: Some("inactive_subscription"),
             retry_after: false,
+            expired: false,
         }),
         403 if url == OPENCODE_GO_URL => Some(Refusal {
             credential_rejected: false,
@@ -813,6 +826,7 @@ pub fn refusal(url: &str, status: u16, body: &[u8]) -> Option<Refusal> {
             message: "OpenCode Go usage access is unavailable; the saved key's sign-in status could not be verified.",
             failure_code: Some("provider_error"),
             retry_after: false,
+            expired: false,
         }),
         403 => Some(Refusal {
             credential_rejected: false,
@@ -820,6 +834,7 @@ pub fn refusal(url: &str, status: u16, body: &[u8]) -> Option<Refusal> {
             message: "The saved account cannot access this plan's usage.",
             failure_code: None,
             retry_after: false,
+            expired: false,
         }),
         429 => Some(Refusal {
             credential_rejected: false,
@@ -827,6 +842,7 @@ pub fn refusal(url: &str, status: u16, body: &[u8]) -> Option<Refusal> {
             message: "The usage service asked to slow down; try again later.",
             failure_code: Some("rate_limited"),
             retry_after: true,
+            expired: false,
         }),
         300..=399 | 400.. => Some(Refusal {
             credential_rejected: false,
@@ -834,6 +850,7 @@ pub fn refusal(url: &str, status: u16, body: &[u8]) -> Option<Refusal> {
             message: "The usage service could not complete the request.",
             failure_code: None,
             retry_after: false,
+            expired: false,
         }),
         _ => None,
     }
@@ -1668,6 +1685,51 @@ mod refusal_tests {
             "The saved account cannot access this plan's usage."
         );
         assert_eq!(elsewhere["status"], "needs_sign_in");
+    }
+
+    #[test]
+    fn only_the_documented_expired_code_says_the_key_expired() {
+        const EXPIRED: &str =
+            r#"{"error":{"code":"api_key_expired","message":"API key expired."}}"#;
+        let expired = refusal(OPENCODE_GO_URL, 401, EXPIRED.as_bytes()).expect("a refusal");
+        assert!(expired.credential_rejected, "the provider rejected the key");
+        assert!(expired.expired, "the body names the expired key");
+        assert_eq!(expired.status, "needs_sign_in");
+        let other = r#"{"error":{"code":"invalid_api_key","message":"no"}}"#;
+        assert!(
+            !refusal(OPENCODE_GO_URL, 401, other.as_bytes())
+                .expect("a refusal")
+                .expired,
+            "another 401 code keeps today's words"
+        );
+        assert!(
+            !refusal(OPENCODE_GO_URL, 401, b"")
+                .expect("a refusal")
+                .expired,
+            "an empty body keeps today's words"
+        );
+        assert!(
+            !refusal(OPENCODE_GO_URL, 401, br#"{"error":{"code":"api_key_exp"#)
+                .expect("a refusal")
+                .expired,
+            "a cut-off body keeps today's words"
+        );
+        let oversized = format!(
+            "{{\"error\":{{\"code\":\"api_key_expired\"}},\"pad\":\"{}\"}}",
+            "x".repeat(CAP + 1)
+        );
+        assert!(
+            !refusal(OPENCODE_GO_URL, 401, oversized.as_bytes())
+                .expect("a refusal")
+                .expired,
+            "a body over the reader's cap keeps today's words"
+        );
+        assert!(
+            !refusal(OPENCODE_GO_URL, 403, EXPIRED.as_bytes())
+                .expect("a refusal")
+                .expired,
+            "only a 401 carries this"
+        );
     }
 
     #[test]

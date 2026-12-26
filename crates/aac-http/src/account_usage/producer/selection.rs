@@ -228,6 +228,14 @@ fn one_row_per_identity(rows: Vec<Keyed>) -> Vec<Value> {
         .collect()
 }
 
+fn cursor_answer(state: &str) -> Option<&'static str> {
+    match state {
+        "read" => None,
+        "key_rejected" => Some("needs_sign_in"),
+        _ => Some("provider_error"),
+    }
+}
+
 impl Producer {
     pub(super) async fn additional(
         &self,
@@ -533,6 +541,9 @@ impl Producer {
             return Some(cached);
         }
         let at = aac_num::ecma::to_iso_string(now)?;
+        let standing = previous
+            .as_ref()
+            .and_then(|old| old["refusedWord"].as_str());
         let answer = if fingerprint.is_some() {
             self.cursor
                 .command(Command::Quota, self.root.clone())
@@ -563,11 +574,20 @@ impl Producer {
         });
         row.as_object_mut()?.remove("host");
         row["fetchedAt"] = json!(at);
-        if let (Some(total), Some(auto), true) = (
-            valid("totalPercentUsed"),
-            valid("autoPercentUsed"),
-            answer["state"] == "read",
-        ) {
+        let answer_code = cursor_answer(answer["state"].as_str().unwrap_or(""));
+        let accepted = answer_code.is_none()
+            && valid("totalPercentUsed").is_some()
+            && valid("autoPercentUsed").is_some();
+        let refused = if answer_code.is_none() {
+            None
+        } else if answer["state"] == "key_rejected" {
+            Some("cursor_key")
+        } else {
+            standing
+        };
+        if let (Some(total), Some(auto)) = (valid("totalPercentUsed"), valid("autoPercentUsed"))
+            && accepted
+        {
             row["status"] = json!("ok");
             row["message"] = Value::Null;
             row["sampledAt"] = json!(
@@ -580,9 +600,16 @@ impl Producer {
                 measure("plan-reported", "Included usage", total),
                 measure("autoPercentUsed", "Cursor models", auto)
             ]);
-        } else if answer["state"] == "key_rejected" {
-            row["status"] = json!("needs_sign_in");
-            row["message"] = json!("The key was rejected.");
+        } else if let Some(words) = aac_core::usage_words::row_words(answer_code, refused, false) {
+            row["status"] = json!(if words.needs_sign_in {
+                "needs_sign_in"
+            } else {
+                "unavailable"
+            });
+            row["message"] = json!(words.sentence);
+            if let Some(badge) = words.badge {
+                row["badge"] = json!(badge);
+            }
         } else if let Some(old) = previous.as_ref().map(|old| &old["account"]).filter(|old| {
             old["sampledAt"].is_string() && old["windows"].as_array().is_some_and(|w| !w.is_empty())
         }) {
@@ -597,8 +624,11 @@ impl Producer {
             row["message"] = json!("Cursor quota could not be read.");
         }
         if let Some(fingerprint) = fingerprint {
-            let record =
-                json!({"version":1,"fingerprint":fingerprint,"checkedAt":at,"account":row});
+            let mut record = json!({"version":1,"fingerprint":fingerprint,"checkedAt":at,
+                "account":row});
+            if let Some(word) = refused {
+                record["refusedWord"] = json!(word);
+            }
             let _ = crate::collection_cache::write(
                 &self.owners,
                 &self.root,
@@ -1269,5 +1299,284 @@ mod tests {
             )
             .await;
         assert_eq!(ids(distinct), ["zai:usage", "zai:acct:11223344"]);
+    }
+
+    #[cfg(all(test, unix, target_arch = "x86_64"))]
+    #[allow(clippy::unwrap_used)]
+    mod cursor_refusal {
+        use crate::account_usage::cursor::Reader;
+        use crate::account_usage::producer::Producer;
+        use crate::account_usage::provider_caches;
+        use crate::agent_transport::Agents;
+        use aac_files::registry::Owners;
+        use serde_json::{Value, json};
+        use std::os::unix::fs::PermissionsExt as _;
+        use std::path::PathBuf;
+        use std::sync::Arc;
+
+        const NOW: i64 = 1_795_280_400_000;
+        const KEY: &str =
+            "The provider no longer accepts the Cursor key; run cursor-key set to replace it.";
+        const FINGERPRINT: &str = "sha256:0123456789abcdef";
+
+        fn owners() -> Owners {
+            let rows = aac_files::registry::rows().expect("bundled private files");
+            let mut files: std::collections::BTreeMap<String, String> = rows
+                .iter()
+                .map(|row| (row.id.clone(), row.owner.word().to_owned()))
+                .collect();
+            files.insert(
+                provider_caches::CURSOR_QUOTA.to_owned(),
+                aac_files::registry::Role::RustService.word().to_owned(),
+            );
+            Owners::from_boot(rows, &files).expect("the boot answers every row")
+        }
+
+        fn badge(row: &Option<Value>) -> Value {
+            row.as_ref()
+                .and_then(|row| row.get("badge"))
+                .cloned()
+                .unwrap_or(Value::Null)
+        }
+
+        fn said(row: &Option<Value>) -> Value {
+            row.as_ref()
+                .and_then(|row| row.get("message"))
+                .cloned()
+                .unwrap_or(Value::Null)
+        }
+
+        fn state_of(row: &Option<Value>) -> Value {
+            row.as_ref()
+                .and_then(|row| row.get("status"))
+                .cloned()
+                .unwrap_or(Value::Null)
+        }
+
+        fn windows(row: &Option<Value>) -> usize {
+            row.as_ref()
+                .and_then(|row| row["windows"].as_array().map(Vec::len))
+                .unwrap_or(0)
+        }
+
+        fn template() -> Value {
+            json!({"id":"cursor:usage","provider":"cursor","providerLabel":"Cursor","label":"Cursor",
+            "status":"unavailable","platform":"ubuntu","host":"ubuntu","windows":[]})
+        }
+
+        fn reading(at: i64) -> Value {
+            json!({"state":"read","readAt":at,
+            "quota":{"planUsage":{"totalPercentUsed":12,"autoPercentUsed":3},"billingCycleEndMs":null}})
+        }
+
+        fn no_percentages(at: i64) -> Value {
+            json!({"state":"read","readAt":at,
+            "quota":{"planUsage":{},"billingCycleStartMs":null,"billingCycleEndMs":null}})
+        }
+
+        fn timeout() -> Value {
+            json!({"state":"unavailable","cause":"timeout"})
+        }
+
+        fn real_429() -> Value {
+            json!({"state":"unavailable","cause":"bad_response"})
+        }
+
+        struct Lab {
+            package: tempfile::TempDir,
+            _held: tempfile::TempDir,
+            root: PathBuf,
+            dir: PathBuf,
+        }
+
+        impl Lab {
+            fn new() -> Self {
+                let package = tempfile::tempdir().unwrap();
+                let target = "x86_64-unknown-linux-gnu";
+                let dir = package.path().join("dist/native/aac-cursor-account");
+                std::fs::create_dir_all(dir.join(target)).unwrap();
+                let script = format!(
+                    "#!/bin/sh\ncase \"$1\" in key) cat {0}/key.json;; quota) cat {0}/quota.json;; esac\n",
+                    dir.display()
+                );
+                let file = format!("{target}/aac-cursor-account");
+                aac_test_support::write_executable(dir.join(&file), &script, 0o755).unwrap();
+                std::fs::write(
+                    dir.join("manifest.json"),
+                    json!({"name":"aac-cursor-account","targets":{target:{
+                    "file":file,"size":script.len(),"sha256":aac_core::sha256_hex(script.as_bytes())}}})
+                    .to_string(),
+                )
+                .unwrap();
+                let held = tempfile::tempdir().unwrap();
+                let root = std::fs::canonicalize(held.path()).unwrap();
+                std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).unwrap();
+                let lab = Self {
+                    package,
+                    _held: held,
+                    root,
+                    dir,
+                };
+                lab.answer(
+                    "key.json",
+                    json!({"present":true,"fingerprint":FINGERPRINT}),
+                );
+                lab
+            }
+
+            fn answer(&self, name: &str, value: Value) {
+                std::fs::write(self.dir.join(name), format!("{value}\n")).unwrap();
+            }
+
+            fn open(&self) -> Producer {
+                Producer::shared(
+                    self.root.clone(),
+                    owners(),
+                    Arc::new(Agents::with_default(self.root.clone(), true)),
+                    Arc::default(),
+                    Arc::new(Reader::at(self.package.path().to_owned())),
+                )
+            }
+
+            fn record(&self) -> Option<Value> {
+                provider_caches::cursor_quota(&self.root, FINGERPRINT).expect("the cache answers")
+            }
+        }
+
+        #[tokio::test]
+        async fn a_refused_cursor_key_keeps_its_words_through_a_429_a_timeout_and_a_restart() {
+            let lab = Lab::new();
+            lab.answer("quota.json", json!({"state":"key_rejected"}));
+            let refused = lab.open().cursor_quota(NOW, template(), true).await;
+            assert_eq!(badge(&refused), json!("New key needed"), "{refused:?}");
+            assert_eq!(said(&refused), json!(KEY), "{refused:?}");
+            assert_eq!(state_of(&refused), json!("needs_sign_in"), "{refused:?}");
+            let record = lab.record().expect("the kept refusal");
+            assert_eq!(record["refusedWord"], json!("cursor_key"), "{record:?}");
+
+            let restarted = lab
+                .open()
+                .cursor_quota(NOW + 60_000, template(), false)
+                .await;
+            assert_eq!(badge(&restarted), json!("New key needed"), "{restarted:?}");
+            assert_eq!(said(&restarted), json!(KEY), "{restarted:?}");
+
+            lab.answer("quota.json", real_429());
+            let failed = lab
+                .open()
+                .cursor_quota(NOW + 700_000, template(), true)
+                .await;
+            assert_eq!(
+                badge(&failed),
+                json!("New key needed"),
+                "the reader's 429 says nothing about the key: {failed:?}"
+            );
+            assert_eq!(said(&failed), json!(KEY), "{failed:?}");
+
+            lab.answer("quota.json", timeout());
+            let timed_out = lab
+                .open()
+                .cursor_quota(NOW + 1_400_000, template(), true)
+                .await;
+            assert_eq!(
+                badge(&timed_out),
+                json!("New key needed"),
+                "the key is still the one refused: {timed_out:?}"
+            );
+            assert_eq!(said(&timed_out), json!(KEY), "{timed_out:?}");
+
+            lab.answer("quota.json", reading(NOW + 2_100_000));
+            let read = lab
+                .open()
+                .cursor_quota(NOW + 2_100_000, template(), true)
+                .await;
+            assert_eq!(badge(&read), Value::Null, "the key works: {read:?}");
+            assert_eq!(state_of(&read), json!("ok"), "{read:?}");
+
+            lab.answer(
+                "key.json",
+                json!({"present":true,"fingerprint":"sha256:fedcba9876543210"}),
+            );
+            lab.answer("quota.json", timeout());
+            let replaced = lab
+                .open()
+                .cursor_quota(NOW + 2_160_000, template(), true)
+                .await;
+            assert_eq!(badge(&replaced), Value::Null, "{replaced:?}");
+            assert_ne!(said(&replaced), json!(KEY), "{replaced:?}");
+
+            lab.answer("key.json", json!({"present":false}));
+            let gone = lab
+                .open()
+                .cursor_quota(NOW + 2_800_000, template(), true)
+                .await;
+            assert_eq!(gone, None, "no key, no row of its own: {gone:?}");
+        }
+
+        #[tokio::test]
+        async fn a_healthy_cursor_record_writes_the_live_versions_four_fields() {
+            let lab = Lab::new();
+            lab.answer("quota.json", reading(NOW));
+            let row = lab.open().cursor_quota(NOW, template(), true).await;
+            assert_eq!(state_of(&row), json!("ok"), "{row:?}");
+            let record = lab.record().expect("the kept reading");
+            let mut keys: Vec<String> = record
+                .as_object()
+                .expect("a record of fields")
+                .keys()
+                .cloned()
+                .collect();
+            keys.sort();
+            assert_eq!(
+                keys,
+                ["account", "checkedAt", "fingerprint", "version"],
+                "live reads a record of exactly these four: {record:?}"
+            );
+        }
+
+        #[tokio::test]
+        async fn a_real_429_after_a_good_reading_keeps_the_cached_numbers() {
+            let lab = Lab::new();
+            lab.answer("quota.json", reading(NOW));
+            let good = lab.open().cursor_quota(NOW, template(), true).await;
+            assert_eq!(badge(&good), Value::Null, "{good:?}");
+            lab.answer("quota.json", real_429());
+            let failed = lab
+                .open()
+                .cursor_quota(NOW + 700_000, template(), true)
+                .await;
+            assert_eq!(state_of(&failed), json!("cached"), "{failed:?}");
+            assert_eq!(badge(&failed), Value::Null, "{failed:?}");
+            assert_eq!(windows(&failed), 2, "{failed:?}");
+        }
+
+        #[tokio::test]
+        async fn a_cursor_key_that_works_again_ends_the_refusal_without_percentages_too() {
+            let lab = Lab::new();
+            lab.answer("quota.json", json!({"state":"key_rejected"}));
+            let refused = lab.open().cursor_quota(NOW, template(), true).await;
+            assert_eq!(badge(&refused), json!("New key needed"), "{refused:?}");
+
+            for step in [700_000_i64, 3_600_000, 86_400_000] {
+                lab.answer("quota.json", no_percentages(NOW + step));
+                let taken = lab.open().cursor_quota(NOW + step, template(), true).await;
+                assert_eq!(badge(&taken), Value::Null, "the key works: {taken:?}");
+                assert_eq!(
+                    said(&taken),
+                    json!("Cursor quota could not be read."),
+                    "{taken:?}"
+                );
+            }
+
+            let never = Lab::new();
+            never.answer("quota.json", no_percentages(NOW));
+            let first = never.open().cursor_quota(NOW, template(), true).await;
+            assert_eq!(badge(&first), Value::Null, "{first:?}");
+            assert_eq!(
+                said(&first),
+                json!("Cursor quota could not be read."),
+                "{first:?}"
+            );
+        }
     }
 }

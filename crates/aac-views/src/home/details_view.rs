@@ -275,7 +275,7 @@ fn details(
     }
     facts.push(Fact {
         label: "Status".into(),
-        value: state.into(),
+        value: state.clone(),
         mono: false,
     });
     facts.extend(antigravity_service_facts(account));
@@ -361,9 +361,9 @@ fn details(
         id: text(account.get("id")).into(),
         provider: provider.into(),
         title: heading,
-        sub: joined(&[label.clone(), plan_words.clone(), state.to_string()]),
+        sub: joined(&[label.clone(), plan_words.clone(), state.clone()]),
         sub_lead: joined(&[label, plan_words]),
-        state: state.into(),
+        state,
         profile: profile.clone(),
         can_mac,
         can_windows,
