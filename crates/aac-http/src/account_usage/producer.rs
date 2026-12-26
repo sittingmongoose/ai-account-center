@@ -1445,7 +1445,7 @@ fn login_of(
     codex_instances::own_login(&owned, pin).cloned()
 }
 
-fn identity_key(root: &Path, provider: &str, identity: &Value) -> String {
+pub(crate) fn identity_key(root: &Path, provider: &str, identity: &Value) -> String {
     aac_core::sha256_hex(aac_views::js_json::write(&json!([
         root, provider, {"kind":identity["kind"],"key":identity["key"]}
     ])))

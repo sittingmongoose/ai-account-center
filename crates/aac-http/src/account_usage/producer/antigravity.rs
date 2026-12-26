@@ -1,12 +1,13 @@
 use super::codex_instances::Computers;
 use super::reading::{self, Grade};
 use super::{FallbackComputer, Producer, identity_key, rows, valid_candidate};
+use crate::account_usage::banked;
 use crate::antigravity_runtime::listed;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::path::Path;
 
-const KIND: &str = "antigravity-subject";
+const KIND: &str = banked::IDENTITY_KIND;
 const CACHED_MESSAGE: &str =
     "Live Antigravity usage is temporarily unavailable; showing the last saved sample.";
 const NO_QUOTA_MESSAGE: &str =
@@ -125,6 +126,11 @@ fn no_quota_row(template: &Value, computer: Option<&FallbackComputer>) -> Value 
         None => answer["message"] = json!(NO_QUOTA_MESSAGE),
     }
     answer
+}
+
+fn with_banked(mut row: Value, slot: Option<&Value>) -> Value {
+    banked::put(&mut row, slot);
+    row
 }
 
 fn newest(shown: impl IntoIterator<Item = Value>) -> Option<Value> {
@@ -289,17 +295,30 @@ impl Producer {
             return row;
         };
         let key = identity_key(&self.root, "antigravity", &account.identity);
+        let stored = self.saved_observation(&key).await;
+        let mut row = row;
+        let slot = row
+            .get(banked::SLOT)
+            .filter(|slot| slot.is_object())
+            .cloned()
+            .or_else(|| banked::carried(stored.as_ref()));
+        if let Some(object) = row.as_object_mut() {
+            object.remove(banked::SLOT);
+        }
         match reading::grade(Some(&row), None) {
             Grade::Fresh => {
-                let record = reading::saved_record(
+                let mut record = reading::saved_record(
                     &key,
                     &account.identity,
                     &reading_of(&row),
                     json!({"email": account.email}),
                     None,
                 );
+                if let Some(slot) = &slot {
+                    record["saved"][banked::SLOT] = slot.clone();
+                }
                 self.keep_observation(key, record).await;
-                return row;
+                return with_banked(row, slot.as_ref());
             }
             Grade::Refused if row["status"] == "no_quota" => {
                 let seen = reading::moment(&row["sampledAt"]);
@@ -329,19 +348,21 @@ impl Producer {
             Some(Search::Reading(found)) => {
                 recovered = fallback_row(&row, &found);
                 if let Some(shown) = recovered.as_ref().filter(|_| found.grade == Grade::Fresh) {
-                    let record = reading::saved_record(
+                    let mut record = reading::saved_record(
                         &key,
                         &account.identity,
                         &reading_of(shown),
                         json!({"email": account.email}),
                         Some((&found.computer.id, &found.computer.label)),
                     );
+                    if let Some(slot) = &slot {
+                        record["saved"][banked::SLOT] = slot.clone();
+                    }
                     self.keep_observation(key.clone(), record).await;
                 }
             }
             None => {}
         }
-        let stored = self.saved_observation(&key).await;
         let no_quota = reading::no_quota_through(stored.as_ref());
         let saved = reading::saved(stored, &key, &account.identity, now)
             .and_then(|saved| cached_row(&row, &saved, computers));
@@ -353,7 +374,7 @@ impl Producer {
         };
         let candidates = recovered.into_iter().chain(saved).chain([row.clone()]);
         match newest(candidates.filter(after_refusal)) {
-            Some(shown) => shown,
+            Some(shown) => with_banked(shown, slot.as_ref()),
             None if no_quota.is_some() => no_quota_row(&row, None),
             None => row,
         }
@@ -661,6 +682,71 @@ pub(super) mod tests {
         let row = computers.shown(quota_row("error", None, 0.0)).await;
         assert_ne!(row["status"], "ok", "{row}");
         assert_eq!(computers.calls(), SEARCH);
+    }
+
+    #[tokio::test]
+    async fn a_round_that_read_the_list_shows_its_rows_and_a_later_round_keeps_them() {
+        let (_dir, root) = fixture_root();
+        let computers = Computers::new(&root, down());
+        let key = super::identity_key(
+            &root,
+            crate::account_usage::banked::IDENTITY_KIND,
+            &json!({
+                "kind": crate::account_usage::banked::IDENTITY_KIND,
+                "key": identity_key(EMAIL, SUBJECT)
+            }),
+        );
+        let read_at = now_ms();
+        let mut row = quota_row("ok", Some(&iso(read_at)), 12.0);
+        row["banked"] = json!({"readAtMs": read_at, "resets": [
+            {"resetId": "one", "remaining": 2, "claimable": true, "buckets": ["weekly"],
+             "expiresAtMs": read_at + 86_400_000},
+            {"resetId": "two", "remaining": 0}
+        ]});
+        let shown = computers.shown(row).await;
+        let keys: Vec<&str> = shown["windows"]
+            .as_array()
+            .expect("windows")
+            .iter()
+            .filter_map(|window| window["key"].as_str())
+            .collect();
+        assert_eq!(keys, ["gemini-5h", "banked_resets"], "{shown}");
+        assert_eq!(shown["windows"][1]["remaining"], 2);
+        assert_eq!(shown.get("banked"), None, "the slot stays out of the row: {shown}");
+
+        let saved = computers
+            .producer
+            .saved_observation(&key)
+            .await
+            .expect("saved");
+        assert_eq!(saved["saved"]["banked"]["readAtMs"], read_at, "{saved}");
+        assert_eq!(
+            saved["saved"]["banked"]["resets"].as_array().unwrap().len(),
+            2
+        );
+        assert_eq!(
+            saved["saved"]["reading"]["windows"].as_array().unwrap().len(),
+            1,
+            "the saved reading is the usage alone: {saved}"
+        );
+
+        let later = quota_row("ok", Some(&iso(read_at + 60_000)), 14.0);
+        let shown = computers.shown(later).await;
+        assert_eq!(
+            shown["windows"].as_array().unwrap().len(),
+            2,
+            "a round without a read keeps the list: {shown}"
+        );
+        assert_eq!(shown["windows"][1]["key"], "banked_resets");
+        let saved = computers
+            .producer
+            .saved_observation(&key)
+            .await
+            .expect("saved");
+        assert_eq!(
+            saved["saved"]["banked"]["readAtMs"], read_at,
+            "a list keeps the time it was read: {saved}"
+        );
     }
 
     #[tokio::test]

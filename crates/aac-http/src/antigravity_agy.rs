@@ -98,6 +98,7 @@ pub(crate) fn snapshot(profile: &ProfileAsk<'_>, reply: Option<&Value>, now_ms: 
 async fn ask_agents(
     agents: Arc<Agents>,
     collection: Arc<Collection>,
+    verb: &'static str,
     args: Value,
 ) -> Option<Value> {
     let owner = agents
@@ -110,11 +111,36 @@ async fn ask_agents(
             agents.clone(),
             owner.platform,
             owner.alias.as_deref(),
-            "agy-usage",
+            verb,
             &args,
         )
         .await
         .ok()
+}
+
+fn asked(
+    agents: &Arc<Agents>,
+    collection: &Arc<Collection>,
+    verb: &'static str,
+    args: Value,
+) -> Option<Value> {
+    tokio::runtime::Handle::try_current()
+        .ok()
+        .and_then(|handle| {
+            let agents = agents.clone();
+            let collection = collection.clone();
+            std::thread::spawn(move || handle.block_on(ask_agents(agents, collection, verb, args)))
+                .join()
+                .ok()
+                .flatten()
+        })
+}
+
+fn credential_args(profile: &ProfileAsk<'_>, credential_bytes: &[u8]) -> Value {
+    json!({
+        "profileId": profile.profile_id,
+        "credentialBase64": STANDARD.encode(credential_bytes),
+    })
 }
 
 pub(crate) fn collect(
@@ -124,21 +150,28 @@ pub(crate) fn collect(
     credential_bytes: &[u8],
     now_ms: i64,
 ) -> Value {
-    let args = json!({
-        "profileId": profile.profile_id,
-        "credentialBase64": STANDARD.encode(credential_bytes),
-    });
-    let reply = tokio::runtime::Handle::try_current()
-        .ok()
-        .and_then(|handle| {
-            let agents = agents.clone();
-            let collection = collection.clone();
-            std::thread::spawn(move || handle.block_on(ask_agents(agents, collection, args)))
-                .join()
-                .ok()
-                .flatten()
-        });
+    let reply = asked(
+        agents,
+        collection,
+        "agy-usage",
+        credential_args(profile, credential_bytes),
+    );
     snapshot(profile, reply.as_ref(), now_ms)
+}
+
+/// Ask the agent for the account's banked resets on the computer that already read its usage.
+pub(crate) fn ask_banked(
+    agents: &Arc<Agents>,
+    collection: &Arc<Collection>,
+    profile: &ProfileAsk<'_>,
+    credential_bytes: &[u8],
+) -> Option<Value> {
+    asked(
+        agents,
+        collection,
+        aac_agent::agy_banked::VERB,
+        credential_args(profile, credential_bytes),
+    )
 }
 
 #[cfg(test)]

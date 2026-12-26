@@ -214,13 +214,16 @@ impl Host {
                 identity_key: &record.identity_key,
                 credential_revision: &record.credential.fingerprint,
             };
-            Some(crate::antigravity_agy::collect(
-                &self.agents,
-                &self.collection,
-                &ask,
-                &bytes,
-                now,
-            ))
+            let mut sample =
+                crate::antigravity_agy::collect(&self.agents, &self.collection, &ask, &bytes, now);
+            if sample["status"] == "fresh"
+                && crate::account_usage::banked::due(&self.ccs, &record.identity_key, now)
+                && let Some(answer) =
+                    crate::antigravity_agy::ask_banked(&self.agents, &self.collection, &ask, &bytes)
+            {
+                crate::account_usage::banked::attach(&mut sample, &answer, now);
+            }
+            Some(sample)
         };
         let read = crate::antigravity_quota::Read {
             ccs: &self.ccs,
