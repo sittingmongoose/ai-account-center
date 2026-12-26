@@ -576,6 +576,25 @@ fn plain_files_in_home_do_not_count_against_the_signature_folder_limit() {
     assert_eq!(events(&answer, "codex"), 1);
 }
 
+#[cfg(unix)]
+#[test]
+fn an_in_home_link_under_a_symlinked_ancestor_is_still_a_home() {
+    let real = tempfile::tempdir().unwrap();
+    let alias = tempfile::tempdir().unwrap();
+    std::os::unix::fs::symlink(real.path(), alias.path().join("home")).unwrap();
+    let h = alias.path().join("home");
+    write(&h.join("nest/codex-ish/config.toml"), "");
+    write(
+        &h.join("nest/codex-ish/sessions/rollout-2026-10-01T15-00-00-44444444-0000-0000-0000-000000000004.jsonl"),
+        &codex_rollout("alias-codex", 175),
+    );
+    std::os::unix::fs::symlink(h.join("nest/codex-ish"), h.join("linked-codex")).unwrap();
+    let (codex, claude, limit) = discover::signature_homes(&h);
+    assert_eq!(limit, None);
+    assert_eq!(codex, vec![h.join("linked-codex")], "the link points inside the home");
+    assert!(claude.is_empty());
+}
+
 #[test]
 fn more_than_512_folders_still_hit_the_signature_limit() {
     let home = tempfile::tempdir().unwrap();
