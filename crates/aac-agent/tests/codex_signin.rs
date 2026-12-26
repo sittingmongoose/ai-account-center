@@ -1496,16 +1496,11 @@ fn neighbour_a_name_holding_the_remembered_address_still_counts() {
 fn a_home_the_memory_gives_away_is_not_the_only_unnamed() {
     let computer = Computer::new();
     computer.name_instances(&[("spare", "Spare"), ("other", "Other")]);
-    computer.sign_in_instance("other", &login_still_good("team"));
-    let team = computer.pin("team");
-    assert_eq!(
-        computer.agent(
-            "codex-renew",
-            json!({"pinIdentity": team, "pinEmail": "team@example.test"}),
-        )["outcome"],
-        "not-due"
+    the_reading_saw_it_then_it_went(
+        &computer,
+        &computer.instance("other").join("auth.json"),
+        "team",
     );
-    std::fs::remove_file(computer.instance("other").join("auth.json")).unwrap();
     folder(&computer.instance("spare"));
     let issued = login("work", "new");
     file(&computer.home.join("issued.json"), &issued);
@@ -1651,22 +1646,18 @@ fn a_key_beside_tokens_without_a_mode_is_what_codex_uses() {
     assert!(failed != true && candidates == 0, "{candidates}");
 }
 
-fn after_a_real_round(label: &str, then: impl Fn(&Computer)) -> Value {
+fn after_a_reading(label: &str, then: impl Fn(&Computer)) -> Value {
     let computer = Computer::new();
     computer.name_instances(&[("work", label)]);
     computer.sign_in_instance("work", &login_still_good("work"));
-    let round = computer.agent(
-        "codex-renew",
-        json!({"pinIdentity": computer.pin("work"), "pinEmail": "work@example.test"}),
-    );
-    assert_eq!(round["outcome"], "not-due", "{round}");
+    computer.inventory();
     then(&computer);
     computer.step("prepare", "work", JOB)
 }
 
 #[test]
-fn a_home_the_real_round_remembers_takes_its_account_back() {
-    let reply = after_a_real_round("work@example.test", |computer| {
+fn a_home_the_reading_remembers_takes_its_account_back() {
+    let reply = after_a_reading("work@example.test", |computer| {
         std::fs::remove_file(computer.instance("work").join("auth.json")).unwrap();
     });
 
@@ -1674,8 +1665,8 @@ fn a_home_the_real_round_remembers_takes_its_account_back() {
 }
 
 #[test]
-fn an_unnamed_home_the_real_round_remembers_takes_its_account_back() {
-    let reply = after_a_real_round("Codex", |computer| {
+fn an_unnamed_home_the_reading_remembers_takes_its_account_back() {
+    let reply = after_a_reading("Codex", |computer| {
         std::fs::remove_file(computer.instance("work").join("auth.json")).unwrap();
     });
 
