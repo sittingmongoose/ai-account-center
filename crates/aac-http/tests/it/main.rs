@@ -33,7 +33,7 @@ mod store_host;
 mod support;
 mod usage_cli;
 #[cfg(windows)]
-mod windows_unread_files;
+mod windows_auth_unread_files;
 
 #[cfg(test)]
 mod tree_layout {
