@@ -5346,7 +5346,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_login_the_tool_did_not_confirm_leaves_the_sources_row_without_numbers() {
+    async fn a_source_read_without_a_login_leaves_the_row_without_numbers() {
         #[derive(Default)]
         struct Fixture {
             now: f64,
@@ -5397,7 +5397,6 @@ mod tests {
             "identity": {"kind": "antigravity-subject", "key": "a".repeat(64)},
             "email": "person@example.test"
         }]});
-        let unconfirmed = json!({"version":1,"action":"inventory","candidates":[],"unconfirmedSelectors":["discover"]});
         let missing = json!({"version":1,"action":"inventory","candidates":[]});
         let incomplete = json!({"version":1,"action":"inventory","candidates":[],"incompleteSelectors":["discover"]});
         let reading = json!({"version":1,"action":"collect","sample":{
@@ -5497,11 +5496,7 @@ mod tests {
             "another account's row reads its own numbers: {other_first}"
         );
 
-        for (field, answer) in [
-            ("unconfirmed", unconfirmed),
-            ("incomplete", incomplete),
-            ("missing", missing),
-        ] {
+        for (field, answer) in [("incomplete", incomplete), ("missing", missing)] {
             {
                 let mut s = state.lock().unwrap_or_else(|e| e.into_inner());
                 s.now += 15.0 * 60_000.0;
@@ -5525,5 +5520,69 @@ mod tests {
                 "{field}: another account's row is untouched: {other_row}"
             );
         }
+    }
+
+    async fn discovered_of(answer: Value) -> Option<usize> {
+        struct Deps(Value);
+        impl FailoverDeps for Deps {
+            fn transport<'a>(
+                &'a self,
+                _host: &'a UsageHost,
+                _request: &'a Value,
+            ) -> Pin<Box<dyn Future<Output = Result<Value, ()>> + Send + 'a>> {
+                Box::pin(async move { Ok(self.0.clone()) })
+            }
+            fn hosts<'a>(&'a self) -> Pin<Box<dyn Future<Output = Vec<UsageHost>> + Send + 'a>> {
+                Box::pin(async { Vec::new() })
+            }
+            fn now(&self) -> f64 {
+                1_796_220_000_000.0
+            }
+        }
+        let dir = tempfile::tempdir().expect("account root");
+        let coordinator = FailoverCoordinator::new(Arc::new(Deps(answer)), collection_owners());
+        let target = UsageFailoverTarget {
+            account_id: "antigravity:usage".into(),
+            provider: "antigravity".into(),
+            ccs_dir: dir.path().to_owned(),
+            binding: r#"["antigravity:usage","antigravity","ubuntu",null,{"kind":"discover"}]"#
+                .into(),
+            primary_sources: vec![PrimarySource {
+                host: UsageHost {
+                    host: "ubuntu".into(),
+                    platform: "ubuntu".into(),
+                    ssh_host: None,
+                },
+                selector: "discover".into(),
+                claude_profile: None,
+            }],
+            claude_desktop_cadence: false,
+            expected_email: None,
+            expected_identity: None,
+        };
+        coordinator
+            .discovered_identities(&target, &[])
+            .await
+            .map(|discovered| discovered.found.len())
+    }
+
+    #[tokio::test]
+    async fn discovery_reads_nothing_when_the_tool_did_not_confirm_the_login() {
+        let answer = json!({"version":1,"action":"inventory","candidates":[],"unconfirmedSelectors":["discover"]});
+        assert_eq!(
+            discovered_of(answer).await,
+            None,
+            "a login the tool found but did not confirm is unread, so discovery says nothing"
+        );
+    }
+
+    #[tokio::test]
+    async fn discovery_reads_a_read_of_no_login_as_none() {
+        let answer = json!({"version":1,"action":"inventory","candidates":[]});
+        assert_eq!(
+            discovered_of(answer).await,
+            Some(0),
+            "a read that found no login is a read of none, not an unread one"
+        );
     }
 }
