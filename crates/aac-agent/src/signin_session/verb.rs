@@ -1026,8 +1026,8 @@ mod tests {
             let dir = private_dir();
             let journal = Journal::open(dir.path()).unwrap();
             for (id, provider) in [
-                ("job_0000000000000001", "codex"),
-                ("job_0000000000000002", "muse"),
+                ("job_0000000000000001", "muse"),
+                ("job_0000000000000002", "opencode-go"),
                 ("job_0000000000000003", "antigravity"),
             ] {
                 record_as(&journal, id, provider, a_record_that_names_no_start_time());
@@ -1074,8 +1074,8 @@ mod tests {
             let journal = Journal::open(dir.path()).unwrap();
             let running = aac_files::profile_writes::ProcessMark::of(std::process::id());
             for (id, provider) in [
-                ("job_0000000000000001", "codex"),
-                ("job_0000000000000002", "muse"),
+                ("job_0000000000000001", "muse"),
+                ("job_0000000000000002", "opencode-go"),
                 ("job_0000000000000003", "antigravity"),
             ] {
                 record_as(&journal, id, provider, running.clone());
