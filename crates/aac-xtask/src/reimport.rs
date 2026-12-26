@@ -115,21 +115,22 @@ struct Pricer {
     resolved: Mutex<HashMap<(String, Option<String>), PricingResolution>>,
 }
 
-fn price_of(price: &aac_views::pricing::Price) -> Price {
+fn price_of(pricing: &aac_views::pricing::Pricing) -> Price {
     let rates = |rates: aac_views::pricing::Rates| Rates {
         input: rates.input_per_million,
         output: rates.output_per_million,
         cache_creation: rates.cache_creation_per_million,
         cache_read: rates.cache_read_per_million,
     };
-    Price::new(
-        rates(price.first()),
-        price
-            .later()
-            .iter()
-            .map(|(from, rates_at)| (*from, rates(*rates_at)))
-            .collect(),
-    )
+    let mut first = None;
+    let mut later = Vec::new();
+    for (from, found) in pricing.holdings() {
+        match from {
+            None => first = Some(rates(found)),
+            Some(from) => later.push((from, rates(found))),
+        }
+    }
+    Price::new(first.expect("a price states its first rate"), later)
 }
 
 impl Pricing for Pricer {
@@ -145,7 +146,7 @@ impl Pricing for Pricer {
         }
         let mut resolver = self.resolver.lock().unwrap_or_else(|p| p.into_inner());
         let resolution = resolver.get_model_pricing_with_source(model, provider, None);
-        let price = price_of(&resolution.pricing.price);
+        let price = price_of(&resolution.pricing);
         let found = PricingResolution {
             price,
             source: resolution.source.as_str().to_string(),

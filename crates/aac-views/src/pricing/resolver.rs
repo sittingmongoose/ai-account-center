@@ -40,32 +40,32 @@ impl Rates {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub struct Price {
+pub(crate) struct Price {
     first: Rates,
     later: Vec<(i64, Rates)>,
 }
 
 impl Price {
-    pub fn one(rates: Rates) -> Price {
+    pub(crate) fn one(rates: Rates) -> Price {
         Price {
             first: rates,
             later: Vec::new(),
         }
     }
 
-    pub fn new(first: Rates, later: Vec<(i64, Rates)>) -> Price {
+    pub(crate) fn new(first: Rates, later: Vec<(i64, Rates)>) -> Price {
         Price { first, later }
     }
 
-    pub fn first(&self) -> Rates {
+    pub(crate) fn first(&self) -> Rates {
         self.first
     }
 
-    pub fn later(&self) -> &[(i64, Rates)] {
+    pub(crate) fn later(&self) -> &[(i64, Rates)] {
         &self.later
     }
 
-    pub fn at(&self, at_ms: i64) -> Rates {
+    pub(crate) fn at(&self, at_ms: i64) -> Rates {
         self.later
             .iter()
             .rev()
@@ -73,17 +73,17 @@ impl Price {
             .map_or(self.first, |(_, rates)| *rates)
     }
 
-    pub fn changed(&self) -> bool {
+    pub(crate) fn changed(&self) -> bool {
         !self.later.is_empty()
     }
 
-    pub fn changes_between(&self, first_ms: i64, last_ms: i64) -> bool {
+    pub(crate) fn changes_between(&self, first_ms: i64, last_ms: i64) -> bool {
         self.later
             .iter()
             .any(|(from, _)| *from > first_ms && *from <= last_ms)
     }
 
-    pub fn marks(&self) -> impl Iterator<Item = (Option<i64>, Rates)> + '_ {
+    pub(crate) fn marks(&self) -> impl Iterator<Item = (Option<i64>, Rates)> + '_ {
         std::iter::once((None, self.first))
             .chain(self.later.iter().map(|(from, rates)| (Some(*from), *rates)))
     }
@@ -92,12 +92,19 @@ impl Price {
 /// `ModelPricing`: rates plus the optional per-service-tier overrides.
 #[derive(Clone, Debug)]
 pub struct Pricing {
-    pub price: Price,
+    pub(crate) price: Price,
     /// `serviceTiers`, in table order.
     pub service_tiers: Option<Vec<(String, Rates)>>,
 }
 
-pub fn marks_value(price: &Price) -> Value {
+impl Pricing {
+    /// Every rate the row holds: the endless one first, then each later one with its moment.
+    pub fn holdings(&self) -> Vec<(Option<i64>, Rates)> {
+        self.price.marks().collect()
+    }
+}
+
+pub(crate) fn marks_value(price: &Price) -> Value {
     Value::Array(
         price
             .marks()

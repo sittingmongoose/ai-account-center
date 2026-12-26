@@ -551,15 +551,18 @@ impl aac_store::collect::Pricing for TestPricing {
             cache_creation: rates.cache_creation_per_million,
             cache_read: rates.cache_read_per_million,
         };
-        let price = &resolution.pricing.price;
+        let mut first = None;
+        let mut later = Vec::new();
+        for (from, found) in resolution.pricing.holdings() {
+            match from {
+                None => first = Some(rates(found)),
+                Some(from) => later.push((from, rates(found))),
+            }
+        }
         aac_store::collect::PricingResolution {
             price: aac_store::collect::Price::new(
-                rates(price.first()),
-                price
-                    .later()
-                    .iter()
-                    .map(|(from, rates_at)| (*from, rates(*rates_at)))
-                    .collect(),
+                first.expect("a price states its first rate"),
+                later,
             ),
             source: resolution.source.as_str().to_string(),
         }

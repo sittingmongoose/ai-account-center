@@ -513,7 +513,7 @@ fn clone_source<'a>(source: &AttributedSource<'a>) -> AttributedSource<'a> {
 
 #[derive(Clone, Debug)]
 struct Row {
-    price: crate::pricing::Price,
+    price: crate::pricing::resolver::Price,
     source: String,
 }
 
@@ -544,7 +544,7 @@ fn four_rates(row: &Object) -> R<crate::pricing::resolver::Rates> {
     })
 }
 
-fn price_of(row: &Object) -> R<crate::pricing::Price> {
+fn price_of(row: &Object) -> R<crate::pricing::resolver::Price> {
     let mut first = None;
     let mut later = Vec::new();
     for entry in row
@@ -564,7 +564,7 @@ fn price_of(row: &Object) -> R<crate::pricing::Price> {
         Some(first) => first,
         None => four_rates(row)?,
     };
-    Ok(crate::pricing::Price::new(first, later))
+    Ok(crate::pricing::resolver::Price::new(first, later))
 }
 
 impl Pricing {
