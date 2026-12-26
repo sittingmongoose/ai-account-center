@@ -285,6 +285,7 @@ const macLimited = [
   'cargo test --locked -p aac-http --lib --no-fail-fast -- lifecycle_jobs signin_callbacks',
   'cargo test --locked -p aac-agent --lib apps:: --no-fail-fast',
   'cargo test --locked -p aac-agent --test apps_update --features parity-fixtures --no-fail-fast',
+  'cargo test --locked --manifest-path native/aac-usage/Cargo.toml --no-fail-fast',
 ];
 const everyEventJobs = sourceJobs.filter(([name]) => name !== preLandJob);
 
@@ -1333,7 +1334,7 @@ describe('push ci workflow coverage', () => {
     expect(commandsOf(windows)).toContain('cargo test --locked -p aac-files');
   });
 
-  test('the sign-in and app update tests run on a Mac and gate the result', () => {
+  test('the sign-in, app update and scanner tests run on a Mac and gate the result', () => {
     const mac = jobs['mac-tests'];
     expect(mac['runs-on']).toBe('macos-latest');
     expect(jobs['ci-gate'].needs).toContain('mac-tests');
@@ -1342,16 +1343,19 @@ describe('push ci workflow coverage', () => {
     );
   });
 
-  test('every step of the Mac job ends by a limit of its own', () => {
+  test('every step of the Mac job ends by a limit of its own, and the job can give each one its own', () => {
     const mac = jobs['mac-tests'];
     const jobLimit = mac['timeout-minutes'] ?? 0;
     expect(jobLimit).toBeGreaterThan(0);
+    let asked = 0;
     for (const candidate of mac.steps) {
       if (!candidate.run) continue;
       const limit = candidate['timeout-minutes'] ?? 0;
       expect(limit, candidate.name).toBeGreaterThan(0);
       expect(limit, candidate.name).toBeLessThanOrEqual(jobLimit);
+      asked += limit;
     }
+    expect(asked, 'the job limit can meet every step at once').toBeLessThanOrEqual(jobLimit);
     expect(commandsOf(mac)).not.toContain('test-limit.py');
   });
 
@@ -1846,7 +1850,7 @@ describe('the commands each job runs', () => {
       'windows-tray-checks': 30,
       'windows-agent-tests': 45,
       'windows-native-tests': 45,
-      'mac-tests': 45,
+      'mac-tests': 75,
       'ci-gate': 5,
     });
   });

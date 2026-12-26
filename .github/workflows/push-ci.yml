@@ -989,7 +989,7 @@ jobs:
       (github.event_name == 'push' && github.ref != 'refs/heads/main')
     runs-on: macos-latest
     name: mac-tests
-    timeout-minutes: 45
+    timeout-minutes: 75
     env:
       CARGO_INCREMENTAL: '0'
       CARGO_PROFILE_DEV_DEBUG: '0'
@@ -1028,6 +1028,11 @@ jobs:
         if: ${{ !cancelled() }}
         timeout-minutes: 15
         run: 'cargo test --locked -p aac-agent --test apps_update --features parity-fixtures --no-fail-fast'
+
+      - name: Test the usage scanners on the Mac
+        if: ${{ !cancelled() }}
+        timeout-minutes: 12
+        run: 'cargo test --locked --manifest-path native/aac-usage/Cargo.toml --no-fail-fast'
 
   mac-tray-checks:
     needs: [landed]
