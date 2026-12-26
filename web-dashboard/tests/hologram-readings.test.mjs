@@ -62,7 +62,7 @@ function panel(t, { page = 'analytics', ...options } = {}) {
     if (options) control.options = options;
     control.value = value;
   }
-  const actions = [];
+  const actions = [], pages = [];
   let current;
   const chart = createReadings(page, {
     ui, choose, amount: text => { ui.value.textContent = text; }, word: (control, caption) => { control.caption = caption; },
@@ -71,11 +71,12 @@ function panel(t, { page = 'analytics', ...options } = {}) {
       current = { exhibit, id, reason, direction };
     },
     action: (...args) => actions.push(args),
+    inspect: (...args) => pages.push(args),
     dark: () => false,
     ...options,
   });
   return {
-    ui, chart, actions, current: () => current,
+    ui, chart, actions, pages, current: () => current,
     update: (...[data, ...source]) => chart.update(JSON.stringify(data), ...source),
     change(control, value) {
       if (control.options) assert.ok(control.options.some(([id]) => id === value), value);
@@ -594,7 +595,13 @@ test('a usage chart on Home has its range and filters, and a Home chart its acco
   home.update(usageView, 'analytics');
   assert.equal(home.ui.filtersOpen.hidden, true);
   assert.equal(home.ui.account.hidden, false);
+  const { exhibit, id } = home.current();
+  home.ui.inspect.onclick();
+  home.ui.account.onclick();
+  assert.deepEqual(home.pages.splice(0), [['inspect', 'home'], ['details', exhibit.items.find(i => i.id === id).accountId]]);
   home.pick(home.ui.chartList, 'trend');
+  home.ui.inspect.onclick();
+  assert.deepEqual(home.pages, [['inspect', 'analytics']]);
   assert.equal(home.ui.filtersOpen.hidden, false);
   assert.equal(home.ui.account.hidden, true);
   assert.equal(home.ui.range.value, usageView.state.range);
@@ -661,6 +668,9 @@ test('a usage chart whose readings run out keeps its place, its filters and its 
       shown.update({ ...without(id), state: { ...usageView.state, range: '24h' } }, 'analytics');
       if (page === 'home') assert.deepEqual(place(shown), before);
       assert.equal(shown.ui.chartName.textContent, id);
+      shown.ui.inspect.onclick();
+      shown.change(shown.ui.range, 'custom');
+      assert.deepEqual(shown.pages.splice(0), [['inspect', 'analytics'], ['inspect', 'analytics']]);
       assert.equal(shown.ui.empty.textContent, 'No readings in this view');
       assert.equal(shown.ui.filtersOpen.hidden, false);
       shown.update(usageView, 'analytics');

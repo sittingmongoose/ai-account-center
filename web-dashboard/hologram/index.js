@@ -553,13 +553,13 @@ export function open(page, action) {
     stage?.cover?.(dialog.open && (quiet?.alone && !ui.diagnostics.checked ? 'alone' : true));
   }
 
-  function inspect(account) {
+  function inspect(key, value) {
     menus.close();
     halt();
     dialog.close();
     if (quiet) quiet.update();
     coverGlass();
-    dispatch(account ? 'details' : 'inspect', account ?? chart?.page);
+    dispatch(key, value);
   }
 
   const readings = createReadings(page, controls, {

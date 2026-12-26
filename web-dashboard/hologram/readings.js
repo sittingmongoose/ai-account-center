@@ -169,8 +169,9 @@ export function createReadings(page, panel, { render, action, inspect, dark, pre
   }
   ui.before.onclick = () => travel(-1);
   ui.after.onclick = () => travel(1);
-  ui.account.onclick = () => inspect(item?.accountId);
-  ui.inspect.onclick = () => inspect();
+  const fullPage = () => inspect('inspect', chart?.page ?? page);
+  ui.account.onclick = () => inspect('details', item.accountId);
+  ui.inspect.onclick = fullPage;
   function changeFilter(key, value) {
     pendingFocus = undefined;
     filters();
@@ -179,7 +180,7 @@ export function createReadings(page, panel, { render, action, inspect, dark, pre
   ui.range.onchange = () => {
     if (ui.range.value === 'custom') {
       choose(ui.range, sources.analytics.view.state?.range || '7d');
-      inspect();
+      fullPage();
     } else changeFilter('range', ui.range.value);
   };
   ui.provider.onchange = () => changeFilter('provider', ui.provider.value);

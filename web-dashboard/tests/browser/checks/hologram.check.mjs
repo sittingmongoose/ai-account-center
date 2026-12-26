@@ -235,8 +235,10 @@ export const tests = {
     }
   },
 
-  async 'Hologram Home offers the filters of a usage chart and opens its page'(t) {
-    await fixture(t, 'home');
+  async 'Hologram Home offers the filters of a usage chart and opens its page, also without readings'(t) {
+    await fixture(t, 'home', { usage: range => analyticsFixture({
+      range, accounts: ACCOUNTS, hourlyPattern: range === '24h' ? () => 0 : undefined,
+    }) });
     await enter(t);
     const filters = t.page.locator('.hx[open] [data-page="more"] [data-open="filters"]');
     await onPage(t, ['more'], () => t.equal('A chart of accounts has no filters', filters.isVisible(), false));
@@ -248,6 +250,12 @@ export const tests = {
         document.querySelector('.hx [data-ui=range]').parentElement.querySelector('b').textContent === '30 days',
       null, { hard: true, timeout: 15000 });
     });
+    await openChart(t, 'donut');
+    await settled(t, 'ring');
+    await onPage(t, ['more', 'filters'], () => pick(t, 'range', '24h'));
+    await t.until('A range without use leaves the chart empty', () =>
+      document.querySelector('.hx [data-ui=empty]').textContent === 'No readings in this view', null, { hard: true, timeout: 15000 });
+    await t.equal('The empty chart keeps its place', await text(t, 'chartName'), charts.donut[0]);
     await press(t, 'inspect');
     await t.page.locator('.ax-page .kpi').first().waitFor({ timeout: 30000 });
     await t.page.locator('.hx').waitFor({ state: 'detached' });
