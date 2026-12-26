@@ -1126,4 +1126,94 @@ mod tests {
         assert!(ended_by_a_signal(relay), "the relay");
         assert!(ended_by_a_signal(tool), "the tool");
     }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_stranger_whose_number_an_old_mark_records_is_left_alone() {
+        isolated(
+            "signin_session::journal::tests::a_stranger_whose_number_an_old_mark_records_is_left_alone",
+            a_stranger_whose_number_an_old_mark_records_is_left_alone_cases,
+        );
+    }
+
+    #[cfg(unix)]
+    fn a_stranger_whose_number_an_old_mark_records_is_left_alone_cases() {
+        let dir = private_dir();
+        let journal = Journal::open(dir.path()).unwrap();
+        let now = 1_763_424_000_000i64;
+        for (id, cancelled_by_a_second_call) in [
+            ("job_0000000000000001", false),
+            ("job_0000000000000002", true),
+        ] {
+            let relay = bystander();
+            let tool = bystander();
+            let mut left = entry(id, "waiting", std::process::id(), None);
+            left.owner = an_earlier_program_with_the_number_of(std::process::id());
+            left.relay = Some(a_mark_with_no_start_time(relay.id()));
+            left.cli = Some(a_mark_with_no_start_time(tool.id()));
+            journal.record(&left).unwrap();
+            if cancelled_by_a_second_call {
+                crate::signin_session::verb::one_shot(
+                    crate::signin_session::verb::Action::Cancel {
+                        job_id: id.into(),
+                        ccs: dir.path().to_path_buf(),
+                    },
+                )
+                .unwrap();
+            } else {
+                assert_eq!(journal.get(id, now)["job"]["state"], "failed");
+            }
+            assert!(
+                !ended_by_a_signal(relay),
+                "{id}: an old record that cannot be told apart ends the program holding its number"
+            );
+            assert!(!ended_by_a_signal(tool), "{id}: the tool's number");
+        }
+    }
+
+    #[cfg(unix)]
+    fn a_mark_with_no_start_time(pid: u32) -> ProcessMark {
+        ProcessMark {
+            process_start: None,
+            ..ProcessMark::of(pid)
+        }
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn the_rest_of_a_group_is_ended_when_a_mark_with_no_start_time_names_this_jobs_home() {
+        isolated(
+            "signin_session::journal::tests::the_rest_of_a_group_is_ended_when_a_mark_with_no_start_time_names_this_jobs_home",
+            the_rest_of_a_group_is_ended_when_a_mark_with_no_start_time_names_this_jobs_home_cases,
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    fn the_rest_of_a_group_is_ended_when_a_mark_with_no_start_time_names_this_jobs_home_cases() {
+        let dir = private_dir();
+        let job = "job_0123456789abcdef";
+        let home = aac_files::profile_staging::staging_folder(
+            dir.path(),
+            aac_files::profile_staging::SignInTool::Antigravity,
+        )
+        .join(format!("alpha-{job}"));
+        let member = a_group_whose_first_program_ended(dir.path(), Some(&home));
+        let mut stray = entry(job, "waiting", std::process::id(), None);
+        stray.job["provider"] = json!("antigravity");
+        stray.relay = Some(a_mark_with_no_start_time(member.pid));
+        kill_stray(dir.path(), &stray);
+
+        let left_running = still_runs_after(member.pid, std::time::Duration::from_secs(5));
+        if left_running {
+            crate::signin_session::process::signal_group(
+                member.group,
+                nix::sys::signal::Signal::SIGKILL,
+            );
+        }
+        assert!(
+            !left_running,
+            "a mark that names no start time is ended when its group names this job's home: {} still runs",
+            member.pid
+        );
+    }
 }
