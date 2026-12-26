@@ -2104,4 +2104,439 @@ mod card_tests {
             }
         }
     }
+
+    mod rev3 {
+        use super::*;
+
+        const NO_LIST: &str = "CCS lists no rate for this model";
+        const OTHER: &str = "Other hours of this model have other prices.";
+        const DEC_1: &str = "The price changed on Dec 1.";
+
+        fn flat(price: [f64; 4], source: &str) -> ::serde_json::Value {
+            json!({
+                "inputPerMillion": price[0], "outputPerMillion": price[1],
+                "cacheCreationPerMillion": price[2], "cacheReadPerMillion": price[3],
+                "source": source
+            })
+        }
+
+        fn stepped(steps: &[(&str, [f64; 4])], source: &str) -> ::serde_json::Value {
+            let mut row = flat(steps[0].1, source);
+            let later: Vec<_> = steps[1..]
+                .iter()
+                .map(|(moment, price)| {
+                    json!({
+                        "at": at(moment),
+                        "inputPerMillion": price[0], "outputPerMillion": price[1],
+                        "cacheCreationPerMillion": price[2], "cacheReadPerMillion": price[3]
+                    })
+                })
+                .collect();
+            row["holdsFrom"] = json!(later);
+            row
+        }
+
+        fn table(rows: &[(&str, ::serde_json::Value)]) -> ::serde_json::Value {
+            let mut table = facts();
+            for (route, row) in rows {
+                table[format!("gemini-4-argon\0{route}")] = row.clone();
+            }
+            table
+        }
+
+        fn two_routes(
+            first: (&str, Option<f64>),
+            second: (&str, Option<f64>),
+            facts: &::serde_json::Value,
+        ) -> [(PageModel, String); 2] {
+            let rows = [
+                row_of(at(first.0), 0, Some(0), TOKENS, first.1),
+                row_of(at(second.0), 0, Some(1), TOKENS, second.1),
+            ];
+            let turned = [rows[1].clone(), rows[0].clone()];
+            [rows, turned]
+                .map(|rows| card_of(&["omp"], &["google", "vivgrid"], &rows, facts.clone()))
+        }
+
+        const STAND_IN: [f64; 4] = [3.0, 15.0, 3.75, 0.3];
+
+        #[test]
+        fn rev3_f1_a_listed_price_with_the_numbers_of_the_stand_in_stays_on_the_card() {
+            let mut wrong = Vec::new();
+            for (listed_at, stand_in_at) in [
+                ("2026-12-10T12:00:00Z", "2026-12-11T12:00:00Z"),
+                ("2026-12-11T12:00:00Z", "2026-12-10T12:00:00Z"),
+                ("2026-12-10T12:00:00Z", "2026-12-10T12:00:00Z"),
+            ] {
+                let facts = table(&[
+                    ("google", flat(STAND_IN, "models-dev")),
+                    ("vivgrid", flat(STAND_IN, "fallback")),
+                ]);
+                for (turn, (card, text)) in
+                    two_routes((listed_at, None), (stand_in_at, Some(7.5)), &facts)
+                        .into_iter()
+                        .enumerate()
+                {
+                    let shown = card.rate.as_ref().map(|rate| rate.input);
+                    if shown != Some(3.0) || !text.contains(UNLISTED) {
+                        wrong.push(format!(
+                            "listed {listed_at}, stand-in {stand_in_at}, turn {turn}: {shown:?}: {text}"
+                        ));
+                    }
+                }
+            }
+            assert!(wrong.is_empty(), "{wrong:#?}");
+        }
+
+        #[test]
+        fn rev3_f1_neighbour_a_listed_price_with_other_numbers_stays_on_the_card() {
+            for (listed_at, stand_in_at) in [
+                ("2026-12-10T12:00:00Z", "2026-12-11T12:00:00Z"),
+                ("2026-12-11T12:00:00Z", "2026-12-10T12:00:00Z"),
+                ("2026-12-10T12:00:00Z", "2026-12-10T12:00:00Z"),
+            ] {
+                let facts = table(&[
+                    ("google", flat([5.0, 25.0, 6.25, 0.5], "models-dev")),
+                    ("vivgrid", flat(STAND_IN, "fallback")),
+                ]);
+                for (card, text) in two_routes((listed_at, None), (stand_in_at, Some(7.5)), &facts)
+                {
+                    assert_eq!(card.rate.map(|rate| rate.input), Some(5.0), "{text}");
+                    assert!(text.contains(UNLISTED), "{text}");
+                }
+            }
+        }
+
+        #[test]
+        fn rev3_f1b_one_price_from_two_lists_at_one_hour_names_one_list_in_both_orders() {
+            let hour = "2026-12-10T12:00:00Z";
+            let facts = table(&[
+                ("google", flat([5.0, 25.0, 6.25, 0.5], "builtin")),
+                ("vivgrid", flat([5.0, 25.0, 6.25, 0.5], "models-dev")),
+            ]);
+            let [first, turned] = two_routes((hour, None), (hour, None), &facts);
+            assert_eq!(first.1, turned.1);
+        }
+
+        #[test]
+        fn rev3_f1b_neighbour_two_lists_at_two_hours_name_the_later_one_in_both_orders() {
+            let facts = table(&[
+                ("google", flat([5.0, 25.0, 6.25, 0.5], "builtin")),
+                ("vivgrid", flat([5.0, 25.0, 6.25, 0.5], "models-dev")),
+            ]);
+            let [first, turned] = two_routes(
+                ("2026-12-10T12:00:00Z", None),
+                ("2026-12-11T12:00:00Z", None),
+                &facts,
+            );
+            assert_eq!(first.1, turned.1);
+            assert!(first.1.contains("models.dev rates"), "{}", first.1);
+        }
+
+        fn two_tools(first: &str, second: &str) -> (PageModel, String) {
+            let rows = [
+                row_of(at(first), 0, None, TOKENS, None),
+                row_of(at(second), 1, Some(0), TOKENS, None),
+            ];
+            card_of(
+                &["antigravity", "omp"],
+                &["google"],
+                &rows,
+                facts_of(&[("google", 1.0, "builtin")]),
+            )
+        }
+
+        #[test]
+        fn rev3_f2_a_price_that_changed_between_two_tools_hours_says_the_day() {
+            let (_card, text) = two_tools("2026-11-28T12:00:00Z", "2026-12-10T12:00:00Z");
+            assert!(text.contains(DEC_1), "{text}");
+        }
+
+        #[test]
+        fn rev3_f2_neighbour_the_same_two_hours_of_one_tool_say_the_day() {
+            let rows = [
+                row_of(at("2026-11-28T12:00:00Z"), 0, None, TOKENS, None),
+                row_of(at("2026-12-10T12:00:00Z"), 0, None, TOKENS, None),
+            ];
+            let (_card, text) = card_of(&["antigravity"], &[], &rows, facts());
+            assert!(text.contains(DEC_1), "{text}");
+            assert!(!text.contains(OTHER), "{text}");
+        }
+
+        #[test]
+        fn rev3_f3_two_prices_inside_one_hour_do_not_speak_of_other_hours() {
+            let hour = "2026-12-10T12:00:00Z";
+            let facts = facts_of(&[("google", 1.0, "builtin"), ("vivgrid", 0.5, "builtin")]);
+            let [(_, text), _] = two_routes((hour, None), (hour, None), &facts);
+            assert!(!text.contains("Other hours"), "{text}");
+        }
+
+        #[test]
+        fn rev3_f3_neighbour_two_prices_in_two_hours_speak_of_other_hours() {
+            let facts = facts_of(&[("google", 1.0, "builtin"), ("vivgrid", 0.5, "builtin")]);
+            for (_, text) in two_routes(
+                ("2026-12-10T12:00:00Z", None),
+                ("2026-12-10T13:00:00Z", None),
+                &facts,
+            ) {
+                assert!(text.contains(OTHER), "{text}");
+            }
+        }
+
+        fn one_route(facts: ::serde_json::Value, hours: &[&str]) -> (PageModel, String) {
+            let rows: Vec<_> = hours
+                .iter()
+                .map(|hour| row_of(at(hour), 0, Some(0), TOKENS, None))
+                .collect();
+            card_of(&["omp"], &["google"], &rows, facts)
+        }
+
+        #[test]
+        fn rev3_f4_a_price_that_fell_to_nothing_inside_the_range_is_not_called_free() {
+            let facts = table(&[(
+                "google",
+                stepped(
+                    &[
+                        ("", [4.0, 20.0, 0.0, 0.2]),
+                        ("2026-12-05T08:00:00Z", [0.0; 4]),
+                    ],
+                    "builtin",
+                ),
+            )]);
+            let (card, text) = one_route(facts, &["2026-12-04T12:00:00Z", "2026-12-06T12:00:00Z"]);
+            assert_eq!(card.logged, 8.0, "the hour before the change costs money");
+            assert!(!text.contains("its cost is $0"), "{text}");
+        }
+
+        #[test]
+        fn rev3_f4_neighbour_a_price_that_is_nothing_in_every_hour_is_called_free() {
+            let facts = table(&[(
+                "google",
+                stepped(
+                    &[
+                        ("", [4.0, 20.0, 0.0, 0.2]),
+                        ("2026-12-05T08:00:00Z", [0.0; 4]),
+                    ],
+                    "builtin",
+                ),
+            )]);
+            let (card, text) = one_route(facts, &["2026-12-06T12:00:00Z", "2026-12-07T12:00:00Z"]);
+            assert_eq!(card.logged, 0.0);
+            assert!(text.contains("its cost is $0"), "{text}");
+        }
+
+        #[test]
+        fn rev3_q2_a_free_route_beside_a_priced_one_is_not_called_free() {
+            let facts = table(&[
+                ("google", flat([0.0; 4], "models-dev")),
+                ("vivgrid", flat([4.0, 20.0, 0.0, 0.2], "builtin")),
+            ]);
+            for (free, priced, shown) in [
+                ("2026-12-11T12:00:00Z", "2026-12-10T12:00:00Z", 0.0),
+                ("2026-12-10T12:00:00Z", "2026-12-11T12:00:00Z", 4.0),
+            ] {
+                for (card, text) in two_routes((free, None), (priced, None), &facts) {
+                    assert_eq!(card.logged, 8.0, "{text}");
+                    assert_eq!(card.rate.map(|rate| rate.input), Some(shown), "{text}");
+                    assert!(text.contains(OTHER), "{text}");
+                    assert!(!text.contains("Free:"), "{text}");
+                }
+            }
+        }
+
+        #[test]
+        fn rev3_q2_two_changes_in_one_range_name_both_days_and_the_last_price() {
+            let steps = [
+                ("", [1.0, 5.0, 0.0, 0.1]),
+                ("2026-12-01T08:00:00Z", [2.0, 10.0, 0.0, 0.2]),
+                ("2026-12-15T08:00:00Z", [4.0, 20.0, 0.0, 0.4]),
+            ];
+            let facts = table(&[("google", stepped(&steps, "builtin"))]);
+            let hours = [
+                "2026-11-28T12:00:00Z",
+                "2026-12-01T07:00:00Z",
+                "2026-12-01T08:00:00Z",
+                "2026-12-15T07:00:00Z",
+                "2026-12-15T08:00:00Z",
+            ];
+            let (card, text) = one_route(facts.clone(), &hours);
+            assert_eq!(
+                card.rate.as_ref().map(|rate| rate.input),
+                Some(4.0),
+                "{text}"
+            );
+            assert_eq!(card.cost.input, 1.0 + 1.0 + 2.0 + 2.0 + 4.0, "{text}");
+            assert!(
+                text.contains("The price changed on Dec 1 and Dec 15."),
+                "{text}"
+            );
+            assert!(!text.contains(OTHER), "{text}");
+            let (card, text) = one_route(facts, &hours[..4]);
+            assert_eq!(
+                card.rate.as_ref().map(|rate| rate.input),
+                Some(2.0),
+                "{text}"
+            );
+            assert!(text.contains(DEC_1), "{text}");
+            assert!(!text.contains("Dec 15"), "{text}");
+        }
+
+        #[test]
+        fn rev3_q2_hours_before_the_change_alone_show_the_old_price_and_no_day() {
+            let (card, text) = one_route(
+                facts_of(&[("google", 1.0, "builtin")]),
+                &["2026-11-28T12:00:00Z", "2026-12-01T07:00:00Z"],
+            );
+            assert_eq!(card.rate.map(|rate| rate.input), Some(2.0), "{text}");
+            assert!(!text.contains("The price changed"), "{text}");
+            assert!(!text.contains(OTHER), "{text}");
+        }
+
+        #[test]
+        fn rev3_q2_the_four_facts_in_every_order_of_the_rows() {
+            let facts = table(&[
+                (
+                    "google",
+                    stepped(
+                        &[
+                            ("", [2.0, 10.0, 0.0, 0.1]),
+                            ("2026-12-01T08:00:00Z", [4.0, 20.0, 0.0, 0.2]),
+                        ],
+                        "builtin",
+                    ),
+                ),
+                ("vivgrid", flat([1.0, 5.0, 0.0, 0.1], "models-dev")),
+                ("elsewhere", flat(STAND_IN, "fallback")),
+            ]);
+            let rows = [
+                row_of(at("2026-11-28T12:00:00Z"), 0, Some(0), TOKENS, None),
+                row_of(at("2026-12-10T12:00:00Z"), 0, Some(0), TOKENS, None),
+                row_of(at("2026-12-09T12:00:00Z"), 0, Some(1), TOKENS, None),
+                row_of(at("2026-12-11T12:00:00Z"), 0, Some(2), TOKENS, Some(7.5)),
+                row_of(at("2026-12-12T12:00:00Z"), 0, Some(2), TOKENS, None),
+            ];
+            let mut words: Option<String> = None;
+            for order in permutations(&[0, 1, 2, 3, 4]) {
+                let turned: Vec<_> = order.iter().map(|i| rows[*i].clone()).collect();
+                let (card, text) = card_of(
+                    &["omp"],
+                    &["google", "vivgrid", "elsewhere"],
+                    &turned,
+                    facts.clone(),
+                );
+                assert_eq!(card.rate.map(|rate| rate.input), Some(4.0), "{text}");
+                for sentence in [DEC_1, OTHER, UNLISTED, UNLOGGED] {
+                    assert!(
+                        text.contains(sentence),
+                        "{order:?} lacks {sentence}: {text}"
+                    );
+                }
+                let first = words.get_or_insert_with(|| text.clone());
+                assert_eq!(first, &text, "{order:?}");
+            }
+        }
+
+        #[test]
+        fn rev3_q6_an_answer_without_the_new_fields_keeps_its_price_and_words() {
+            let mut old = saved_model("antigravity", saved_rates(), Some(8.0));
+            if let Some(rates) = old["rates"].as_object_mut() {
+                for key in ["usedAt", "changedAt", "otherPrices", "unlisted", "unlogged"] {
+                    rates.remove(key);
+                }
+            }
+            let (card, text) = card_of_saved(vec![old]);
+            let rate = card.rate.expect("the price of the saved answer");
+            assert_eq!(rate.input, 4.0, "{text}");
+            assert_eq!(
+                (rate.changed.len(), rate.other_prices),
+                (0, false),
+                "{text}"
+            );
+            for sentence in ["The price changed", OTHER, UNLISTED, UNLOGGED, NO_LIST] {
+                assert!(!text.contains(sentence), "{text}");
+            }
+        }
+
+        fn long_card(rows: &[::serde_json::Value], facts: ::serde_json::Value) -> PageModel {
+            let read = at("2026-12-26T00:00:00Z");
+            let range = json!({
+                "tools": ["omp"], "routes": ["google", "vivgrid"], "models": ["gemini-4-argon"],
+                "rows": rows,
+                "sessions": {"sample": [], "signatures": [], "total": 0, "truncated": false},
+                "quality": []
+            });
+            let live = LiveState {
+                tz: "UTC".into(),
+                sources: json!([]),
+                refreshing: false,
+                refreshing_remote: json!([]),
+            };
+            let zone = intl::Zone::proven(0, aac_num::ecma::MAX_TIME, &[[0, 0]]).expect("UTC");
+            let pricing = crate::analytics_activity::Pricing::decode(Some(&facts)).expect("facts");
+            let from = read - 300 * 24 * HOUR;
+            let answer = store_activity_answer(
+                range,
+                &json!({"computers": [], "sources": []}),
+                json!({"provider": "all", "account": "all"})
+                    .as_object()
+                    .expect("query"),
+                from as f64,
+                read as f64,
+                &live,
+                Some(&zone),
+                &pricing,
+                Some(read as f64),
+            )
+            .expect("answer");
+            let payload = json!({
+                "range": {"from": aac_num::ecma::to_iso_string(from), "to": aac_num::ecma::to_iso_string(read), "tz": "UTC"},
+                "activity": answer.activity
+            });
+            let data = activity_data(&payload, read).expect("activity");
+            models_shown(&data, &page())
+                .into_iter()
+                .find(|m| m.model == "gemini-4-argon")
+                .expect("the card")
+        }
+
+        fn routed_day(day: &str, route: usize) -> ::serde_json::Value {
+            let mut row = day_row(at(day), TOKENS, None);
+            row[3] = json!(route);
+            row
+        }
+
+        #[test]
+        fn rev3_f5_a_long_view_shows_the_price_of_the_last_hour_of_its_last_day() {
+            let facts = facts_of(&[("google", 1.0, "builtin"), ("vivgrid", 0.5, "builtin")]);
+            let hours = [
+                row_of(at("2026-12-10T09:00:00Z"), 0, Some(0), TOKENS, None),
+                row_of(at("2026-12-10T17:00:00Z"), 0, Some(1), TOKENS, None),
+            ];
+            let (short, _) = card_of(&["omp"], &["google", "vivgrid"], &hours, facts.clone());
+            let long = long_card(
+                &[
+                    routed_day("2026-12-10T00:00:00Z", 0),
+                    routed_day("2026-12-10T00:00:00Z", 1),
+                ],
+                facts,
+            );
+            assert_eq!(
+                long.rate.map(|rate| rate.input),
+                short.rate.map(|rate| rate.input)
+            );
+        }
+
+        #[test]
+        fn rev3_f5_neighbour_two_last_days_show_the_price_of_the_later_day() {
+            let facts = facts_of(&[("google", 1.0, "builtin"), ("vivgrid", 0.5, "builtin")]);
+            let long = long_card(
+                &[
+                    routed_day("2026-12-10T00:00:00Z", 0),
+                    routed_day("2026-12-11T00:00:00Z", 1),
+                ],
+                facts,
+            );
+            assert_eq!(long.rate.map(|rate| rate.input), Some(2.0));
+        }
+    }
 }

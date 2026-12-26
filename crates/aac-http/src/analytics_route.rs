@@ -888,6 +888,675 @@ mod tests {
         assert_eq!(done["refreshing"], json!(false));
         assert_eq!(done["activity"]["refreshing"], json!(false));
     }
+
+    mod rev3 {
+        use super::*;
+
+        const M: u64 = 1_000_000;
+        const HOUR: i64 = 3_600_000;
+        const DEVIN: (&str, &str) = ("devin", "");
+        const AGY: (&str, &str) = ("antigravity", "");
+        const OMP: (&str, &str) = ("omp", "google");
+        const UNLISTED: &str =
+            "Some of its usage has no listed price; that cost was logged with the usage.";
+        const UNLOGGED: &str = "Some of its usage has no listed price and no logged cost.";
+
+        #[derive(Clone)]
+        struct Used {
+            at: i64,
+            by: (&'static str, &'static str),
+            model: &'static str,
+            tokens: [u64; 4],
+            saved: Option<f64>,
+            stand_in: Option<f64>,
+        }
+
+        fn used(at: &str, by: (&'static str, &'static str), model: &'static str) -> Used {
+            Used {
+                at: instant(at),
+                by,
+                model,
+                tokens: [M, M / 10, 0, 10 * M],
+                saved: None,
+                stand_in: None,
+            }
+        }
+
+        fn long_ago(now: i64) -> Used {
+            let mut old = used("2026-05-01T00:00:00Z", DEVIN, "claude-sonnet-4-6");
+            old.at = (now - 200 * ARGON_DAY).div_euclid(HOUR) * HOUR;
+            old
+        }
+
+        fn stocked(cells: &[Used], now: i64) -> (tempfile::TempDir, Arc<Engine>) {
+            let root = tempfile::tempdir().expect("fixture root");
+            let store = root.path().join("store");
+            let engine = Arc::new(
+                aac_store::ops::open_engine(store.to_str().expect("store path"), None, None)
+                    .expect("open fixture store"),
+            );
+            let from = cells.iter().map(|cell| cell.at).min().expect("a cell") - ARGON_DAY;
+            let mut tools: Vec<&str> = cells.iter().map(|cell| cell.by.0).collect();
+            tools.sort_unstable();
+            tools.dedup();
+            let reports: Vec<Value> = tools
+                .iter()
+                .map(|tool| {
+                    let rows: Vec<Value> = cells
+                        .iter()
+                        .filter(|cell| cell.by.0 == *tool)
+                        .map(|cell| {
+                            json!({"hour": aac_store::usage::iso(cell.at), "sessionKey": Value::Null,
+                                "route": cell.by.1, "modelRaw": cell.model,
+                                "inputTokens": cell.tokens[0], "outputTokens": cell.tokens[1],
+                                "cacheCreationTokens": cell.tokens[2], "cacheReadTokens": cell.tokens[3],
+                                "costUsd": cell.saved, "fallbackCostUsd": cell.stand_in, "events": 1})
+                        })
+                        .collect();
+                    json!({"schema": "aac.usage-report.v1", "computer": "ubuntu", "tool": tool,
+                        "readAt": aac_store::usage::iso(now), "state": "ok", "complete": true,
+                        "coverFrom": aac_store::usage::iso(from), "cells": rows})
+                })
+                .collect();
+            let ingested = aac_store::ops::call(
+                &engine,
+                "activityIngest",
+                &json!({ "reports": reports }).to_string(),
+            )
+            .expect("ingest");
+            assert_eq!(ingested["put"], cells.len(), "{ingested}");
+            (root, engine)
+        }
+
+        fn lists(root: &Path, rows: &[(&str, &str, [f64; 4])]) {
+            let mut providers = Map::new();
+            for (provider, model, price) in rows {
+                let entry = providers
+                    .entry((*provider).to_owned())
+                    .or_insert_with(|| json!({"models": {}}));
+                entry["models"][*model] = json!({"id": model, "cost": {
+                    "input": price[0], "output": price[1],
+                    "cache_write": price[2], "cache_read": price[3]}});
+            }
+            let file = aac_views::pricing::models_dev::cache_path(root);
+            aac_views::pricing::models_dev::RegistryCache::new(file).write(&providers, 0.0);
+        }
+
+        fn view(engine: &Arc<Engine>, root: &Path, query: &str, now: i64) -> Value {
+            compose(
+                Arc::clone(engine),
+                root,
+                None,
+                &crate::analytics_live::Live::default(),
+                Some(query),
+                now,
+            )
+            .unwrap_or_else(|reason| panic!("{query}: {reason:?}"))
+        }
+
+        fn page(
+            answer: &Value,
+            tz: &str,
+            now: i64,
+        ) -> (Value, aac_views::analytics_usage::ActivityData) {
+            let state = aac_views::analytics_usage::PageState {
+                range: answer["range"]["preset"]
+                    .as_str()
+                    .unwrap_or("30d")
+                    .to_owned(),
+                from: answer["range"]["from"].as_str().map(instant),
+                to: answer["range"]["to"].as_str().map(instant),
+                prov: "all".into(),
+                heat: "cost".into(),
+                donut: "cost".into(),
+                cbm_sort: "cost".into(),
+                donut_open: Vec::new(),
+                split: true,
+                cache: true,
+            };
+            let zone = if tz == "UTC" {
+                aac_num::intl::Zone::proven(0, aac_num::ecma::MAX_TIME, &[[0, 0]])
+            } else {
+                aac_files::zoneinfo::zone_for_window(
+                    tz,
+                    now - 400 * ARGON_DAY,
+                    now + 60 * ARGON_DAY,
+                )
+            }
+            .expect("the zone");
+            let (usage, _, data) = aac_views::analytics_usage_view::usage_view_with_data(
+                answer,
+                &state,
+                now,
+                tz,
+                &zone,
+                aac_num::intl::STYLES[0],
+                &aac_views::analytics_usage_view::Sizes {
+                    trend: None,
+                    daily: None,
+                    heat: None,
+                },
+            )
+            .expect("the page");
+            (usage, data)
+        }
+
+        fn money(rows: &Value, at: &str) -> f64 {
+            rows.as_array()
+                .unwrap_or_else(|| panic!("rows of {at}: {rows}"))
+                .iter()
+                .map(|row| {
+                    let row = if row.get("totals").is_some_and(Value::is_object) {
+                        &row["totals"]
+                    } else {
+                        row
+                    };
+                    row["estimatedCostUsd"].as_f64().unwrap_or(0.0)
+                })
+                .sum()
+        }
+
+        fn places(answer: &Value, tz: &str, now: i64) -> Vec<(&'static str, f64)> {
+            let activity = &answer["activity"];
+            let (_, data) = page(answer, tz, now);
+            let state = aac_views::analytics_usage::PageState {
+                range: "30d".into(),
+                from: None,
+                to: None,
+                prov: "all".into(),
+                heat: "cost".into(),
+                donut: "cost".into(),
+                cbm_sort: "cost".into(),
+                donut_open: Vec::new(),
+                split: false,
+                cache: false,
+            };
+            let cards = aac_views::analytics_usage_models::models_shown(&data, &state);
+            let unknown: f64 = activity["totals"]["fallbackCostUsd"]
+                .as_f64()
+                .unwrap_or(0.0);
+            vec![
+                (
+                    "totals",
+                    activity["totals"]["estimatedCostUsd"]
+                        .as_f64()
+                        .expect("the total"),
+                ),
+                ("providers", money(&activity["providers"], "providers")),
+                ("byDay", money(&activity["byDay"], "byDay")),
+                ("byHour", money(&activity["byHour"], "byHour")),
+                ("models", money(&activity["models"], "models")),
+                ("byDayModel", money(&activity["byDayModel"], "byDayModel")),
+                (
+                    "page chart",
+                    data.hours.iter().map(|hour| hour.cost).sum::<f64>() + unknown,
+                ),
+                (
+                    "page cards",
+                    cards.iter().map(|card| card.logged).sum::<f64>() + unknown,
+                ),
+                (
+                    "page card parts",
+                    cards.iter().map(|card| card.cost.total()).sum::<f64>() + unknown,
+                ),
+                (
+                    "page providers",
+                    data.sessions.iter().filter_map(|row| row.cost).sum::<f64>() + unknown,
+                ),
+            ]
+        }
+
+        fn own_price(cell: &Used) -> [f64; 4] {
+            let before = |moment: &str| cell.at < instant(moment);
+            match cell.model {
+                "gemini-4-argon" if before("2026-12-01T08:00:00Z") => [2.0, 10.0, 0.0, 0.1],
+                "gemini-4-argon" => [4.0, 20.0, 0.0, 0.2],
+                "gemini-3.8-flash" if before("2027-01-01T08:00:00Z") => [0.75, 3.75, 0.0, 0.075],
+                "gemini-3.8-flash" => [1.5, 7.5, 0.0, 0.15],
+                "swe-2-1" if before("2027-01-31T08:00:00Z") => [0.5, 2.5, 0.0, 0.05],
+                "swe-2-1" => [2.0, 10.0, 0.0, 0.2],
+                "claude-sonnet-4-6" | "swe-9-9-max" => [3.0, 15.0, 3.75, 0.3],
+                other => panic!("no price for {other}"),
+            }
+        }
+
+        fn owed(cells: &[Used], from: i64, to: i64) -> f64 {
+            cells
+                .iter()
+                .filter(|cell| cell.at >= from && cell.at < to)
+                .map(|cell| {
+                    cell.saved.unwrap_or_else(|| {
+                        cell.tokens
+                            .iter()
+                            .zip(own_price(cell))
+                            .map(|(tokens, price)| *tokens as f64 / 1e6 * price)
+                            .sum()
+                    })
+                })
+                .sum()
+        }
+
+        fn agrees(
+            cells: &[Used],
+            answer: &Value,
+            tz: &str,
+            now: i64,
+            what: &str,
+            wrong: &mut Vec<String>,
+        ) {
+            let from = instant(answer["range"]["from"].as_str().expect("from"));
+            let to = instant(answer["range"]["to"].as_str().expect("to"));
+            let owed = owed(cells, from, to.max(from + 1));
+            for (place, shown) in places(answer, tz, now) {
+                if (shown - owed).abs() > 0.005 {
+                    wrong.push(format!("{what}, {place}: {shown} beside {owed}"));
+                }
+            }
+        }
+
+        fn mixed() -> Vec<Used> {
+            let mut cells = vec![
+                used("2026-11-20T10:00:00Z", AGY, "gemini-4-argon"),
+                used("2026-11-30T21:00:00Z", OMP, "gemini-4-argon"),
+                used("2026-12-01T06:00:00Z", AGY, "gemini-4-argon"),
+                used("2026-12-01T07:00:00Z", OMP, "gemini-4-argon"),
+                used("2026-12-01T08:00:00Z", AGY, "gemini-4-argon"),
+                used("2026-12-01T09:00:00Z", OMP, "gemini-4-argon"),
+                used("2026-12-10T10:00:00Z", AGY, "gemini-4-argon"),
+                used("2026-12-20T10:00:00Z", DEVIN, "swe-9-9-max"),
+                used("2026-12-28T10:00:00Z", AGY, "gemini-3.8-flash"),
+                used("2027-01-01T07:00:00Z", OMP, "gemini-3.8-flash"),
+                used("2027-01-01T08:00:00Z", AGY, "gemini-3.8-flash"),
+                used("2027-01-15T08:00:00Z", OMP, "gemini-3.8-flash"),
+                used("2027-01-31T07:00:00Z", DEVIN, "swe-2-1"),
+                used("2027-01-31T08:00:00Z", DEVIN, "swe-2-1"),
+                used("2027-02-05T08:00:00Z", DEVIN, "swe-2-1"),
+                used("2027-02-05T09:00:00Z", DEVIN, "claude-sonnet-4-6"),
+            ];
+            for index in [0, 4, 9, 13] {
+                cells[index].saved = Some(own_price(&cells[index]).iter().sum::<f64>() * 2.0);
+            }
+            cells
+        }
+
+        #[test]
+        fn rev3_q3_every_place_that_sums_money_agrees_to_the_cent() {
+            let now = instant("2027-02-10T00:00:00Z");
+            let mut cells = mixed();
+            cells.push(long_ago(now));
+            let (root, engine) = stocked(&cells, now);
+            let mut wrong = Vec::new();
+            let mut views = 0;
+            for tz in ["UTC", "America/Los_Angeles", "Asia/Kolkata"] {
+                for range in [
+                    "range=7d",
+                    "range=30d",
+                    "range=90d",
+                    "range=all",
+                    "range=custom&from=2026-11-19&to=2026-12-05",
+                    "range=custom&from=2026-11-10&to=2026-12-01",
+                    "range=custom&from=2026-09-01&to=2027-02-05",
+                    "range=custom&from=2026-12-15&to=2027-01-20",
+                ] {
+                    let query = format!("{range}&tz={tz}");
+                    let answer = view(&engine, root.path(), &query, now);
+                    agrees(&cells, &answer, tz, now, &query, &mut wrong);
+                    views += 1;
+                }
+            }
+            assert_eq!(views, 24);
+            assert!(wrong.is_empty(), "{wrong:#?}");
+        }
+
+        fn days(answer: &Value) -> std::collections::BTreeMap<String, i64> {
+            let mut out = std::collections::BTreeMap::new();
+            for row in answer["activity"]["byDay"].as_array().expect("byDay") {
+                let cents = row["estimatedCostUsd"].as_f64().unwrap_or(0.0) * 1_000.0;
+                *out.entry(row["date"].as_str().expect("date").to_owned())
+                    .or_insert(0) += cents.round() as i64;
+            }
+            out
+        }
+
+        const ZONES: [&str; 12] = [
+            "UTC",
+            "America/Los_Angeles",
+            "America/New_York",
+            "America/St_Johns",
+            "Asia/Tokyo",
+            "Asia/Kolkata",
+            "Asia/Kathmandu",
+            "Pacific/Kiritimati",
+            "Pacific/Pago_Pago",
+            "Australia/Lord_Howe",
+            "America/Havana",
+            "Europe/Berlin",
+        ];
+
+        #[test]
+        fn rev3_q4_the_day_of_each_change_costs_its_hours_in_twelve_zones() {
+            let mut wrong = Vec::new();
+            let mut views = 0;
+            for (model, change, nows) in [
+                (
+                    "gemini-4-argon",
+                    "2026-12-01T08:00:00Z",
+                    ["2026-12-26T00:00:00Z", "2026-12-02T12:30:00Z"],
+                ),
+                (
+                    "gemini-3.8-flash",
+                    "2027-01-01T08:00:00Z",
+                    ["2027-01-20T00:00:00Z", "2027-01-01T15:30:00Z"],
+                ),
+                (
+                    "swe-2-1",
+                    "2027-01-31T08:00:00Z",
+                    ["2027-02-10T00:00:00Z", "2027-01-31T20:30:00Z"],
+                ),
+            ] {
+                let change = instant(change);
+                for now in nows.map(instant) {
+                    for saved in [false, true] {
+                        let mut cells = vec![long_ago(now)];
+                        for step in -40..40 {
+                            let at = change + step * HOUR;
+                            if at + HOUR > now {
+                                continue;
+                            }
+                            let mut cell = used("2026-12-01T00:00:00Z", DEVIN, model);
+                            cell.at = at;
+                            if saved && step % 3 == 0 {
+                                cell.saved = Some(
+                                    own_price(&cell)[0]
+                                        + own_price(&cell)[1] / 10.0
+                                        + own_price(&cell)[3] * 10.0,
+                                );
+                            }
+                            cells.push(cell);
+                        }
+                        let (root, engine) = stocked(&cells, now);
+                        for tz in ZONES {
+                            let all =
+                                view(&engine, root.path(), &format!("range=all&tz={tz}"), now);
+                            let month =
+                                view(&engine, root.path(), &format!("range=30d&tz={tz}"), now);
+                            let what = format!("{model} at {now} in {tz}, saved {saved}");
+                            agrees(&cells, &all, tz, now, &format!("all, {what}"), &mut wrong);
+                            agrees(&cells, &month, tz, now, &format!("30d, {what}"), &mut wrong);
+                            let long = days(&all);
+                            for (day, cents) in days(&month) {
+                                if long.get(&day) != Some(&cents) {
+                                    wrong.push(format!(
+                                        "{what}: {day} is {cents} in 30d and {:?} in all",
+                                        long.get(&day)
+                                    ));
+                                }
+                            }
+                            views += 1;
+                        }
+                    }
+                }
+            }
+            assert_eq!(views, 144);
+            assert!(
+                wrong.is_empty(),
+                "{} wrong: {:#?}",
+                wrong.len(),
+                &wrong[..wrong.len().min(20)]
+            );
+        }
+
+        fn view_at_prices(
+            engine: &Arc<Engine>,
+            range: &str,
+            tz: &str,
+            now: i64,
+            pricing: &Value,
+        ) -> Value {
+            let query = query_object(Some(&format!("{range}&tz={tz}"))).expect("the query");
+            let input = aac_views::analytics_owned::NativeInput {
+                query,
+                now: now as f64,
+                tz: tz.to_owned(),
+                dashboard: Map::from_iter([
+                    ("accounts".to_owned(), Value::Null),
+                    ("settings".to_owned(), Value::Null),
+                ]),
+                live_sources: Value::Array(Vec::new()),
+                refreshing: false,
+                pricing: pricing.clone(),
+                table: aac_providers::analytics_provider_table()
+                    .into_iter()
+                    .map(|(id, label, order)| json!({"id": id, "label": label, "order": order}))
+                    .collect(),
+            };
+            let mut store = EngineStore::new(Arc::clone(engine));
+            aac_views::analytics_owned::compose_native(input, &mut store, |oldest, tz| {
+                aac_files::zoneinfo::zone_for_window(
+                    tz,
+                    (oldest as i64).min(now - 40 * ARGON_DAY),
+                    now,
+                )
+            })
+            .unwrap_or_else(|reason| panic!("{range} {tz}: {reason:?}"))
+        }
+
+        #[test]
+        fn rev3_q4_a_change_on_the_day_the_clocks_change_costs_its_hours() {
+            let mut wrong = Vec::new();
+            let mut views = 0;
+            for (tz, clocks) in [
+                ("America/New_York", "2026-11-01T06:00:00Z"),
+                ("America/New_York", "2027-03-14T07:00:00Z"),
+                ("America/Havana", "2027-03-14T05:00:00Z"),
+                ("America/Havana", "2026-11-01T05:00:00Z"),
+                ("Australia/Lord_Howe", "2026-10-03T15:00:00Z"),
+                ("Europe/Berlin", "2027-03-28T01:00:00Z"),
+            ] {
+                let clocks = instant(clocks);
+                let now = clocks + 20 * ARGON_DAY;
+                for shift in [-12, -2, -1, 0, 1, 2, 12] {
+                    let change = clocks + shift * HOUR;
+                    let price = |input: f64| {
+                        json!({"inputPerMillion": input, "outputPerMillion": 0.0,
+                            "cacheCreationPerMillion": 0.0, "cacheReadPerMillion": 0.0})
+                    };
+                    let mut row = price(1.0);
+                    row["source"] = json!("builtin");
+                    let mut later = price(3.0);
+                    later["at"] = json!(change);
+                    row["holdsFrom"] = json!([later]);
+                    let mut old = price(1.0);
+                    old["source"] = json!("builtin");
+                    let pricing = json!({"model-nine\0": row, "claude-sonnet-4-6\0": old});
+                    let mut cells = vec![long_ago(now)];
+                    let mut owed = 0.0;
+                    for step in -40..40 {
+                        let mut cell = used("2026-12-01T00:00:00Z", DEVIN, "model-nine");
+                        cell.at = clocks + step * HOUR;
+                        cell.tokens = [M, 0, 0, 0];
+                        owed += if cell.at < change { 1.0 } else { 3.0 };
+                        cells.push(cell);
+                    }
+                    let (_root, engine) = stocked(&cells, now);
+                    let all = view_at_prices(&engine, "range=all", tz, now, &pricing);
+                    let month = view_at_prices(&engine, "range=30d", tz, now, &pricing);
+                    for (name, answer) in [("all", &all), ("30d", &month)] {
+                        let shown = answer["activity"]["models"]
+                            .as_array()
+                            .expect("models")
+                            .iter()
+                            .find(|row| row["model"] == "model-nine")
+                            .and_then(|row| row["estimatedCostUsd"].as_f64())
+                            .expect("the model's cost");
+                        if (shown - owed).abs() > 0.005 {
+                            wrong.push(format!("{tz} {shift:+} h, {name}: {shown} beside {owed}"));
+                        }
+                    }
+                    let long = days(&all);
+                    for (day, cents) in days(&month) {
+                        if long.get(&day) != Some(&cents) {
+                            wrong.push(format!(
+                                "{tz} {shift:+} h: {day} is {cents} in 30d and {:?} in all",
+                                long.get(&day)
+                            ));
+                        }
+                    }
+                    views += 1;
+                }
+            }
+            assert_eq!(views, 42);
+            assert!(
+                wrong.is_empty(),
+                "{} wrong: {:#?}",
+                wrong.len(),
+                &wrong[..wrong.len().min(20)]
+            );
+        }
+
+        fn sonnet(listed: [f64; 4], listed_at: &str, other_at: &str, logged: bool) -> String {
+            let now = instant("2026-12-26T00:00:00Z");
+            let mut other = used(other_at, DEVIN, "claude-sonnet-4.6");
+            if logged {
+                other.saved = Some(7.5);
+            }
+            let cells = [
+                used(listed_at, ("omp", "openrouter"), "claude-sonnet-4.6"),
+                other,
+            ];
+            let (root, engine) = stocked(&cells, now);
+            lists(
+                root.path(),
+                &[
+                    ("openrouter", "claude-sonnet-4.6", listed),
+                    (
+                        "poe",
+                        "claude-sonnet-4.6",
+                        [2.5758, 12.8788, 3.2197, 0.2576],
+                    ),
+                ],
+            );
+            let answer = view(&engine, root.path(), "range=30d&tz=UTC", now);
+            let rates = answer["activity"]["models"][0]["rates"].clone();
+            let (usage, _) = page(&answer, "UTC", now);
+            let text = usage.to_string();
+            let shown = text
+                .split('"')
+                .find(|part| {
+                    part.contains("per million tokens")
+                        || part.contains("CCS lists no rate")
+                        || part.contains("Part of this cost")
+                })
+                .unwrap_or("no words about the price")
+                .to_owned();
+            format!("{rates} | {shown}")
+        }
+
+        #[test]
+        fn rev3_f1_real_road_a_listed_sonnet_price_stays_beside_an_unlisted_tool() {
+            let mut wrong = Vec::new();
+            for (listed_at, other_at) in [
+                ("2026-12-10T12:00:00Z", "2026-12-11T12:00:00Z"),
+                ("2026-12-11T12:00:00Z", "2026-12-10T12:00:00Z"),
+            ] {
+                for logged in [true, false] {
+                    let said = sonnet([3.0, 15.0, 3.75, 0.3], listed_at, other_at, logged);
+                    let sentence = if logged { UNLISTED } else { UNLOGGED };
+                    if !said.contains("$3.00 in") || !said.contains(sentence) {
+                        wrong.push(format!(
+                            "listed {listed_at}, unlisted {other_at}, logged {logged}: {said}"
+                        ));
+                    }
+                }
+            }
+            assert!(wrong.is_empty(), "{wrong:#?}");
+        }
+
+        #[test]
+        fn rev3_f1_real_road_neighbour_a_listed_price_with_other_numbers_stays() {
+            for (listed_at, other_at) in [
+                ("2026-12-10T12:00:00Z", "2026-12-11T12:00:00Z"),
+                ("2026-12-11T12:00:00Z", "2026-12-10T12:00:00Z"),
+            ] {
+                for logged in [true, false] {
+                    let said = sonnet([3.5, 17.5, 4.0, 0.35], listed_at, other_at, logged);
+                    let sentence = if logged { UNLISTED } else { UNLOGGED };
+                    assert!(
+                        said.contains("$3.50 in") && said.contains(sentence),
+                        "listed {listed_at}, unlisted {other_at}, logged {logged}: {said}"
+                    );
+                }
+            }
+        }
+
+        fn two_lists(first_at: &str, second_at: &str, range: &str) -> Value {
+            let now = instant("2026-12-26T00:00:00Z");
+            let cells = [
+                long_ago(now),
+                used(first_at, ("omp", "openrouter"), "model-nine"),
+                used(second_at, ("omp", "poe"), "model-nine"),
+            ];
+            let (root, engine) = stocked(&cells, now);
+            lists(
+                root.path(),
+                &[
+                    ("openrouter", "model-nine", [5.0, 25.0, 6.25, 0.5]),
+                    ("poe", "model-nine", [2.0, 10.0, 2.5, 0.2]),
+                ],
+            );
+            let answer = view(&engine, root.path(), &format!("range={range}&tz=UTC"), now);
+            answer["activity"]["models"]
+                .as_array()
+                .expect("models")
+                .iter()
+                .find(|row| row["model"] == "model-nine")
+                .expect("the model")["rates"]["inputPerMillion"]
+                .clone()
+        }
+
+        #[test]
+        fn rev3_f5_real_road_the_long_view_and_the_month_show_one_price() {
+            let hours = ("2026-12-10T09:00:00Z", "2026-12-10T17:00:00Z");
+            assert_eq!(
+                two_lists(hours.0, hours.1, "all"),
+                two_lists(hours.0, hours.1, "30d")
+            );
+        }
+
+        #[test]
+        fn rev3_f5_real_road_neighbour_two_days_show_one_price() {
+            let hours = ("2026-12-10T09:00:00Z", "2026-12-11T17:00:00Z");
+            assert_eq!(two_lists(hours.0, hours.1, "all"), json!(2.0));
+            assert_eq!(two_lists(hours.0, hours.1, "30d"), json!(2.0));
+        }
+
+        #[test]
+        fn rev3_q5_a_view_kept_open_over_the_change_prices_the_next_hours_anew() {
+            let change = instant("2027-01-01T08:00:00Z");
+            let cells = [
+                used("2027-01-01T07:00:00Z", AGY, "gemini-3.8-flash"),
+                used("2027-01-01T08:00:00Z", AGY, "gemini-3.8-flash"),
+            ];
+            let (root, engine) = stocked(&cells, change + HOUR);
+            let before = view(&engine, root.path(), "range=7d&tz=UTC", change - 60_000);
+            let after = view(&engine, root.path(), "range=7d&tz=UTC", change + HOUR);
+            let rate = |answer: &Value| {
+                answer["activity"]["models"][0]["rates"]["inputPerMillion"].clone()
+            };
+            assert_eq!(rate(&before), json!(0.75));
+            assert_eq!(rate(&after), json!(1.5));
+            let mut wrong = Vec::new();
+            agrees(
+                &cells,
+                &after,
+                "UTC",
+                change + HOUR,
+                "after the change",
+                &mut wrong,
+            );
+            assert!(wrong.is_empty(), "{wrong:#?}");
+        }
+    }
 }
 
 #[cfg(test)]

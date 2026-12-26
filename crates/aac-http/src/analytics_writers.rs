@@ -2285,6 +2285,237 @@ mod tests {
         );
     }
 
+    struct Rev3Price {
+        from: Option<i64>,
+    }
+
+    impl super::Pricing for Rev3Price {
+        fn resolve(&self, _model: &str, _provider: Option<&str>) -> super::PricingResolution {
+            let rates = |input: f64| Rates {
+                input,
+                output: 0.0,
+                cache_creation: 0.0,
+                cache_read: 0.0,
+            };
+            super::PricingResolution {
+                price: match self.from {
+                    Some(from) => Price::new(rates(2.0), vec![(from, rates(4.0))]),
+                    None => Price::one(rates(4.0)),
+                },
+                source: "builtin".to_owned(),
+            }
+        }
+    }
+
+    fn rev3_saved_session(pricing: &Rev3Price, passes: &[(&str, Option<&str>)]) -> Vec<(u64, f64)> {
+        let instant = |text: &str| aac_num::ecma::parse_instant(text).expect("an instant");
+        let home = tempfile::tempdir().expect("fixture home");
+        let folder = home.path().join(".omp/agent/sessions");
+        std::fs::create_dir_all(&folder).expect("sessions folder");
+        let turn = |id: &str, at: &str| {
+            serde_json::json!({"type": "message", "id": id, "timestamp": at,
+                "message": {"role": "assistant", "model": "model-nine", "provider": "google",
+                    "usage": {"input": 1_000_000, "output": 0, "cacheRead": 0, "cacheWrite": 0}}})
+            .to_string()
+                + "\n"
+        };
+        let log = folder.join("2026-10-31T20-00-00_over-the-change.jsonl");
+        std::fs::write(
+            &log,
+            turn("turn-old", "2026-10-31T20:00:00.000Z")
+                + &turn("turn-new", "2026-11-02T12:00:00.000Z"),
+        )
+        .expect("the session's log");
+        let written_at = |last: &str| {
+            let at = std::time::UNIX_EPOCH
+                + std::time::Duration::from_millis(instant(last) as u64 + 1_000);
+            std::fs::File::options()
+                .write(true)
+                .open(&log)
+                .expect("the log")
+                .set_times(std::fs::FileTimes::new().set_modified(at))
+                .expect("the log's own time");
+        };
+        written_at("2026-11-02T12:00:00.000Z");
+        let engine = aac_store::ops::open_engine(
+            home.path().join("store").to_str().expect("store path"),
+            None,
+            None,
+        )
+        .expect("open the store");
+        let kinds = ["omp".to_owned()];
+        let mut cache = super::scan_state::Cache::default();
+        let mut saved = Vec::new();
+        for (now, added) in passes {
+            let now = instant(now);
+            if let Some(added) = added {
+                use std::io::Write as _;
+                std::fs::File::options()
+                    .append(true)
+                    .open(&log)
+                    .expect("the log")
+                    .write_all(turn(&format!("turn-{added}"), added).as_bytes())
+                    .expect("a later turn");
+                written_at(added);
+            }
+            let cutoff = now - 31 * 86_400_000;
+            let args =
+                super::scan_request(&kinds, cutoff, serde_json::json!({}), false, None, false);
+            let [(_, request)] = super::scan_state::requests(
+                args,
+                &kinds,
+                &cache.fingerprints,
+                &super::HashMap::new(),
+                now,
+            )
+            .try_into()
+            .expect("one request");
+            let request = aac_usage::protocol::parse_request(
+                request.expect("arguments").to_string().as_bytes(),
+            )
+            .expect("the scan request");
+            let answer = aac_usage::protocol::scan(
+                &request,
+                home.path(),
+                &aac_usage::discover::Env::default(),
+            );
+            let (source, rows, srows) = scanned_kind(
+                &answer,
+                "omp",
+                "ubuntu",
+                (now, cutoff),
+                (false, false, false),
+                &mut cache,
+            );
+            let worker =
+                aac_store::collect::worker_from_scan(&rows, &srows, "omp", "ubuntu", now, pricing);
+            let reports =
+                aac_store::report::build_activity_reports(&aac_store::report::ReportArgs {
+                    local: &super::HashMap::new(),
+                    remote: &[serde_json::json!({"tool": "omp", "host": "ubuntu", "data": worker})],
+                    states: &[source],
+                    window_from_ms: cutoff,
+                    now,
+                    local_complete: &super::HashSet::new(),
+                    scanner_owned: &kinds.iter().cloned().collect(),
+                });
+            let ingested = ingest_reports(&engine, &reports).expect("ingest");
+            assert_eq!(ingested["refused"], serde_json::json!([]), "{ingested}");
+            let range = aac_store::ops::call(
+                &engine,
+                "activityRange",
+                &serde_json::json!({"fromMs": instant("2026-10-01T00:00:00Z"), "toMs": now,
+                    "resolution": "hour", "sessionSample": 10})
+                .to_string(),
+            )
+            .expect("the saved session");
+            let part = &range["sessions"]["sample"][0]["parts"][0];
+            saved.push((
+                part["inputTokens"].as_u64().expect("tokens"),
+                part["costUsd"].as_f64().expect("a cost"),
+            ));
+        }
+        saved
+    }
+
+    const REV3_CHANGE: &str = "2026-11-01T08:00:00Z";
+
+    #[test]
+    fn rev3_f6_real_road_a_session_that_grows_after_its_old_hours_left_costs_each_turn_at_its_own_price()
+     {
+        let pricing = Rev3Price {
+            from: aac_num::ecma::parse_instant(REV3_CHANGE),
+        };
+        let saved = rev3_saved_session(
+            &pricing,
+            &[
+                ("2026-11-20T00:00:00Z", None),
+                ("2026-12-02T18:00:00Z", Some("2026-12-02T12:00:00.000Z")),
+            ],
+        );
+        assert_eq!(saved, [(2_000_000, 6.0), (3_000_000, 10.0)]);
+    }
+
+    #[test]
+    fn rev3_f6_real_road_a_session_that_grows_for_weeks_costs_each_turn_at_its_own_price() {
+        let pricing = Rev3Price {
+            from: aac_num::ecma::parse_instant(REV3_CHANGE),
+        };
+        let saved = rev3_saved_session(
+            &pricing,
+            &[
+                ("2026-11-20T00:00:00Z", None),
+                ("2026-12-02T18:00:00Z", Some("2026-12-02T12:00:00.000Z")),
+                ("2026-12-20T18:00:00Z", Some("2026-12-20T12:00:00.000Z")),
+            ],
+        );
+        assert_eq!(
+            saved,
+            [(2_000_000, 6.0), (3_000_000, 10.0), (4_000_000, 14.0)]
+        );
+    }
+
+    #[test]
+    fn rev3_f6_real_road_neighbour_a_growing_session_at_one_price_costs_every_turn_alike() {
+        let pricing = Rev3Price { from: None };
+        let saved = rev3_saved_session(
+            &pricing,
+            &[
+                ("2026-11-20T00:00:00Z", None),
+                ("2026-12-02T18:00:00Z", Some("2026-12-02T12:00:00.000Z")),
+                ("2026-12-20T18:00:00Z", Some("2026-12-20T12:00:00.000Z")),
+            ],
+        );
+        assert_eq!(
+            saved,
+            [(2_000_000, 8.0), (3_000_000, 12.0), (4_000_000, 16.0)]
+        );
+    }
+
+    #[test]
+    fn rev3_f6_real_road_a_saved_session_over_a_change_keeps_its_cost_when_its_old_hours_age_out() {
+        let pricing = Rev3Price {
+            from: aac_num::ecma::parse_instant(REV3_CHANGE),
+        };
+        let saved = rev3_saved_session(
+            &pricing,
+            &[
+                ("2026-11-20T00:00:00Z", None),
+                ("2026-12-02T18:00:00Z", None),
+            ],
+        );
+        assert_eq!(saved, [(2_000_000, 6.0), (2_000_000, 6.0)]);
+    }
+
+    #[test]
+    fn rev3_f6_real_road_neighbour_a_saved_session_keeps_its_cost_while_all_its_hours_are_held() {
+        let pricing = Rev3Price {
+            from: aac_num::ecma::parse_instant(REV3_CHANGE),
+        };
+        let saved = rev3_saved_session(
+            &pricing,
+            &[
+                ("2026-11-20T00:00:00Z", None),
+                ("2026-11-29T18:00:00Z", None),
+            ],
+        );
+        assert_eq!(saved, [(2_000_000, 6.0), (2_000_000, 6.0)]);
+    }
+
+    #[test]
+    fn rev3_f6_real_road_neighbour_a_saved_session_at_one_price_keeps_its_cost_when_hours_age_out()
+    {
+        let pricing = Rev3Price { from: None };
+        let saved = rev3_saved_session(
+            &pricing,
+            &[
+                ("2026-11-20T00:00:00Z", None),
+                ("2026-12-02T18:00:00Z", None),
+            ],
+        );
+        assert_eq!(saved, [(2_000_000, 8.0), (2_000_000, 8.0)]);
+    }
+
     use aac_store::scan_row::ScanRow;
 
     fn scanned_kind(

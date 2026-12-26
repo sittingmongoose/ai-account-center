@@ -1230,4 +1230,42 @@ mod tests {
             .collect();
         assert_eq!(costs, [json!(2.0), json!(2.0), json!(0.0)]);
     }
+
+    mod rev3 {
+        use super::*;
+
+        const DAY: i64 = 24 * HOUR;
+
+        fn session_cost(hours: &[i64], first: i64, last: i64) -> serde_json::Value {
+            let rows: Vec<ScanRow> = hours.iter().map(|at| changed_hour(*at)).collect();
+            let refs: Vec<&ScanRow> = rows.iter().collect();
+            let session = ScanRow {
+                first: Some(first),
+                last: Some(last),
+                hour: None,
+                tokens: [2_000_000, 0, 0, 0],
+                ..changed_hour(last)
+            };
+            let worker = worker_from_rows(
+                &refs,
+                &[&session],
+                "ubuntu",
+                last + 60_000,
+                &StepChange { from: CHANGE },
+            );
+            worker["session"][0]["modelBreakdowns"][0]["cost"].clone()
+        }
+
+        #[test]
+        fn rev3_f6_a_session_older_than_its_hours_keeps_the_old_price_for_its_old_tokens() {
+            let (old, new) = (CHANGE - DAY, CHANGE + 40 * DAY);
+            assert_eq!(session_cost(&[new], old, new + 60_000), 3.0);
+        }
+
+        #[test]
+        fn rev3_f6_neighbour_a_session_with_all_its_hours_costs_both_prices() {
+            let (old, new) = (CHANGE - DAY, CHANGE + 20 * DAY);
+            assert_eq!(session_cost(&[old, new], old, new + 60_000), 3.0);
+        }
+    }
 }
