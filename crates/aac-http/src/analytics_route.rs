@@ -1180,7 +1180,7 @@ mod tests {
         }
 
         #[test]
-        fn rev3_q3_every_place_that_sums_money_agrees_to_the_cent() {
+        fn every_place_that_sums_money_agrees_to_the_cent() {
             let now = instant("2027-02-10T00:00:00Z");
             let mut cells = mixed();
             cells.push(long_ago(now));
@@ -1234,7 +1234,7 @@ mod tests {
         ];
 
         #[test]
-        fn rev3_q4_the_day_of_each_change_costs_its_hours_in_twelve_zones() {
+        fn the_day_of_each_change_costs_its_hours_in_twelve_zones() {
             let mut wrong = Vec::new();
             let mut views = 0;
             for (model, change, nows) in [
@@ -1342,7 +1342,7 @@ mod tests {
         }
 
         #[test]
-        fn rev3_q4_a_change_on_the_day_the_clocks_change_costs_its_hours() {
+        fn a_change_on_the_day_the_clocks_change_costs_its_hours() {
             let mut wrong = Vec::new();
             let mut views = 0;
             for (tz, clocks) in [
@@ -1453,7 +1453,7 @@ mod tests {
         }
 
         #[test]
-        fn rev3_f1_real_road_a_listed_sonnet_price_stays_beside_an_unlisted_tool() {
+        fn real_road_a_listed_sonnet_price_stays_beside_an_unlisted_tool() {
             let mut wrong = Vec::new();
             for (listed_at, other_at) in [
                 ("2026-12-10T12:00:00Z", "2026-12-11T12:00:00Z"),
@@ -1473,7 +1473,7 @@ mod tests {
         }
 
         #[test]
-        fn rev3_f1_real_road_neighbour_a_listed_price_with_other_numbers_stays() {
+        fn real_road_a_listed_price_with_other_numbers_stays() {
             for (listed_at, other_at) in [
                 ("2026-12-10T12:00:00Z", "2026-12-11T12:00:00Z"),
                 ("2026-12-11T12:00:00Z", "2026-12-10T12:00:00Z"),
@@ -1515,7 +1515,7 @@ mod tests {
         }
 
         #[test]
-        fn rev3_f5_real_road_the_long_view_and_the_month_show_one_price() {
+        fn real_road_the_long_view_and_the_month_show_one_price() {
             let hours = ("2026-12-10T09:00:00Z", "2026-12-10T17:00:00Z");
             assert_eq!(
                 two_lists(hours.0, hours.1, "all"),
@@ -1524,14 +1524,14 @@ mod tests {
         }
 
         #[test]
-        fn rev3_f5_real_road_neighbour_two_days_show_one_price() {
+        fn real_road_two_days_show_one_price() {
             let hours = ("2026-12-10T09:00:00Z", "2026-12-11T17:00:00Z");
             assert_eq!(two_lists(hours.0, hours.1, "all"), json!(2.0));
             assert_eq!(two_lists(hours.0, hours.1, "30d"), json!(2.0));
         }
 
         #[test]
-        fn rev3_q5_a_view_kept_open_over_the_change_prices_the_next_hours_anew() {
+        fn a_view_kept_open_over_the_change_prices_the_next_hours_anew() {
             let change = instant("2027-01-01T08:00:00Z");
             let cells = [
                 used("2027-01-01T07:00:00Z", AGY, "gemini-3.8-flash"),

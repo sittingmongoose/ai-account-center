@@ -600,6 +600,7 @@ fn served_rate(rate: Rate) -> Value {
         "cacheCreationPerMillion": rate.cache_write,
         "cacheReadPerMillion": rate.cache_read,
         "source": rate.source,
+        "firstAt": rate.first,
         "usedAt": rate.used,
     });
     if let Value::Object(fields) = &mut out {
@@ -668,7 +669,7 @@ fn range_to_sources(
     let mut known_counts: HashMap<String, bool> = HashMap::new();
     for row in rows {
         let row = arr(Some(&row))?;
-        if row.len() != 14 && row.len() != 15 {
+        if row.len() < 14 || row.len() > 16 {
             return Err(Decline::Shape);
         }
         let bucket = num(row.first())?;
@@ -707,10 +708,10 @@ fn range_to_sources(
             }
             Some(cost) => (cost / 1e9, fallback_nano.unwrap_or(0.0) / 1e9),
         };
-        let at = if row_daily {
-            (bucket / HOUR_MS).ceil() * HOUR_MS
-        } else {
-            bucket
+        let at = match (row_daily, row.get(15).filter(|last| last.is_number())) {
+            (_, Some(last)) => num(Some(last))?,
+            (true, None) => (bucket / HOUR_MS).ceil() * HOUR_MS,
+            (false, None) => bucket,
         };
         if by_tool.get(&tool).is_none() {
             by_tool.set(tool.clone(), OrderedMap::new());
@@ -2582,8 +2583,9 @@ fn project(
                                 cache_write: rates.cache_creation_per_million,
                                 cache_read: rates.cache_read_per_million,
                                 source: held.source.clone(),
-                                changed: held.price.changes_between(held.first_at, held.last_at),
+                                changed: held.price.later().iter().map(|(at, _)| *at).collect(),
                                 other_prices: false,
+                                first: held.first_at,
                                 used: held.last_at,
                                 unlisted: false,
                                 unlogged: false,

@@ -211,11 +211,14 @@ pub struct Rate {
     pub cache_read: f64,
     /// `source` (`"builtin"` when the row carries none).
     pub source: String,
-    /// The moments the price changed at inside the hours of this price, in order; empty when one
-    /// price held throughout, which is also what a model CCS lists no rate for carries.
+    /// Every moment the price's own table changed at, in order, as the parts give them; `join` keeps
+    /// the ones between the earliest and the latest hour it joined. Empty when the table never
+    /// changed, which is also what a model CCS lists no rate for carries.
     pub changed: Vec<i64>,
     /// Whether other hours of the model have other prices than this one.
     pub other_prices: bool,
+    /// The earliest hour this price was used at, in milliseconds.
+    pub first: i64,
     /// The hour this price was last used at, in milliseconds.
     pub used: i64,
     /// Whether a part of the model has no listed price but was logged with a cost.
@@ -254,10 +257,19 @@ pub fn join(parts: impl IntoIterator<Item = Part>) -> Option<Rate> {
             }
         }
     }
-    kept.map(|rate| Rate {
-        unlisted: rate.unlisted || unlisted,
-        unlogged: rate.unlogged || unlogged,
-        ..rate
+    kept.map(|rate| {
+        let (first, used) = (rate.first, rate.used);
+        let changed = rate
+            .changed
+            .into_iter()
+            .filter(|at| *at > first && *at <= used)
+            .collect();
+        Rate {
+            changed,
+            unlisted: rate.unlisted || unlisted,
+            unlogged: rate.unlogged || unlogged,
+            ..rate
+        }
     })
 }
 
@@ -289,6 +301,7 @@ impl Rate {
         changed.dedup();
         Rate {
             changed,
+            first: kept.first.min(other.first),
             other_prices: kept.other_prices || other.other_prices || kept.differs(&other),
             unlisted: kept.unlisted || other.unlisted,
             unlogged: kept.unlogged || other.unlogged,
@@ -364,6 +377,10 @@ pub fn listed_rate(rates: Option<&Value>) -> Option<Rate> {
             })
             .unwrap_or_default(),
         other_prices: rates.get("otherPrices").and_then(Value::as_bool) == Some(true),
+        first: rates
+            .get("firstAt")
+            .and_then(Value::as_i64)
+            .unwrap_or_else(|| rates.get("usedAt").and_then(Value::as_i64).unwrap_or(0)),
         used: rates.get("usedAt").and_then(Value::as_i64).unwrap_or(0),
         unlisted: rates.get("unlisted").and_then(Value::as_bool) == Some(true),
         unlogged: rates.get("unlogged").and_then(Value::as_bool) == Some(true),
@@ -457,6 +474,7 @@ pub fn model_split(
             source: rate.source.to_owned(),
             changed: Vec::new(),
             other_prices: false,
+            first: at_ms,
             used: at_ms,
             unlisted: false,
             unlogged: false,
@@ -1667,6 +1685,7 @@ mod tests {
             source: "builtin".to_owned(),
             changed: vec![1_798_790_400_000],
             other_prices: false,
+            first: 1_798_780_800_000,
             used: 1_798_800_000_000,
             unlisted: false,
             unlogged: false,

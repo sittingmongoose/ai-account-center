@@ -188,18 +188,21 @@ is "not logged", never zero and never a guessed price; totals that include one
 say partial.
 
 A price that changed is chosen by the hour, not by the reading. An hour with no
-saved cost, and a record filed from now on, costs the listed rate that held at
-the hour its tokens belong to; a cost the tool logged itself stays exactly as
-logged. So a month that spans a change is right on both sides of it, except the
-hours that were saved with a cost of their own: those keep it. A record filed
-later costs what it would have cost on its own day. Three models carry a dated
-price: Gemini 4 Argon from December 1, 2026, Gemini 3.8 Flash from January 1,
-2027, and `swe-2-1` from January 31, 2027. They read the same way in filing,
-reimport, backfill and the hours the page prices itself. A model whose usage
-held two prices shows the price of the later hour beside the cost it explains; it
-says the day the price changed, says that other hours have other prices, says
-when part of its usage has no listed price, and says whether each hour was
-counted at its own price or at the price it was saved with.
+cost the tool logged itself costs the listed rate that held at the hour its
+tokens belong to, and a record filed later costs what it would have cost on its
+own day. A cost the tool logged stays exactly as logged. So a month that spans a
+change is right on both sides of it. A session that ran over a change is counted
+the same way, hour by hour: its turns before the change at the old price, its
+turns after at the new one. While the session is still in use it keeps its cost,
+even when the hours it began with are older than the 31 days the page reads
+again. Three models carry a dated price: Gemini 4 Argon from December 1, 2026,
+Gemini 3.8 Flash from January 1, 2027, and `swe-2-1` from January 31, 2027. They
+read the same way in filing, reimport, backfill and the hours the page prices
+itself. A model whose usage met two prices shows the price of its later hour
+beside the cost it explains. It names the day the price changed whenever that day
+falls between its first and its last hour, it says that other usage of the model
+has other prices, it says when part of its usage has no listed price, and it says
+whether that part's cost was logged with the usage or is not logged at all.
 
 A dashboard from before Devin was an Analytics tool reads the same store: the
 Devin hours stay there and are only left out of its totals again.

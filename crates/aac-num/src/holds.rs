@@ -24,11 +24,6 @@ impl<T> Holds<T> {
         Holds { first, later }
     }
 
-    /// The value before its first change.
-    pub fn first_ref(&self) -> &T {
-        &self.first
-    }
-
     /// The later values with the moments they hold from, in order.
     pub fn later(&self) -> &[(i64, T)] {
         &self.later

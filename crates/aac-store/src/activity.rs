@@ -3246,10 +3246,12 @@ struct Sum {
     fallback_missing: bool,
     events: u64,
     events_missing: bool,
+    last: u64,
 }
 
 impl Sum {
-    fn add(&mut self, c: &Cell) {
+    fn add(&mut self, at: u64, c: &Cell) {
+        self.last = self.last.max(at);
         self.i += c.i;
         self.o += c.o;
         self.cw += c.cw;
@@ -3327,7 +3329,7 @@ pub fn range(engine: &Engine, q: &RangeQuery) -> Result<Json> {
                     cell.quality,
                     if day_res && !dense { 1u8 } else { 0u8 },
                 );
-                sums.entry(key).or_default().add(&cell);
+                sums.entry(key).or_default().add(at, &cell);
                 if cell.quality != 0 {
                     let span = flagged.entry((t, cell.quality)).or_insert((at, at));
                     span.0 = span.0.min(at);
@@ -3363,7 +3365,8 @@ pub fn range(engine: &Engine, q: &RangeQuery) -> Result<Json> {
                 Sum::known(s.fallback, s.fallback_missing),
                 Sum::known(s.events, s.events_missing),
                 quality,
-                day_row
+                day_row,
+                s.last
             ]));
         }
         let mut quality_out = Vec::with_capacity(flagged.len());

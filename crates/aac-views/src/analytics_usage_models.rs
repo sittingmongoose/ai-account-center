@@ -1641,7 +1641,7 @@ mod card_tests {
     }
 
     #[test]
-    fn a_stand_in_route_beside_a_listed_one_says_the_price_was_logged() {
+    fn two_tools_at_a_stand_in_price_say_the_cost_was_logged() {
         let rows = [
             row_of(at("2026-12-10T12:00:00Z"), 0, None, TOKENS, Some(8.0)),
             row_of(at("2026-12-11T12:00:00Z"), 1, Some(0), TOKENS, Some(4.0)),
@@ -2162,7 +2162,7 @@ mod card_tests {
         const STAND_IN: [f64; 4] = [3.0, 15.0, 3.75, 0.3];
 
         #[test]
-        fn rev3_f1_a_listed_price_with_the_numbers_of_the_stand_in_stays_on_the_card() {
+        fn a_listed_price_with_the_numbers_of_the_stand_in_stays_on_the_card() {
             let mut wrong = Vec::new();
             for (listed_at, stand_in_at) in [
                 ("2026-12-10T12:00:00Z", "2026-12-11T12:00:00Z"),
@@ -2190,7 +2190,7 @@ mod card_tests {
         }
 
         #[test]
-        fn rev3_f1_neighbour_a_listed_price_with_other_numbers_stays_on_the_card() {
+        fn a_listed_price_with_other_numbers_stays_on_the_card() {
             for (listed_at, stand_in_at) in [
                 ("2026-12-10T12:00:00Z", "2026-12-11T12:00:00Z"),
                 ("2026-12-11T12:00:00Z", "2026-12-10T12:00:00Z"),
@@ -2209,7 +2209,7 @@ mod card_tests {
         }
 
         #[test]
-        fn rev3_f1b_one_price_from_two_lists_at_one_hour_names_one_list_in_both_orders() {
+        fn one_price_from_two_lists_at_one_hour_names_one_list_in_both_orders() {
             let hour = "2026-12-10T12:00:00Z";
             let facts = table(&[
                 ("google", flat([5.0, 25.0, 6.25, 0.5], "builtin")),
@@ -2220,7 +2220,7 @@ mod card_tests {
         }
 
         #[test]
-        fn rev3_f1b_neighbour_two_lists_at_two_hours_name_the_later_one_in_both_orders() {
+        fn two_lists_at_two_hours_name_the_later_one_in_both_orders() {
             let facts = table(&[
                 ("google", flat([5.0, 25.0, 6.25, 0.5], "builtin")),
                 ("vivgrid", flat([5.0, 25.0, 6.25, 0.5], "models-dev")),
@@ -2248,13 +2248,13 @@ mod card_tests {
         }
 
         #[test]
-        fn rev3_f2_a_price_that_changed_between_two_tools_hours_says_the_day() {
+        fn a_price_that_changed_between_two_tools_hours_says_the_day() {
             let (_card, text) = two_tools("2026-11-28T12:00:00Z", "2026-12-10T12:00:00Z");
             assert!(text.contains(DEC_1), "{text}");
         }
 
         #[test]
-        fn rev3_f2_neighbour_the_same_two_hours_of_one_tool_say_the_day() {
+        fn the_same_two_hours_of_one_tool_say_the_day() {
             let rows = [
                 row_of(at("2026-11-28T12:00:00Z"), 0, None, TOKENS, None),
                 row_of(at("2026-12-10T12:00:00Z"), 0, None, TOKENS, None),
@@ -2265,7 +2265,7 @@ mod card_tests {
         }
 
         #[test]
-        fn rev3_f3_two_prices_inside_one_hour_do_not_speak_of_other_hours() {
+        fn two_prices_inside_one_hour_do_not_speak_of_other_hours() {
             let hour = "2026-12-10T12:00:00Z";
             let facts = facts_of(&[("google", 1.0, "builtin"), ("vivgrid", 0.5, "builtin")]);
             let [(_, text), _] = two_routes((hour, None), (hour, None), &facts);
@@ -2273,7 +2273,7 @@ mod card_tests {
         }
 
         #[test]
-        fn rev3_f3_neighbour_two_prices_in_two_hours_speak_of_other_hours() {
+        fn two_prices_in_two_hours_speak_of_other_hours() {
             let facts = facts_of(&[("google", 1.0, "builtin"), ("vivgrid", 0.5, "builtin")]);
             for (_, text) in two_routes(
                 ("2026-12-10T12:00:00Z", None),
@@ -2293,7 +2293,7 @@ mod card_tests {
         }
 
         #[test]
-        fn rev3_f4_a_price_that_fell_to_nothing_inside_the_range_is_not_called_free() {
+        fn a_price_that_fell_to_nothing_inside_the_range_is_not_called_free() {
             let facts = table(&[(
                 "google",
                 stepped(
@@ -2310,7 +2310,7 @@ mod card_tests {
         }
 
         #[test]
-        fn rev3_f4_neighbour_a_price_that_is_nothing_in_every_hour_is_called_free() {
+        fn a_price_that_is_nothing_in_every_hour_is_called_free() {
             let facts = table(&[(
                 "google",
                 stepped(
@@ -2327,7 +2327,7 @@ mod card_tests {
         }
 
         #[test]
-        fn rev3_q2_a_free_route_beside_a_priced_one_is_not_called_free() {
+        fn a_free_route_beside_a_priced_one_is_not_called_free() {
             let facts = table(&[
                 ("google", flat([0.0; 4], "models-dev")),
                 ("vivgrid", flat([4.0, 20.0, 0.0, 0.2], "builtin")),
@@ -2346,7 +2346,7 @@ mod card_tests {
         }
 
         #[test]
-        fn rev3_q2_two_changes_in_one_range_name_both_days_and_the_last_price() {
+        fn two_changes_in_one_range_name_both_days_and_the_last_price() {
             let steps = [
                 ("", [1.0, 5.0, 0.0, 0.1]),
                 ("2026-12-01T08:00:00Z", [2.0, 10.0, 0.0, 0.2]),
@@ -2383,7 +2383,7 @@ mod card_tests {
         }
 
         #[test]
-        fn rev3_q2_hours_before_the_change_alone_show_the_old_price_and_no_day() {
+        fn hours_before_the_change_alone_show_the_old_price_and_no_day() {
             let (card, text) = one_route(
                 facts_of(&[("google", 1.0, "builtin")]),
                 &["2026-11-28T12:00:00Z", "2026-12-01T07:00:00Z"],
@@ -2394,7 +2394,7 @@ mod card_tests {
         }
 
         #[test]
-        fn rev3_q2_the_four_facts_in_every_order_of_the_rows() {
+        fn the_four_facts_in_every_order_of_the_rows() {
             let facts = table(&[
                 (
                     "google",
@@ -2438,7 +2438,7 @@ mod card_tests {
         }
 
         #[test]
-        fn rev3_q6_an_answer_without_the_new_fields_keeps_its_price_and_words() {
+        fn an_answer_without_the_new_fields_keeps_its_price_and_words() {
             let mut old = saved_model("antigravity", saved_rates(), Some(8.0));
             if let Some(rates) = old["rates"].as_object_mut() {
                 for key in ["usedAt", "changedAt", "otherPrices", "unlisted", "unlogged"] {
@@ -2507,7 +2507,7 @@ mod card_tests {
         }
 
         #[test]
-        fn rev3_f5_a_long_view_shows_the_price_of_the_last_hour_of_its_last_day() {
+        fn a_long_view_shows_the_price_of_the_last_hour_of_its_last_day() {
             let facts = facts_of(&[("google", 1.0, "builtin"), ("vivgrid", 0.5, "builtin")]);
             let hours = [
                 row_of(at("2026-12-10T09:00:00Z"), 0, Some(0), TOKENS, None),
@@ -2528,7 +2528,7 @@ mod card_tests {
         }
 
         #[test]
-        fn rev3_f5_neighbour_two_last_days_show_the_price_of_the_later_day() {
+        fn two_last_days_show_the_price_of_the_later_day() {
             let facts = facts_of(&[("google", 1.0, "builtin"), ("vivgrid", 0.5, "builtin")]);
             let long = long_card(
                 &[

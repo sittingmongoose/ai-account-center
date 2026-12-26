@@ -2285,11 +2285,11 @@ mod tests {
         );
     }
 
-    struct Rev3Price {
+    struct TwoPriceTable {
         from: Option<i64>,
     }
 
-    impl super::Pricing for Rev3Price {
+    impl super::Pricing for TwoPriceTable {
         fn resolve(&self, _model: &str, _provider: Option<&str>) -> super::PricingResolution {
             let rates = |input: f64| Rates {
                 input,
@@ -2307,7 +2307,10 @@ mod tests {
         }
     }
 
-    fn rev3_saved_session(pricing: &Rev3Price, passes: &[(&str, Option<&str>)]) -> Vec<(u64, f64)> {
+    fn session_costs_over_passes(
+        pricing: &TwoPriceTable,
+        passes: &[(&str, Option<&str>)],
+    ) -> Vec<(u64, f64)> {
         let instant = |text: &str| aac_num::ecma::parse_instant(text).expect("an instant");
         let home = tempfile::tempdir().expect("fixture home");
         let folder = home.path().join(".omp/agent/sessions");
@@ -2421,12 +2424,11 @@ mod tests {
     const REV3_CHANGE: &str = "2026-11-01T08:00:00Z";
 
     #[test]
-    fn rev3_f6_real_road_a_session_that_grows_after_its_old_hours_left_costs_each_turn_at_its_own_price()
-     {
-        let pricing = Rev3Price {
+    fn real_road_a_session_that_grows_after_its_old_hours_left_costs_each_turn_at_its_own_price() {
+        let pricing = TwoPriceTable {
             from: aac_num::ecma::parse_instant(REV3_CHANGE),
         };
-        let saved = rev3_saved_session(
+        let saved = session_costs_over_passes(
             &pricing,
             &[
                 ("2026-11-20T00:00:00Z", None),
@@ -2437,11 +2439,11 @@ mod tests {
     }
 
     #[test]
-    fn rev3_f6_real_road_a_session_that_grows_for_weeks_costs_each_turn_at_its_own_price() {
-        let pricing = Rev3Price {
+    fn real_road_a_session_that_grows_for_weeks_costs_each_turn_at_its_own_price() {
+        let pricing = TwoPriceTable {
             from: aac_num::ecma::parse_instant(REV3_CHANGE),
         };
-        let saved = rev3_saved_session(
+        let saved = session_costs_over_passes(
             &pricing,
             &[
                 ("2026-11-20T00:00:00Z", None),
@@ -2456,9 +2458,9 @@ mod tests {
     }
 
     #[test]
-    fn rev3_f6_real_road_neighbour_a_growing_session_at_one_price_costs_every_turn_alike() {
-        let pricing = Rev3Price { from: None };
-        let saved = rev3_saved_session(
+    fn real_road_a_growing_session_at_one_price_costs_every_turn_alike() {
+        let pricing = TwoPriceTable { from: None };
+        let saved = session_costs_over_passes(
             &pricing,
             &[
                 ("2026-11-20T00:00:00Z", None),
@@ -2473,11 +2475,11 @@ mod tests {
     }
 
     #[test]
-    fn rev3_f6_real_road_a_saved_session_over_a_change_keeps_its_cost_when_its_old_hours_age_out() {
-        let pricing = Rev3Price {
+    fn real_road_a_saved_session_over_a_change_keeps_its_cost_when_its_old_hours_age_out() {
+        let pricing = TwoPriceTable {
             from: aac_num::ecma::parse_instant(REV3_CHANGE),
         };
-        let saved = rev3_saved_session(
+        let saved = session_costs_over_passes(
             &pricing,
             &[
                 ("2026-11-20T00:00:00Z", None),
@@ -2488,11 +2490,11 @@ mod tests {
     }
 
     #[test]
-    fn rev3_f6_real_road_neighbour_a_saved_session_keeps_its_cost_while_all_its_hours_are_held() {
-        let pricing = Rev3Price {
+    fn real_road_a_saved_session_keeps_its_cost_while_all_its_hours_are_held() {
+        let pricing = TwoPriceTable {
             from: aac_num::ecma::parse_instant(REV3_CHANGE),
         };
-        let saved = rev3_saved_session(
+        let saved = session_costs_over_passes(
             &pricing,
             &[
                 ("2026-11-20T00:00:00Z", None),
@@ -2503,10 +2505,9 @@ mod tests {
     }
 
     #[test]
-    fn rev3_f6_real_road_neighbour_a_saved_session_at_one_price_keeps_its_cost_when_hours_age_out()
-    {
-        let pricing = Rev3Price { from: None };
-        let saved = rev3_saved_session(
+    fn real_road_a_saved_session_at_one_price_keeps_its_cost_when_hours_age_out() {
+        let pricing = TwoPriceTable { from: None };
+        let saved = session_costs_over_passes(
             &pricing,
             &[
                 ("2026-11-20T00:00:00Z", None),

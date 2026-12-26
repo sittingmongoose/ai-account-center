@@ -1239,13 +1239,13 @@ mod tests {
         }
 
         #[test]
-        fn rev3_f6_a_session_older_than_its_hours_keeps_the_old_price_for_its_old_tokens() {
+        fn a_session_older_than_its_hours_keeps_the_old_price_for_its_old_tokens() {
             let (old, new) = (CHANGE - DAY, CHANGE + 40 * DAY);
             assert_eq!(session_cost(&[new], old, new + 60_000), 3.0);
         }
 
         #[test]
-        fn rev3_f6_neighbour_a_session_with_all_its_hours_costs_both_prices() {
+        fn a_session_with_all_its_hours_costs_both_prices() {
             let (old, new) = (CHANGE - DAY, CHANGE + 20 * DAY);
             assert_eq!(session_cost(&[old, new], old, new + 60_000), 3.0);
         }
