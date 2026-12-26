@@ -1199,31 +1199,28 @@ mod tests {
             aac_files::profile_staging::SignInTool::Antigravity,
         )
         .join(format!("alpha-{job}"));
-        let (group, mut leader) = a_group_whose_first_program_runs(dir.path(), &home);
+        let (group, member, mut leader) = a_group_whose_first_program_runs(dir.path(), &home);
         let mut stray = entry(job, "waiting", std::process::id(), None);
         stray.job["provider"] = json!("antigravity");
         stray.relay = Some(a_mark_with_no_start_time(group));
         kill_stray(dir.path(), &stray);
 
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        while crate::signin_session::process::group_alive(group)
-            && std::time::Instant::now() < deadline
-        {
-            std::thread::sleep(std::time::Duration::from_millis(20));
-        }
-        let left_running = crate::signin_session::process::group_alive(group);
+        let left_running = alive_after(member, std::time::Duration::from_secs(5));
         if left_running {
             crate::signin_session::process::signal_group(group, nix::sys::signal::Signal::SIGKILL);
         }
         let _ = leader.wait();
         assert!(
             !left_running,
-            "a mark that names no start time is ended when its group names this job's home: {group} still runs"
+            "a mark that names no start time is ended when its group names this job's home: {member} still runs"
         );
     }
 
     #[cfg(target_os = "linux")]
-    fn a_group_whose_first_program_runs(root: &Path, staged: &Path) -> (u32, std::process::Child) {
+    fn a_group_whose_first_program_runs(
+        root: &Path,
+        staged: &Path,
+    ) -> (u32, u32, std::process::Child) {
         use std::fs;
         use std::os::unix::process::CommandExt;
         let pid_file = root.join("running-member");
@@ -1239,13 +1236,16 @@ mod tests {
         let running = leader.spawn().expect("the recorded program");
         let group = running.id();
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        while !pid_file.exists() && std::time::Instant::now() < deadline {
-            std::thread::sleep(std::time::Duration::from_millis(20));
+        let mut member = None;
+        while member.is_none() && std::time::Instant::now() < deadline {
+            member = fs::read_to_string(&pid_file)
+                .ok()
+                .and_then(|text| text.trim().parse::<u32>().ok());
+            if member.is_none() {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
         }
-        assert!(
-            pid_file.exists(),
-            "the recorded program\'s group still holds a program"
-        );
-        (group, running)
+        let member = member.expect("the recorded program's group still holds a program");
+        (group, member, running)
     }
 }

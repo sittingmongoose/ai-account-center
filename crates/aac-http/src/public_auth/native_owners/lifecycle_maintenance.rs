@@ -195,6 +195,7 @@ pub(crate) fn holder_stale_after(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     fn marker(pid: u32, process_start: Option<&str>) -> Vec<u8> {
         let started = "2026-12-26T00:00:00.000Z";
