@@ -852,9 +852,6 @@ struct SessionFacts<'a> {
     epoch: Option<i64>,
 }
 
-/// The facts the list is judged by, for a list of `len` records: the pages open
-/// now, the browser signing in, and the current epoch — read only when the list
-/// is too long, and an epoch that cannot be read ends nobody.
 fn facts<'a>(
     files: &Files,
     len: usize,

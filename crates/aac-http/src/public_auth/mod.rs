@@ -4100,6 +4100,12 @@ mod tests {
         Sessions::open(&runtime.files, "0".repeat(64))
     }
 
+    fn not_signed_in(record: Value) -> Value {
+        let mut data: Value = serde_json::from_str(record["data"].as_str().unwrap()).unwrap();
+        data["authenticated"] = json!(false);
+        json!({"key": record["key"], "data": data.to_string(), "expires": record["expires"]})
+    }
+
     fn used_a_moment_ago(idle_field: bool) -> bool {
         let b = bench();
         let t = now();
@@ -4211,9 +4217,6 @@ mod tests {
         );
     }
 
-    /// A file of 501 browsers, one of them ended by a new epoch, opened with the
-    /// epoch readable or not. Answers what is still in the list: the ended one,
-    /// the remembered one, and the longest unused one that was not remembered.
     fn full_file_opens_with(readable_epoch: bool) -> (bool, bool, bool) {
         let b = bench();
         let t = now();
@@ -4283,6 +4286,64 @@ mod tests {
         assert!(
             longest_unused,
             "a signed-in browser made room while an ended one stayed"
+        );
+    }
+
+    fn newest_marked_among_500(signed_in: bool) -> (bool, Vec<usize>) {
+        let b = bench();
+        let t = now();
+        let epoch = b
+            .auth
+            .0
+            .runtime
+            .lock()
+            .unwrap()
+            .files
+            .ensure_epoch()
+            .unwrap();
+        let mut entries: Vec<Value> = (0..500usize)
+            .map(|i| record(&format!("n{i}"), epoch, false, true, t - DAY + i as i64))
+            .collect();
+        let marked = record("marked", epoch, false, true, t - 1000);
+        entries.push(if signed_in {
+            marked
+        } else {
+            not_signed_in(marked)
+        });
+        let sessions = open_file(&b, entries);
+        let lost: Vec<usize> = (0..500usize)
+            .filter(|i| {
+                sessions
+                    .read_record(&sha(&format!("n{i}")), &b.connection, t)
+                    .is_none()
+            })
+            .collect();
+        (
+            sessions
+                .read_record(&sha("marked"), &b.connection, t)
+                .is_some(),
+            lost,
+        )
+    }
+
+    #[test]
+    fn a_record_that_is_not_signed_in_goes_before_every_signed_in_one() {
+        let (marked, lost) = newest_marked_among_500(false);
+        assert!(
+            !marked,
+            "a record that is not signed in kept its place and a signed-in browser made room: {lost:?}"
+        );
+        assert!(lost.is_empty(), "a signed-in browser made room: {lost:?}");
+    }
+
+    #[test]
+    fn a_record_that_is_signed_in_keeps_its_place_among_500() {
+        let (marked, lost) = newest_marked_among_500(true);
+        assert!(marked, "the newest signed-in browser was the one that went");
+        assert_eq!(
+            lost,
+            vec![0],
+            "the longest unused browser did not make room: {lost:?}"
         );
     }
 }
