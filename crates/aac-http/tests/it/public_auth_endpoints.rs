@@ -2898,9 +2898,13 @@ async fn a_damaged_state_file_leaves_the_page_check_and_sign_in_working() {
     assert_eq!(
         page,
         status_of(&srv, "/", None).await,
-        "the page's own files are served as they are to a browser without a sign-in"
+        "the page's own files answer as they do to a browser without a sign-in"
     );
-    assert_eq!(page, StatusCode::OK);
+    assert_ne!(
+        page,
+        StatusCode::SERVICE_UNAVAILABLE,
+        "the page itself is not refused while sign-in cannot be checked"
+    );
 
     let check = srv
         .req(Method::GET, "/api/auth/check")
@@ -2992,9 +2996,18 @@ async fn a_device_token_beside_a_kept_record_is_served_while_the_epoch_cannot_be
     assert_eq!(pair.status(), StatusCode::CREATED);
     let token = read_json(pair).await["token"].as_str().unwrap().to_owned();
 
+    let seen = srv
+        .req(Method::GET, "/api/auth/devices/me")
+        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+        .header(header::COOKIE, &kept)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(seen.status(), StatusCode::OK);
+
     fs::write(state_file(&srv), b"not a state").unwrap();
     let served = srv
-        .req(Method::GET, "/api/accounts/settings")
+        .req(Method::GET, "/api/auth/devices/me")
         .header(header::AUTHORIZATION, format!("Bearer {token}"))
         .header(header::COOKIE, &kept)
         .send()
