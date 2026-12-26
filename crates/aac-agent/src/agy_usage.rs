@@ -23,6 +23,8 @@ pub const METHOD_HTTP_FALLBACK: &str = "http-fallback";
 
 static STOP: AtomicBool = AtomicBool::new(false);
 
+pub(crate) const AGY_FILE_TOKEN_STORAGE_ENV: &str = "AGY_CLI_FORCE_FILE_TOKEN_STORAGE";
+
 const STAGED_PREFIX: &str = "aac-agy-usage-";
 const STALE_PID_FALLBACK_AGE: Duration = Duration::from_secs(3600);
 const STALE_UNTAGGED_AGE: Duration = Duration::from_secs(120);
@@ -762,7 +764,7 @@ where
         .env("HOME", staged.path())
         .env("USERPROFILE", staged.path())
         .env("SSH_CONNECTION", &ssh_connection)
-        .env("AGY_ACP_FORCE_FILE_STORAGE", "1")
+        .env(AGY_FILE_TOKEN_STORAGE_ENV, "1")
         .env("DBUS_SESSION_BUS_ADDRESS", &dbus_addr)
         .env("XDG_RUNTIME_DIR", &staged_tmp)
         .env("XDG_CONFIG_HOME", staged.path().join(".config"))

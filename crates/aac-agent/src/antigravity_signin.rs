@@ -1,3 +1,4 @@
+use crate::agy_usage::AGY_FILE_TOKEN_STORAGE_ENV;
 use crate::{
     antigravity_profile,
     failover_special::{
@@ -20,16 +21,20 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
-const SIGN_IN_SCRIPT: &str = "\
+fn sign_in_script() -> String {
+    format!(
+        "\
 trap 'rm -rf -- \"$1\"; exit 143' HUP INT TERM
 HOME=\"$1\" XDG_CONFIG_HOME=\"$1/.config\" XDG_DATA_HOME=\"$1/.local/share\" \
 XDG_CACHE_HOME=\"$1/.cache\" XDG_STATE_HOME=\"$1/.local/state\" XDG_RUNTIME_DIR=\"$1\" \
 DBUS_SESSION_BUS_ADDRESS=\"unix:path=$1/no-bus\" BROWSER=/bin/true \
-AGY_CLI_FORCE_FILE_TOKEN_STORAGE=true AGY_UNIFIED_LOGIN=false AGY_CLI_DISABLE_AUTO_UPDATE=true \
+{AGY_FILE_TOKEN_STORAGE_ENV}=true AGY_UNIFIED_LOGIN=false AGY_CLI_DISABLE_AUTO_UPDATE=true \
 TERM=dumb NO_COLOR=1 \"$2\" login --no-browser
 status=$?
 [ \"$status\" -eq 0 ] || rm -rf -- \"$1\"
-exit \"$status\"";
+exit \"$status\""
+    )
+}
 
 const STAGED_TOKEN: &str = ".gemini/antigravity-cli/antigravity-oauth-token";
 const NATIVE_FOLDER: &str = ".gemini/antigravity-cli";
@@ -154,7 +159,7 @@ impl SignIn {
         };
         Ok(json!({
             "status": "ok",
-            "argv": ["/bin/sh", "-c", SIGN_IN_SCRIPT, "sh", staging, agy],
+            "argv": ["/bin/sh", "-c", sign_in_script(), "sh", staging, agy],
         }))
     }
 
