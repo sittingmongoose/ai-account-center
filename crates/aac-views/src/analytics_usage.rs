@@ -214,8 +214,12 @@ pub struct Rate {
     /// The moments the price changed at inside the hours of this price, in order; empty when one
     /// price held throughout, which is also what a model CCS lists no rate for carries.
     pub changed: Vec<i64>,
-    /// Whether the model was used through routes that have other prices than this one.
+    /// Whether other hours of the model have other prices than this one.
     pub other_prices: bool,
+    /// The hour this price was last used at, in milliseconds.
+    pub used: i64,
+    /// Whether part of the model has no listed price.
+    pub unlisted: bool,
 }
 
 impl Rate {
@@ -231,6 +235,58 @@ impl Rate {
             }
         }
         value
+    }
+
+    /// The one price two parts of a model make: the later hour's, with both parts' change moments
+    /// and flags; a part without a listed price keeps the other's and says so.
+    pub fn join(a: Option<Rate>, b: Option<Rate>) -> Option<Rate> {
+        match (a, b) {
+            (None, None) => None,
+            (Some(mut only), None) | (None, Some(mut only)) => {
+                only.unlisted = true;
+                Some(only)
+            }
+            (Some(a), Some(b)) => {
+                let (kept, other) = if b.used > a.used || (b.used == a.used && b.above(&a)) {
+                    (b, a)
+                } else {
+                    (a, b)
+                };
+                let mut changed = kept.changed.clone();
+                changed.extend(other.changed.iter().copied());
+                changed.sort_unstable();
+                changed.dedup();
+                Some(Rate {
+                    changed,
+                    other_prices: kept.other_prices || other.other_prices || kept.differs(&other),
+                    unlisted: kept.unlisted || other.unlisted,
+                    ..kept
+                })
+            }
+        }
+    }
+
+    fn above(&self, other: &Rate) -> bool {
+        for (mine, theirs) in [
+            (self.input, other.input),
+            (self.output, other.output),
+            (self.cache_write, other.cache_write),
+            (self.cache_read, other.cache_read),
+        ] {
+            match mine.total_cmp(&theirs) {
+                std::cmp::Ordering::Greater => return true,
+                std::cmp::Ordering::Less => return false,
+                std::cmp::Ordering::Equal => {}
+            }
+        }
+        self.source > other.source
+    }
+
+    fn differs(&self, other: &Rate) -> bool {
+        self.input != other.input
+            || self.output != other.output
+            || self.cache_write != other.cache_write
+            || self.cache_read != other.cache_read
     }
 }
 
@@ -278,6 +334,8 @@ pub fn listed_rate(rates: Option<&Value>) -> Option<Rate> {
             })
             .unwrap_or_default(),
         other_prices: rates.get("otherPrices").and_then(Value::as_bool) == Some(true),
+        used: rates.get("usedAt").and_then(Value::as_i64).unwrap_or(0),
+        unlisted: rates.get("unlisted").and_then(Value::as_bool) == Some(true),
     })
 }
 
@@ -317,8 +375,7 @@ impl Tok {
 pub struct Split {
     /// The four type costs.
     pub cost: Tok,
-    /// `"rates"` when the server split the four parts by the hour, `"shown"` when the tokens at
-    /// the shown price match the logged estimate, and `"shares"` when only token shares do.
+    /// `"rates"` or `"shares"`.
     pub mode: &'static str,
     /// The rate, when the row or the mirror has a listed one.
     pub rate: Option<Rate>,
@@ -369,6 +426,8 @@ pub fn model_split(
             source: rate.source.to_owned(),
             changed: Vec::new(),
             other_prices: false,
+            used: at_ms,
+            unlisted: false,
         });
         return if listed.is_some() && reconciled.reconciled {
             Split {
@@ -430,7 +489,7 @@ pub fn model_split(
         if (cost.total() - known).abs() <= 0.005_f64.max(known * 1e-6) {
             return Split {
                 cost,
-                mode: "shown",
+                mode: "rates",
                 rate: Some(rate.clone()),
             };
         }

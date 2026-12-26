@@ -11,6 +11,7 @@
 //! ASCII, extended to a total order for any UTF-8 so non-ASCII activity labels answer instead of
 //! declining; every zone word comes from the envelope's proven offset segments. Anything else is a
 //! named [`Decline`], and the TS computation answers.
+use crate::analytics_usage::Rate;
 use crate::analytics_usage_tokens::CacheSavings;
 use crate::decline::Decline;
 use crate::pricing::resolver::Price;
@@ -590,16 +591,29 @@ impl Pricing {
             .map(|row| row.as_ref())
             .ok_or(Decline::Unsupported)
     }
+}
 
-    fn value(rates: &HourRate) -> Value {
-        json!({
-            "inputPerMillion": rates.rates.input_per_million,
-            "outputPerMillion": rates.rates.output_per_million,
-            "cacheCreationPerMillion": rates.rates.cache_creation_per_million,
-            "cacheReadPerMillion": rates.rates.cache_read_per_million,
-            "source": rates.source,
-        })
+fn served_rate(rate: Rate) -> Value {
+    let mut out = json!({
+        "inputPerMillion": rate.input,
+        "outputPerMillion": rate.output,
+        "cacheCreationPerMillion": rate.cache_write,
+        "cacheReadPerMillion": rate.cache_read,
+        "source": rate.source,
+        "usedAt": rate.used,
+    });
+    if let Value::Object(fields) = &mut out {
+        if !rate.changed.is_empty() {
+            fields.insert("changedAt".into(), json!(rate.changed));
+        }
+        if rate.other_prices {
+            fields.insert("otherPrices".into(), json!(true));
+        }
+        if rate.unlisted {
+            fields.insert("unlisted".into(), json!(true));
+        }
     }
+    out
 }
 
 struct SourceData {
@@ -2533,33 +2547,27 @@ fn project(
                 }
             }
             if let Some(target) = out.as_object_mut() {
-                let latest = row.prices.iter().max_by_key(|held| held.last_at);
-                let mut changed = row
+                let rate = row
                     .prices
                     .iter()
-                    .flat_map(|held| held.price.changes_between(held.first_at, held.last_at))
-                    .collect::<Vec<i64>>();
-                changed.sort_unstable();
-                changed.dedup();
-                let mut rates = latest
                     .map(|held| {
-                        Pricing::value(&HourRate {
-                            rates: held.price.at(held.last_at),
+                        let rates = held.price.at(held.last_at);
+                        Rate {
+                            input: rates.input_per_million,
+                            output: rates.output_per_million,
+                            cache_write: rates.cache_creation_per_million,
+                            cache_read: rates.cache_read_per_million,
                             source: held.source.clone(),
-                        })
+                            changed: held.price.changes_between(held.first_at, held.last_at),
+                            other_prices: false,
+                            used: held.last_at,
+                            unlisted: false,
+                        }
                     })
-                    .unwrap_or(Value::Null);
-                if !changed.is_empty()
-                    && let Value::Object(fields) = &mut rates
-                {
-                    fields.insert("changedAt".into(), json!(changed));
-                }
-                if row.prices.len() > 1
-                    && let Value::Object(fields) = &mut rates
-                {
-                    fields.insert("otherPrices".into(), json!(true));
-                }
-                target.insert("rates".into(), rates);
+                    .map(Some)
+                    .reduce(Rate::join)
+                    .flatten();
+                target.insert("rates".into(), rate.map(served_rate));
                 target.insert(
                     "tools".into(),
                     json!(

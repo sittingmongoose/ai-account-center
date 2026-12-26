@@ -25,6 +25,8 @@ pub const FREE: &str = "Free";
 pub fn is_free_rate(rate: Option<&Rate>) -> bool {
     rate.is_some_and(|r| {
         r.source != "fallback"
+            && !r.other_prices
+            && !r.unlisted
             && r.input == 0.0
             && r.output == 0.0
             && r.cache_write == 0.0
@@ -124,14 +126,7 @@ pub fn page_models(data: &ActivityData, state: &PageState) -> Vec<PageModel> {
             let logged: f64 = parts.iter().map(|m| m.logged.unwrap_or(0.0)).sum();
             let unk = parts.iter().any(|m| m.unk);
             let na = parts.iter().any(|m| m.logged.is_none());
-            let mode = if parts.iter().all(|m| m.mode == "rates") {
-                "rates"
-            } else if parts.iter().any(|m| m.mode == "shares") {
-                "shares"
-            } else {
-                "shown"
-            };
-            let exact = !unk && !na && mode != "shares";
+            let exact = !unk && !na && parts.iter().all(|m| m.mode == "rates");
             let cost = if exact {
                 Tok {
                     input: parts.iter().map(|m| m.cost.input).sum(),
@@ -154,18 +149,7 @@ pub fn page_models(data: &ActivityData, state: &PageState) -> Vec<PageModel> {
                     cache_read: share(tok.cache_read),
                 }
             };
-            let r0 = parts.first().and_then(|m| m.rate.clone());
-            let rate = r0.filter(|r0| {
-                parts.iter().all(|m| {
-                    m.rate.as_ref().is_some_and(|r| {
-                        r.source == r0.source
-                            && r.input == r0.input
-                            && r.output == r0.output
-                            && r.cache_write == r0.cache_write
-                            && r.cache_read == r0.cache_read
-                    })
-                })
-            });
+            let rate = parts.iter().map(|m| m.rate.clone()).reduce(Rate::join);
             let unreconciled = parts.iter().any(|m| {
                 data.unreconciled
                     .iter()
@@ -185,7 +169,7 @@ pub fn page_models(data: &ActivityData, state: &PageState) -> Vec<PageModel> {
                 na,
                 cost,
                 rate,
-                mode,
+                mode: if exact { "rates" } else { "shares" },
                 unreconciled,
                 none: (unk || na) && logged <= TINY,
             }
@@ -341,38 +325,27 @@ fn rate_text(m: &PageModel, zone: &Zone) -> String {
             .iter()
             .filter_map(|at| analytics_view::md_txt(zone, *at))
             .collect::<Vec<_>>();
-        let (changed, other) = (!days.is_empty(), rate.other_prices);
-        let said = match (m.mode, changed, other) {
-            ("rates", true, true) => format!(
-                " The price changed on {}, and other routes of this model have other prices. Each hour is counted at its own route's price at that time.",
-                and_list(&days)
-            ),
-            ("rates", true, false) => format!(
-                " The price changed on {}. Each hour is counted at the price it had then.",
-                and_list(&days)
-            ),
-            ("rates", false, true) => " Other routes of this model have other prices. Each hour is counted at its own route's price.".to_owned(),
-            ("shown", true, true) => format!(
-                " The price changed on {}, and other routes of this model have other prices, but the logged estimate counts every hour at the price shown.",
-                and_list(&days)
-            ),
-            ("shown", true, false) => format!(
-                " The price changed on {}, but the logged estimate counts every hour at the price shown.",
-                and_list(&days)
-            ),
-            ("shown", false, true) => " Other routes of this model have other prices, but the logged estimate counts every hour at the price shown.".to_owned(),
-            (_, true, true) => format!(
-                " The price changed on {}, and other routes of this model have other prices.",
-                and_list(&days)
-            ),
-            (_, false, true) => " Other routes of this model have other prices.".to_owned(),
-            (_, true, false) => format!(" The price changed on {}.", and_list(&days)),
-            (_, false, false) => String::new(),
-        };
+        let changed = !days.is_empty();
+        let other = rate.other_prices;
+        let mut said = String::new();
+        if changed {
+            said.push_str(&format!(" The price changed on {}.", and_list(&days)));
+        }
+        if other {
+            said.push_str(" Other hours of this model have other prices.");
+        }
+        if rate.unlisted {
+            said.push_str(
+                " Some of its usage has no listed price; that cost was logged with the usage.",
+            );
+        }
+        if (changed || other) && m.mode == "rates" {
+            said.push_str(
+                " Each hour is counted at its own price at that time, or at the price it was saved with.",
+            );
+        }
         let found = if m.mode == "shares" {
             " These rates do not reconcile with the logged estimate, so the split shows token shares."
-        } else if m.mode == "shown" && (changed || other) {
-            " The four parts add up to it."
         } else {
             " The four parts add up to the logged estimate."
         };
@@ -1362,7 +1335,7 @@ mod card_tests {
             );
             assert!(!rate.other_prices, "{first} first: one price holds here");
             assert!(text.contains("The price changed on Dec 1."), "{text}");
-            assert!(!text.contains("Other routes"), "{text}");
+            assert!(!text.contains("Other hours"), "{text}");
         }
     }
 
@@ -1384,7 +1357,7 @@ mod card_tests {
             "one price for every route: {text}"
         );
         assert!(!text.contains("The price changed"), "{text}");
-        assert!(!text.contains("Other routes"), "{text}");
+        assert!(!text.contains("Other hours"), "{text}");
     }
 
     #[test]
@@ -1403,7 +1376,7 @@ mod card_tests {
         assert!(card.rate.as_ref().expect("a rate").other_prices, "{text}");
         assert!(!text.contains("The price changed"), "{text}");
         assert!(
-            text.contains("Other routes of this model have other prices. Each hour is counted at its own route's price."),
+            text.contains("Other hours of this model have other prices."),
             "{text}"
         );
     }
@@ -1438,21 +1411,7 @@ mod card_tests {
         let (card, text) = card_of(&["antigravity"], &[], &rows, facts());
         assert_eq!(card.mode, "rates");
         assert!(
-            text.contains("The price changed on Dec 1. Each hour is counted at the price it had then. The four parts add up to the logged estimate."),
-            "{text}"
-        );
-    }
-
-    #[test]
-    fn a_split_at_the_shown_price_says_the_logged_estimate_counts_every_hour_at_it() {
-        let rows = [
-            row_of(at("2026-11-28T12:00:00Z"), 0, None, TOKENS, Some(8.0)),
-            row_of(at("2026-12-10T12:00:00Z"), 0, None, TOKENS, Some(8.0)),
-        ];
-        let (card, text) = card_of(&["antigravity"], &[], &rows, facts());
-        assert_eq!(card.mode, "shown");
-        assert!(
-            text.contains("The price changed on Dec 1, but the logged estimate counts every hour at the price shown. The four parts add up to it."),
+            text.contains("The price changed on Dec 1. Each hour is counted at its own price at that time, or at the price it was saved with. The four parts add up to the logged estimate."),
             "{text}"
         );
     }
@@ -1472,7 +1431,7 @@ mod card_tests {
     }
 
     #[test]
-    fn other_routes_beside_the_change_say_the_route_and_the_time() {
+    fn other_hours_beside_the_change_say_the_hour_and_the_hours_after_it() {
         let rows = [
             row_of(at("2026-11-28T12:00:00Z"), 0, Some(0), TOKENS, None),
             row_of(at("2026-12-10T12:00:00Z"), 0, Some(0), TOKENS, None),
@@ -1485,14 +1444,15 @@ mod card_tests {
             facts_of(&[("google", 1.0, "builtin"), ("vivgrid", 0.5, "builtin")]),
         );
         assert_eq!(card.rate.as_ref().expect("a rate").input, 2.0);
-        assert!(
-            text.contains("The price changed on Dec 1, and other routes of this model have other prices. Each hour is counted at its own route's price at that time. The four parts add up to the logged estimate."),
-            "{text}"
-        );
+        let change = text.find("The price changed on Dec 1.").expect("the day");
+        let other = text
+            .find("Other hours of this model have other prices.")
+            .expect("the other hours");
+        assert!(change < other, "{text}");
     }
 
     #[test]
-    fn other_routes_at_the_shown_price_say_the_estimate_counts_every_hour_at_it() {
+    fn other_hours_at_the_logged_estimate_say_the_estimate_adds_up() {
         let rows = [
             row_of(at("2026-12-10T12:00:00Z"), 0, Some(0), TOKENS, Some(4.0)),
             row_of(at("2026-12-11T12:00:00Z"), 0, Some(1), TOKENS, Some(4.0)),
@@ -1503,16 +1463,16 @@ mod card_tests {
             &rows,
             facts_of(&[("google", 1.0, "builtin"), ("vivgrid", 0.5, "builtin")]),
         );
-        assert_eq!(card.mode, "shown");
         assert!(
-            text.contains("Other routes of this model have other prices, but the logged estimate counts every hour at the price shown. The four parts add up to it."),
+            text.contains("Other hours of this model have other prices."),
             "{text}"
         );
-        assert!(!text.contains("at its own route's price"), "{text}");
+        assert!(!text.contains("price shown"), "{text}");
+        assert!(!text.contains("route's price"), "{text}");
     }
 
     #[test]
-    fn other_routes_of_token_shares_are_said_and_nothing_more() {
+    fn other_hours_of_token_shares_are_said_and_nothing_more() {
         let rows = [
             row_of(at("2026-12-10T12:00:00Z"), 0, Some(0), TOKENS, Some(1.0)),
             row_of(at("2026-12-11T12:00:00Z"), 0, Some(1), TOKENS, Some(1.0)),
@@ -1525,14 +1485,13 @@ mod card_tests {
         );
         assert_eq!(card.mode, "shares");
         assert!(
-            text.contains("Other routes of this model have other prices. These rates do not reconcile with the logged estimate, so the split shows token shares."),
+            text.contains("Other hours of this model have other prices. These rates do not reconcile with the logged estimate, so the split shows token shares."),
             "{text}"
         );
-        assert!(!text.contains("at its own route's price"), "{text}");
     }
 
     #[test]
-    fn the_change_and_the_other_routes_are_said_for_a_shown_split() {
+    fn the_change_and_the_other_hours_are_said_side_by_side() {
         let rows = [
             row_of(at("2026-11-28T12:00:00Z"), 0, Some(0), TOKENS, Some(8.0)),
             row_of(at("2026-12-10T12:00:00Z"), 0, Some(1), TOKENS, Some(8.0)),
@@ -1544,10 +1503,148 @@ mod card_tests {
             &rows,
             facts_of(&[("google", 1.0, "builtin"), ("vivgrid", 0.5, "builtin")]),
         );
-        assert_eq!(card.mode, "shown");
+        assert!(text.contains("The price changed on Dec 1."), "{text}");
         assert!(
-            text.contains("The price changed on Dec 1, and other routes of this model have other prices, but the logged estimate counts every hour at the price shown. The four parts add up to it."),
+            text.contains("Other hours of this model have other prices."),
             "{text}"
+        );
+        assert!(!text.contains("price shown"), "{text}");
+    }
+
+    #[test]
+    fn a_route_with_the_older_price_keeps_the_later_hours_price() {
+        let rows = [
+            row_of(at("2026-11-28T12:00:00Z"), 0, None, TOKENS, None),
+            row_of(at("2026-12-10T12:00:00Z"), 1, Some(0), TOKENS, None),
+        ];
+        let (card, text) = card_of(
+            &["antigravity", "omp"],
+            &["google"],
+            &rows,
+            facts_of(&[("google", 1.0, "builtin")]),
+        );
+        let rate = card.rate.as_ref().expect("the later hour's price");
+        assert_eq!((rate.input, rate.output), (4.0, 20.0), "{text}");
+        assert!(
+            !text.contains("CCS lists no rate for this model"),
+            "a price was listed: {text}"
+        );
+        assert!(
+            text.contains("Other hours of this model have other prices."),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn a_change_inside_one_routes_hours_is_said_when_another_route_has_the_later_hour() {
+        let rows = [
+            row_of(at("2026-11-28T12:00:00Z"), 1, Some(0), TOKENS, None),
+            row_of(at("2026-12-10T12:00:00Z"), 0, None, TOKENS, None),
+            row_of(at("2026-12-11T12:00:00Z"), 1, Some(0), TOKENS, None),
+        ];
+        let (card, text) = card_of(
+            &["antigravity", "omp"],
+            &["google"],
+            &rows,
+            facts_of(&[("google", 1.0, "builtin")]),
+        );
+        assert_eq!(
+            card.rate.as_ref().expect("a rate").changed,
+            vec![at("2026-12-01T08:00:00Z")],
+            "{text}"
+        );
+        assert!(text.contains("The price changed on Dec 1."), "{text}");
+    }
+
+    #[test]
+    fn a_saved_cost_beside_another_route_is_never_called_the_price_shown() {
+        let rows = [
+            row_of(at("2026-11-28T12:00:00Z"), 0, Some(0), TOKENS, None),
+            row_of(at("2026-12-10T12:00:00Z"), 1, None, TOKENS, Some(8.0)),
+        ];
+        let (card, text) = card_of(
+            &["antigravity", "omp"],
+            &["google"],
+            &rows,
+            facts_of(&[("google", 1.0, "builtin")]),
+        );
+        assert!(!text.contains("price shown"), "{card:?}: {text}");
+        assert!(!text.contains("counts every hour"), "{text}");
+    }
+
+    #[test]
+    fn the_order_of_the_parts_does_not_change_the_price_or_the_words() {
+        let rows = vec![
+            row_of(at("2026-11-28T12:00:00Z"), 0, Some(0), TOKENS, Some(4.0)),
+            row_of(at("2026-12-10T12:00:00Z"), 0, Some(1), TOKENS, Some(8.0)),
+            row_of(at("2026-12-11T12:00:00Z"), 1, Some(0), TOKENS, Some(8.0)),
+        ];
+        let facts = facts_of(&[("google", 1.0, "builtin"), ("vivgrid", 0.5, "builtin")]);
+        let orders: [[usize; 3]; 6] = [
+            [0, 1, 2],
+            [0, 2, 1],
+            [1, 0, 2],
+            [1, 2, 0],
+            [2, 0, 1],
+            [2, 1, 0],
+        ];
+        let mut first: Option<(Rate, String)> = None;
+        for order in orders {
+            let parts: Vec<::serde_json::Value> = order.iter().map(|i| rows[*i].clone()).collect();
+            let (card, text) = card_of(
+                &["omp", "antigravity"],
+                &["google", "vivgrid"],
+                &parts,
+                facts.clone(),
+            );
+            let rate = card.rate.clone().expect("a rate");
+            match &first {
+                None => first = Some((rate, text)),
+                Some((rate0, text0)) => {
+                    assert_eq!(rate.input, rate0.input, "{order:?}");
+                    assert_eq!(rate.output, rate0.output, "{order:?}");
+                    assert_eq!(rate.source, rate0.source, "{order:?}");
+                    assert_eq!(rate.changed, rate0.changed, "{order:?}");
+                    assert_eq!(rate.other_prices, rate0.other_prices, "{order:?}");
+                    assert_eq!(&text, text0, "{order:?}");
+                }
+            }
+        }
+    }
+
+    fn facts_with_no_listing(route: &str) -> ::serde_json::Value {
+        let mut table = facts_of(&[("google", 1.0, "builtin")]);
+        table.as_object_mut().expect("table").insert(
+            format!("gemini-4-argon\0{route}"),
+            ::serde_json::Value::Null,
+        );
+        table
+    }
+
+    #[test]
+    fn a_part_with_no_listed_price_keeps_the_others_price_and_says_so() {
+        let rows = [
+            row_of(at("2026-12-10T12:00:00Z"), 0, None, TOKENS, None),
+            row_of(at("2026-12-11T12:00:00Z"), 1, Some(0), TOKENS, None),
+        ];
+        let (card, text) = card_of(
+            &["antigravity", "omp"],
+            &["vivgrid"],
+            &rows,
+            facts_with_no_listing("vivgrid"),
+        );
+        let rate = card.rate.as_ref().expect("the price that was listed");
+        assert_eq!(rate.input, 4.0, "{text}");
+        assert!(rate.unlisted, "{text}");
+        assert!(
+            text.contains(
+                "Some of its usage has no listed price; that cost was logged with the usage."
+            ),
+            "{text}"
+        );
+        assert!(
+            !text.contains("CCS lists no rate for this model"),
+            "one part was listed: {text}"
         );
     }
 }
