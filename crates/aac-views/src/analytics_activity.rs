@@ -3016,6 +3016,54 @@ mod tests {
         assert!((parts[0] - 3.0).abs() < 1e-9, "{parts:?}");
     }
 
+    fn one_model_row(model: &str) -> Object {
+        json!({
+            "sessionId": "0123456789abcdef",
+            "modelBreakdowns": [{
+                "modelName": model,
+                "inputTokens": 1_000_000,
+                "outputTokens": 0,
+                "cacheCreationTokens": 0,
+                "cacheReadTokens": 0,
+                "cost": 0.75
+            }]
+        })
+        .as_object()
+        .expect("a row")
+        .clone()
+    }
+
+    #[test]
+    fn an_hour_whose_pair_the_facts_do_not_hold_is_refused() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let mut resolver = crate::pricing::Resolver::over(root.path().join("no-cache.json"));
+        let facts = resolver.facts_table(&["gemini-3.8-flash".to_owned()], &[]);
+        let pricing = Pricing::decode(Some(&Value::Object(facts))).expect("the filed facts decode");
+        let row = one_model_row("a-model-the-facts-do-not-hold");
+        let refused = price_breakdowns(&row, &pricing, 1_798_786_800_000, None);
+        assert_eq!(
+            refused.err(),
+            Some(Decline::Unsupported),
+            "a hole in the facts is refused, not read as a model without a price"
+        );
+    }
+
+    #[test]
+    fn a_pair_filed_as_no_price_is_shown_without_a_split() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let mut resolver = crate::pricing::Resolver::over(root.path().join("no-cache.json"));
+        let mut facts = resolver.facts_table(&["a-model-with-no-price".to_owned()], &[]);
+        facts.insert("a-model-with-no-price\u{0}".into(), Value::Null);
+        let pricing = Pricing::decode(Some(&Value::Object(facts))).expect("the filed facts decode");
+        let row = one_model_row("a-model-with-no-price");
+        let priced = price_breakdowns(&row, &pricing, 1_798_786_800_000, None)
+            .expect("a model filed as no price still counts its tokens");
+        assert!(
+            priced.parts.is_none(),
+            "a pair filed as null names no split"
+        );
+    }
+
     #[test]
     fn an_empty_session_id_is_counted_but_not_sampled() {
         let fixture: Value = serde_json::from_str(include_str!(

@@ -1029,6 +1029,36 @@ mod tests {
     }
 
     #[test]
+    fn a_rate_that_is_not_a_price_costs_only_its_own_row() {
+        let (_root, mut resolver) = over_priced_rows(&[(
+            "a-reseller",
+            &[("a-good-model", 1.0, 2.0), ("a-bad-model", -1.0, 2.0)],
+        )]);
+        let models = vec!["a-good-model".to_owned(), "a-bad-model".to_owned()];
+        let facts = resolver.facts_table(&models, &["a-reseller".to_owned()]);
+        assert!(
+            facts["a-bad-model\u{0}a-reseller"].is_null(),
+            "a rate below zero is filed as no price"
+        );
+        assert_eq!(facts["a-good-model\u{0}a-reseller"]["inputPerMillion"], 1.0);
+        assert!(
+            crate::analytics_activity::Pricing::decode(Some(&Value::Object(facts))).is_ok(),
+            "one bad rate does not refuse the whole table"
+        );
+    }
+
+    #[test]
+    fn a_rate_of_zero_is_still_a_price() {
+        let (_root, mut resolver) =
+            over_priced_rows(&[("a-reseller", &[("a-free-model", 0.0, 0.0)])]);
+        let facts = resolver.facts_table(&["a-free-model".to_owned()], &["a-reseller".to_owned()]);
+        let row = &facts["a-free-model\u{0}a-reseller"];
+        assert_eq!(row["inputPerMillion"], 0.0);
+        assert_eq!(row["outputPerMillion"], 0.0);
+        assert_eq!(row["source"], "models-dev");
+    }
+
+    #[test]
     fn an_alias_reads_the_price_of_the_hour() {
         let mut resolver = cacheless();
         for (model, before, after) in [
