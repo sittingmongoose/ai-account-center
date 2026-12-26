@@ -898,20 +898,18 @@ fn choose(homes: &[&AFreeHome], one_address_two_workspaces_holds_a_login: bool) 
     if named_among_the_remembered.len() == 1 {
         return Some(named_among_the_remembered[0].folder.clone());
     }
-    let named: Vec<&AFreeHome> = homes
+    let named_for_it: Vec<&AFreeHome> = homes
         .iter()
         .copied()
-        .filter(|home| home.named_for_the_account && !home.named_and_emptied)
+        .filter(|home| home.named_for_the_account)
         .collect();
-    let named_only_by_an_emptied_file: Vec<&AFreeHome> = homes
-        .iter()
-        .copied()
-        .filter(|home| home.named_and_emptied)
-        .collect();
-    let named = if named.is_empty() {
-        named_only_by_an_emptied_file
+    let named: Vec<&AFreeHome> = if named_for_it.len() == 1 && named_for_it[0].named_and_emptied {
+        named_for_it
     } else {
-        named
+        named_for_it
+            .into_iter()
+            .filter(|home| !home.named_and_emptied)
+            .collect()
     };
     let candidates: Vec<&AFreeHome> =
         if named.is_empty() || one_address_two_workspaces_holds_a_login {
