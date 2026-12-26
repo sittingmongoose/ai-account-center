@@ -1013,9 +1013,10 @@ mod tests {
         drop(held);
         assert!(matches!(answer, Err(Refusal::Failed)));
 
-        let bytes = log.lock().expect("removal log");
-        let text = String::from_utf8_lossy(&bytes[before..]).to_string();
-        drop(bytes);
+        let text = {
+            let bytes = log.lock().expect("removal log");
+            String::from_utf8_lossy(&bytes[before..]).to_string()
+        };
         assert!(
             text.contains("a removed account's stored key was left in place"),
             "{text}"
