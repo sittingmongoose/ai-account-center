@@ -86,7 +86,7 @@ pub fn agy_version_supports_usage(version_output: &str) -> bool {
 }
 
 pub const fn agy_supported_on_this_os() -> bool {
-    cfg!(target_os = "linux")
+    cfg!(unix)
 }
 
 pub fn default_agy_binary(home: &Path) -> Option<PathBuf> {
