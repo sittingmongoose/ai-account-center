@@ -225,7 +225,6 @@ pub(crate) enum NativeLogin {
     Confirmed(Box<ConfirmedNative>),
 }
 
-#[allow(missing_docs)]
 pub(crate) struct ConfirmedNative {
     pub raw: Vec<u8>,
     pub credential: Credential,
