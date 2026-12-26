@@ -2698,6 +2698,7 @@ fn r84_a_settled_ledger_keeps_prints_without_a_change_time_unread() {
     let grown_packed_watch = ChangeTimeWatch::of(&grown_packed);
     change_time_write(&grown_plain, 0x6000_0013, R84_SETTLED_HOUR, true);
     change_time_pack(&grown_packed, 0x6000_0014, R84_SETTLED_HOUR, true);
+    let_the_prints_settle();
     let second_at = start + 10 * MINUTE;
     let (text, packed) = lab.packed_request(second_at, |prints| change_time_drop(prints, &keys));
     let bytes = lab.scan_text(&text, aac_protocol::MAX_SCAN_FRAME_BYTES);
