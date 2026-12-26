@@ -3242,7 +3242,7 @@ async fn a_readable_other_epoch_ends_the_browser_and_it_stays_ended() {
 }
 
 #[tokio::test]
-async fn the_browser_that_was_locked_out_signs_in_and_repairs_the_file() {
+async fn a_browser_a_damaged_file_signed_out_signs_in_again_and_is_served() {
     let srv = InProcessServer::start_with_doc(configured_auth_doc(None)).await;
     write_state(&srv, 1);
     let kept = srv.login(USERNAME, PASSWORD, Some(true)).await;
@@ -3251,7 +3251,12 @@ async fn the_browser_that_was_locked_out_signs_in_and_repairs_the_file() {
         StatusCode::OK
     );
 
-    unreadable(&state_file(&srv));
+    fs::write(state_file(&srv), b"not a state").unwrap();
+    assert_eq!(
+        status_of(&srv, "/api/auth/session", Some(&kept)).await,
+        StatusCode::UNAUTHORIZED,
+        "the browser a damaged file cannot vouch for is signed out"
+    );
 
     let fresh = srv
         .req(Method::POST, "/api/auth/login")
@@ -3268,7 +3273,7 @@ async fn the_browser_that_was_locked_out_signs_in_and_repairs_the_file() {
     assert_eq!(
         fresh.status(),
         StatusCode::OK,
-        "the browser that was locked out signs in again and is answered"
+        "the browser that was signed out signs in again and is answered"
     );
     let renewed = extract_cookie(&fresh).expect("the sign-in answers with a session");
     assert_eq!(
@@ -3278,11 +3283,7 @@ async fn the_browser_that_was_locked_out_signs_in_and_repairs_the_file() {
     );
     let repaired: Value =
         serde_json::from_str(&fs::read_to_string(state_file(&srv)).unwrap()).unwrap();
-    assert_eq!(
-        repaired["version"],
-        json!(1),
-        "the sign-in repairs the file"
-    );
+    assert_eq!(repaired["version"], json!(1), "the file is a state again");
 }
 
 #[tokio::test]
@@ -3385,6 +3386,7 @@ async fn a_credential_that_was_not_read_ends_nobody_and_is_right_again() {
     let cookie = srv.login(USERNAME, PASSWORD, Some(true)).await;
     let stamp_file = srv.root.join("auth/credential.json");
     let stamp = fs::read(&stamp_file).unwrap();
+    let config = fs::read(srv.root.join("config.yaml")).unwrap();
 
     let mut other = configured_auth_doc(None);
     other["dashboard_auth"]["password_hash"] =
@@ -3409,7 +3411,10 @@ async fn a_credential_that_was_not_read_ends_nobody_and_is_right_again() {
     assert_eq!(read_epoch(&srv), epoch, "the epoch is not bumped for it");
 
     readable_again(&stamp_file, &stamp);
-    write_config(&srv.root, &configured_auth_doc(None));
+    write_private(
+        &srv.root.join("config.yaml"),
+        std::str::from_utf8(&config).unwrap(),
+    );
     assert_eq!(
         status_of(&srv, "/api/auth/session", Some(&cookie)).await,
         StatusCode::OK,

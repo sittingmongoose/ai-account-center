@@ -4262,7 +4262,8 @@ mod tests {
                     .canonicalize()
                     .unwrap()
                     .join("auth/state.json");
-                std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o000)).unwrap();
+                std::fs::write(&path, br#"{"version":1,"sessionEpoch":1}"#).unwrap();
+                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
             }
         }
         let sessions = open_file(&b, entries);
