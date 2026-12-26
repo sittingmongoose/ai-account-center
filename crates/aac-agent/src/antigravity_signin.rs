@@ -1066,6 +1066,7 @@ mod tests {
     #[tokio::test]
     async fn the_answer_of_a_sign_in_still_staged_outlives_another_sign_ins_clean_up() {
         let world = World::new();
+        world.t3_login("one", "Person@Example.com", "old-access");
         a_sign_in_still_staged(&world, "first", "first-access");
         a_sign_in_still_staged(&world, "second", "second-access");
         let gone = sha256_hex("gone");
