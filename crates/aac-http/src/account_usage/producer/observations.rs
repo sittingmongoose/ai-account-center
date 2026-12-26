@@ -324,6 +324,37 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_pending_older_copy_never_replaces_a_newer_saved_one() {
+        let dir = tempfile::tempdir().expect("fixture root");
+        let owners = super::super::tests::collection_owners();
+        let key = "e".repeat(64);
+        let producer = Producer::new(dir.path().to_path_buf(), owners.clone());
+        producer
+            .keep_observation(key.clone(), memory(&key, 200, json!(["newer"])))
+            .await;
+        {
+            let mut entries = producer.observations.entries.lock().await;
+            entries.insert(
+                key.clone(),
+                super::Entry {
+                    record: Some(memory(&key, 100, json!(["older"]))),
+                    written: false,
+                },
+            );
+            producer.write_pending(&mut entries).await;
+        }
+        let read_back = Producer::new(dir.path().to_path_buf(), owners)
+            .saved_observation(&key)
+            .await
+            .expect("saved");
+        assert_eq!(
+            read_back["saved"]["found"],
+            json!(["newer"]),
+            "the later writer's older copy won: {read_back}"
+        );
+    }
+
+    #[tokio::test]
     async fn an_older_result_never_replaces_a_newer_one() {
         let dir = tempfile::tempdir().expect("fixture root");
         let owners = super::super::tests::collection_owners();
