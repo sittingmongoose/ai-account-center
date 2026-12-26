@@ -2552,34 +2552,46 @@ fn let_the_prints_settle() {
     std::thread::sleep(std::time::Duration::from_millis(60));
 }
 
+fn change_time_body(tag: u32, hour: &str, grown: bool) -> String {
+    let mut body = rollout_body(tag, hour, 10);
+    if grown {
+        body.push_str(&format!(
+            "{}\n",
+            json!({"type": "turn_context", "payload": {"model": "gpt-6.2-sol",
+                "note": "this rollout has a longer tail than it had before"}})
+        ));
+    }
+    body
+}
+
 fn change_time_rollout(day: &Path, clock: &str, tag: u32, hour: &str) -> PathBuf {
     std::fs::create_dir_all(day).expect("settled day");
     let path = day.join(format!(
         "rollout-2026-11-19T{clock}-{}.jsonl",
         session_id(tag)
     ));
-    change_time_write(&path, tag, hour);
+    change_time_write(&path, tag, hour, false);
     path
 }
 
-fn change_time_packed(day: &Path, clock: &str, tag: u32, hour: &str, input: u64) -> PathBuf {
+fn change_time_packed(day: &Path, clock: &str, tag: u32, hour: &str) -> PathBuf {
     std::fs::create_dir_all(day).expect("settled day");
     let path = day.join(format!(
         "rollout-2026-11-19T{clock}-{}.jsonl.zst",
         session_id(tag)
     ));
-    change_time_pack(&path, tag, hour, input);
+    change_time_pack(&path, tag, hour, false);
     path
 }
 
-fn change_time_write(path: &Path, tag: u32, hour: &str) {
-    std::fs::write(path, rollout_body(tag, hour, 10)).expect("rollout");
+fn change_time_write(path: &Path, tag: u32, hour: &str, grown: bool) {
+    std::fs::write(path, change_time_body(tag, hour, grown)).expect("rollout");
     change_time_old_mtime(path, hour);
 }
 
-fn change_time_pack(path: &Path, tag: u32, hour: &str, input: u64) {
+fn change_time_pack(path: &Path, tag: u32, hour: &str, grown: bool) {
     let body =
-        zstd::bulk::compress(rollout_body(tag, hour, input).as_bytes(), 3).expect("compress");
+        zstd::bulk::compress(change_time_body(tag, hour, grown).as_bytes(), 3).expect("compress");
     std::fs::write(path, body).expect("packed rollout");
     change_time_old_mtime(path, hour);
 }
@@ -2642,19 +2654,22 @@ fn r84_a_settled_ledger_keeps_prints_without_a_change_time_unread() {
     let mut lab = Lab::new();
     lab.messages = false;
     let day = lab.home.path().join(".codex/sessions/2026/11/19");
-    let plain = change_time_rollout(&day, "10-00-00", 0x6000_0011, R84_SETTLED_HOUR);
-    let packed = change_time_packed(&day, "10-01-00", 0x6000_0012, R84_SETTLED_HOUR, 10);
-    let grown = change_time_packed(&day, "10-02-00", 0x6000_0013, R84_SETTLED_HOUR, 10);
+    let kept_plain = change_time_rollout(&day, "10-00-00", 0x6000_0011, R84_SETTLED_HOUR);
+    let kept_packed = change_time_packed(&day, "10-01-00", 0x6000_0012, R84_SETTLED_HOUR);
+    let grown_plain = change_time_rollout(&day, "10-02-00", 0x6000_0013, R84_SETTLED_HOUR);
+    let grown_packed = change_time_packed(&day, "10-03-00", 0x6000_0014, R84_SETTLED_HOUR);
     let start = at(R84_NOW);
     assert!(lab.pass(start).complete, "the first pass completes");
     let first = r84_prints(&lab.r84_cache());
-    let plain_key = file_key(0x6000_0011);
-    let packed_key = file_key(0x6000_0012);
-    let grown_key = file_key(0x6000_0013);
+    let kept_plain_key = file_key(0x6000_0011);
+    let kept_packed_key = file_key(0x6000_0012);
+    let grown_plain_key = file_key(0x6000_0013);
+    let grown_packed_key = file_key(0x6000_0014);
     for (key, saved) in [
-        (&plain_key, &first[&plain_key]),
-        (&packed_key, &first[&packed_key]),
-        (&grown_key, &first[&grown_key]),
+        (&kept_plain_key, &first[&kept_plain_key]),
+        (&kept_packed_key, &first[&kept_packed_key]),
+        (&grown_plain_key, &first[&grown_plain_key]),
+        (&grown_packed_key, &first[&grown_packed_key]),
     ] {
         assert!(
             saved.get("changeStamp").is_none(),
@@ -2663,53 +2678,64 @@ fn r84_a_settled_ledger_keeps_prints_without_a_change_time_unread() {
     }
     assert_eq!(
         lab.hour_input(R84_SETTLED_HOUR),
-        30,
+        40,
         "every rollout is counted once"
     );
 
-    let plain_watch = ChangeTimeWatch::of(&plain);
-    let packed_watch = ChangeTimeWatch::of(&packed);
-    let grown_watch = ChangeTimeWatch::of(&grown);
+    let kept_plain_watch = ChangeTimeWatch::of(&kept_plain);
+    let kept_packed_watch = ChangeTimeWatch::of(&kept_packed);
+    let grown_plain_watch = ChangeTimeWatch::of(&grown_plain);
+    let grown_packed_watch = ChangeTimeWatch::of(&grown_packed);
     let_the_prints_settle();
-    change_time_pack(&grown, 0x6000_0013, R84_SETTLED_HOUR, 275);
+    change_time_write(&grown_plain, 0x6000_0013, R84_SETTLED_HOUR, true);
+    change_time_pack(&grown_packed, 0x6000_0014, R84_SETTLED_HOUR, true);
     assert!(
         lab.pass(start + 10 * MINUTE).complete,
         "the second pass completes"
     );
     let second = r84_prints(&lab.r84_cache());
     assert_eq!(
-        plain_watch.counted(),
+        kept_plain_watch.counted(),
         (0, 0),
         "a settled log without a change time is not looked at again, header or body: {:?}",
-        second[&plain_key]
+        second[&kept_plain_key]
     );
     assert_eq!(
-        second[&plain_key], first[&plain_key],
+        second[&kept_plain_key], first[&kept_plain_key],
         "its print stays as it was"
     );
     assert_eq!(
-        packed_watch.counted(),
+        kept_packed_watch.counted(),
         (0, 0),
-        "the packed log neither: {:?}",
-        second[&packed_key]
+        "the kept packed log neither: {:?}",
+        second[&kept_packed_key]
     );
     assert_eq!(
-        second[&packed_key], first[&packed_key],
-        "the packed print stays as it was"
+        second[&kept_packed_key], first[&kept_packed_key],
+        "the kept packed print stays as it was"
     );
     assert_ne!(
-        grown_watch.counted(),
+        grown_plain_watch.counted(),
         (0, 0),
-        "the changed neighbour shows what a read of a packed log looks like"
+        "the grown plain log is looked at, so the counters are live"
     );
     assert_ne!(
-        second[&grown_key]["size"], first[&grown_key]["size"],
-        "the changed neighbour is settled again by its new size"
+        second[&grown_plain_key], first[&grown_plain_key],
+        "and its print moves with it"
+    );
+    assert_ne!(
+        grown_packed_watch.counted(),
+        (0, 0),
+        "the grown packed log is looked at too, so a packed zero means something"
+    );
+    assert_ne!(
+        second[&grown_packed_key], first[&grown_packed_key],
+        "and its print moves with it"
     );
     assert_eq!(
         lab.hour_input(R84_SETTLED_HOUR),
-        295,
-        "the changed neighbour is counted again, the others once"
+        40,
+        "the hour counts neither double nor lose what the pass re-read"
     );
 }
 
