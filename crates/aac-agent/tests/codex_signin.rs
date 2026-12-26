@@ -3013,13 +3013,13 @@ fn one_folder(first: &str, second: Option<&str>, prepare: impl Fn(&Computer, &Pa
 }
 
 #[test]
-fn lead_two_unnamed_instances_on_one_folder_are_one_home() {
+fn two_unnamed_instances_on_one_folder_are_one_home() {
     let answer = one_folder("Laptop", Some("Spare"), |_, _| {});
     assert_eq!(answer["status"], "ok", "{answer}");
 }
 
 #[test]
-fn lead_two_instances_named_for_work_on_one_folder_are_one_home() {
+fn two_instances_named_for_work_on_one_folder_are_one_home() {
     let answer = one_folder(
         "work@example.test",
         Some("work@example.test (second)"),
@@ -3029,7 +3029,7 @@ fn lead_two_instances_named_for_work_on_one_folder_are_one_home() {
 }
 
 #[test]
-fn lead_two_instances_named_for_work_on_one_emptied_folder_are_one_home() {
+fn two_instances_named_for_work_on_one_emptied_folder_are_one_home() {
     let answer = one_folder(
         "work@example.test",
         Some("work@example.test (second)"),
@@ -3039,7 +3039,7 @@ fn lead_two_instances_named_for_work_on_one_emptied_folder_are_one_home() {
 }
 
 #[test]
-fn lead_two_unnamed_instances_on_one_folder_work_was_seen_in_are_one_home() {
+fn two_unnamed_instances_on_one_folder_work_was_seen_in_are_one_home() {
     let answer = one_folder("Laptop", Some("Spare"), |computer, path| {
         the_reading_saw_it_then_it_went(computer, path, "work")
     });
@@ -3047,31 +3047,31 @@ fn lead_two_unnamed_instances_on_one_folder_work_was_seen_in_are_one_home() {
 }
 
 #[test]
-fn lead_one_named_and_one_unnamed_instance_on_one_folder_are_one_home() {
+fn one_named_and_one_unnamed_instance_on_one_folder_are_one_home() {
     let answer = one_folder("work@example.test", Some("Spare"), |_, _| {});
     assert_eq!(answer["status"], "ok", "{answer}");
 }
 
 #[test]
-fn lead_one_unnamed_instance_on_its_own_folder_is_one_home() {
+fn one_unnamed_instance_on_its_own_folder_is_one_home() {
     let answer = one_folder("Laptop", None, |_, _| {});
     assert_eq!(answer["status"], "ok", "{answer}");
 }
 
 #[test]
-fn lead_one_instance_named_for_work_on_its_own_folder_is_one_home() {
+fn one_instance_named_for_work_on_its_own_folder_is_one_home() {
     let answer = one_folder("work@example.test", None, |_, _| {});
     assert_eq!(answer["status"], "ok", "{answer}");
 }
 
 #[test]
-fn lead_another_accounts_name_and_a_spare_on_one_folder_hold_work() {
+fn another_accounts_name_and_a_spare_on_one_folder_hold_work() {
     let answer = one_folder("team@example.test", Some("Spare"), |_, _| {});
     assert_eq!(answer["status"], "ok", "{answer}");
 }
 
 #[test]
-fn lead_two_folders_one_written_by_two_instances_the_named_one_is_taken() {
+fn two_folders_one_written_by_two_instances_the_named_one_is_taken() {
     let computer = Computer::new();
     let shared = computer.instance("shared");
     let named = computer.instance("named");
@@ -3095,7 +3095,7 @@ fn lead_two_folders_one_written_by_two_instances_the_named_one_is_taken() {
 }
 
 #[test]
-fn lead_the_terminal_folder_named_once_as_a_tilde_path_and_once_as_an_empty_one() {
+fn the_terminal_folder_named_once_as_a_tilde_path_and_once_as_an_empty_one() {
     let computer = Computer::new();
     folder(&computer.home.join(".codex"));
     computer.settings(json!({

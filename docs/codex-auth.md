@@ -137,10 +137,11 @@ login file belongs, is left out too, but AAC never writes over it and does not
 offer it: Codex may still be using that login. A file that does not parse also
 stops renewal and reset claims on that computer, as it always has, because half a
 file may hold the login being renewed; tokens without an account only keep those
-two away from that one home. A reading that could not be made at all is `failed`.
-A computer whose only home holds tokens without an account is not: that home is
-named, but it holds no login AAC can read and AAC writes nothing over it, so
-nothing is offered for it and it cannot be signed in at.
+two away from that one home. A reading that could not be made at all is `failed`;
+a computer whose only home is one of the two above is not, because that home is
+named. Which of them it is decides what the home still allows: a home whose file
+does not parse can be signed in at, in place of the login it cannot read, while a
+home that holds tokens without an account cannot, and nothing is written over it.
 
 A reading asks for a renewal in the same pass when OpenAI refuses the login or its
 access token has ended. The request says why (`refused`), so Codex renews although
