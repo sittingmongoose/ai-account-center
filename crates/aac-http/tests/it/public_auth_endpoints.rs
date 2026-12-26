@@ -2822,9 +2822,10 @@ async fn a_thrown_out_page_is_closed_and_answers_signed_out() {
     }
     let signer = srv.login(USERNAME, PASSWORD, Some(false)).await;
     let mut oldest = pages.remove(0);
-    match oldest.next().await {
-        Some(Ok(Message::Close(Some(frame)))) => assert_eq!(u16::from(frame.code), 4001),
-        other => panic!("expected the signed-out close, got {other:?}"),
+    match tokio::time::timeout(Duration::from_secs(20), oldest.next()).await {
+        Ok(Some(Ok(Message::Close(Some(frame))))) => assert_eq!(u16::from(frame.code), 4001),
+        Ok(other) => panic!("the thrown-out page answered {other:?}, not the signed-out close"),
+        Err(_) => panic!("the thrown-out page was not closed within 20 s"),
     }
     assert_eq!(session_body(&srv, &signer).await["otherBrowsers"], 499);
     let reply = srv
