@@ -502,7 +502,13 @@ describe('which pushes start a workflow', () => {
   const startedByPush = (sources: Record<string, string>) =>
     Object.fromEntries(
       Object.entries(sources)
-        .map(([file, source]) => [file, (Bun.YAML.parse(source) as AnyWorkflow).on] as const)
+        .map(([file, source]) => {
+          try {
+            return [file, (Bun.YAML.parse(source) as AnyWorkflow).on] as const;
+          } catch {
+            return [file, { push: null }] as const;
+          }
+        })
         .filter(([, on]) => 'push' in on)
         .map(([file, on]) => [file, on.push?.branches ?? 'every branch'])
     );
@@ -529,5 +535,63 @@ describe('which pushes start a workflow', () => {
     expect(startedByPush({ ...sources, 'lane-fu-x.yml': lane })).not.toEqual(allowed);
     expect(startedByPush({ ...sources, 'any.yml': 'on:\n  push:\njobs: {}\n' })).not.toEqual(allowed);
     expect(startedByPush({ ...sources, 'nightly.yml': 'on:\n  workflow_dispatch:\njobs: {}\n' })).toEqual(allowed);
+  });
+
+  test('a workflow that does not parse counts as one that would start, never as one that would not', () => {
+    const broken = 'on:\n  push:\njobs: [\n';
+    expect(startedByPush({ ...sources, 'broken.yml': broken })).not.toEqual(allowed);
+  });
+});
+
+describe('a rehearsal refuses a workflow it would then break', () => {
+  const refused = (done: Outcome) => {
+    expect(done.status, done.stdout).toBe(2);
+    expect(done.run, 'nothing was pushed').toBeUndefined();
+    expect(done.stderr.trim().split('\n'), 'one line').toHaveLength(1);
+  };
+  const shapes: [string, (source: string) => string][] = [
+    [
+      'a step whose first key is timeout-minutes',
+      (source) =>
+        source.replace(
+          '      - name: Checkout code\n',
+          '      - timeout-minutes: 5\n        name: Checkout code\n'
+        ),
+    ],
+    [
+      'needs written as a block list',
+      (source) => source.replace('    needs: [landed]\n', '    needs:\n      - landed\n'),
+    ],
+    [
+      'a job key after steps',
+      (source) =>
+        source.replace(
+          '      - name: Checkout code\n        uses: actions/checkout@',
+          '      - name: Checkout code\n        uses: actions/checkout@'
+        ) +
+        '\n  tail-job:\n    runs-on: ubuntu-latest\n    timeout-minutes: 5\n    name: tail-job\n    steps:\n      - name: Checkout code\n        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7\n        with:\n          persist-credentials: false\n    env:\n      AFTER: \'1\'\n',
+    ],
+    [
+      'a limit written as an expression',
+      (source) => source.replace('        timeout-minutes: 10\n', '        timeout-minutes: ${{ 5 }}\n'),
+    ],
+  ];
+
+  for (const [what, craft] of shapes) {
+    test(`refuses ${what} before anything is pushed`, async () => {
+      const crafted = craft(pushCiSource);
+      expect(crafted, what).not.toBe(pushCiSource);
+      const done = await runTool(makeLab(crafted), 'push-ci');
+      refused(done);
+    });
+  }
+
+  test('refuses a workflow of the commit that does not parse, with its own sentence', async () => {
+    const lab = addWorkflow(makeLab(), 'broken.yml', 'on:\n  push:\njobs: [\n');
+    const done = await runTool(lab, { script: 'echo "lane-result-00000000: 0"' });
+    expect(done.status, done.stdout).toBe(2);
+    expect(done.stderr).toContain('does not load as YAML');
+    expect(done.stderr).toContain('broken.yml');
+    expect(done.run, 'nothing was pushed').toBeUndefined();
   });
 });

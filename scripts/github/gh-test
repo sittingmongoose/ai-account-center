@@ -151,6 +151,83 @@ def spent_minutes(job):
     return (end - start).total_seconds() / 60
 
 
+class NoDuplicateKeys(yaml.SafeLoader):
+    pass
+
+
+def _unique_mapping(loader, node, deep=False):
+    seen = {}
+    for key_node, value_node in node.value:
+        key = loader.construct_object(key_node, deep=deep)
+        if key in seen:
+            raise yaml.constructor.ConstructorError(
+                None, None, f"duplicate key {key!r}", key_node.start_mark
+            )
+        seen[key] = loader.construct_object(value_node, deep=deep)
+    return seen
+
+
+NoDuplicateKeys.add_constructor(
+    yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, _unique_mapping
+)
+
+
+def one_line(error):
+    return " ".join(str(error).split())
+
+
+def load_workflow(text, what):
+    try:
+        loaded = yaml.load(text, Loader=NoDuplicateKeys)
+    except yaml.YAMLError as error:
+        refuse(f"{what} does not load as YAML ({one_line(error)}), and a workflow GitHub cannot read "
+               f"fails every push and mails the repository's owner: repair it first")
+    if not isinstance(loaded, dict):
+        refuse(f"{what} does not load as a workflow")
+    return loaded
+
+
+def plain_step(step):
+    out = {}
+    for key, value in step.items():
+        if key == "timeout-minutes":
+            continue
+        if key == "with" and isinstance(value, dict):
+            value = {inner: item for inner, item in value.items() if inner != "ref"}
+        out[key] = value
+    return out
+
+
+def plain_job(job):
+    out = {}
+    for key, value in job.items():
+        if key in ("timeout-minutes", "continue-on-error"):
+            continue
+        out[key] = [plain_step(step) for step in value] if key == "steps" else value
+    return out
+
+
+def verify_rehearsal(source, written_text):
+    made = load_workflow(written_text, "the rehearsal of push-ci.yml")
+    source_jobs = {name: job for name, job in (source.get("jobs") or {}).items() if name != "ci-gate"}
+    made_jobs = made.get("jobs") or {}
+    if set(made_jobs) != set(source_jobs):
+        refuse("the rehearsal changed the jobs of push-ci.yml: "
+               f"{sorted(set(source_jobs) ^ set(made_jobs))}")
+    for name, job in source_jobs.items():
+        built = made_jobs[name]
+        if plain_job(job) != plain_job(built):
+            refuse(f"the rehearsal changed job {name} of push-ci.yml")
+        steps = built.get("steps") or []
+        if len(steps) != len(job.get("steps") or []):
+            refuse(f"the rehearsal changed the steps of {name} of push-ci.yml")
+        for step in steps:
+            limit = step.get("timeout-minutes")
+            if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= STEP_MINUTES:
+                refuse(f"the rehearsal left a step of {name} without a limit of its own: "
+                       f"{step.get('name', step.get('uses', 'a step'))}")
+
+
 def limit_every_step(text):
     lines = text.splitlines()
     kept = []
@@ -185,6 +262,7 @@ def limit_every_step(text):
 
 def rehearsal(head, branch):
     text = git("show", f"{head}:.github/workflows/push-ci.yml") + "\n"
+    source = load_workflow(text, "push-ci.yml")
     sections = set(re.findall(r"^([\w-]+):", text, re.M))
     if sections != PUSH_CI_SECTIONS:
         refuse(f"push-ci.yml changed its shape: its sections are {', '.join(sorted(sections))}")
@@ -215,17 +293,19 @@ def rehearsal(head, branch):
     if limited_steps != len(re.findall(r"^      - ", text, re.M)):
         refuse(f"push-ci.yml changed its shape: {limited_steps} steps limited out of "
                  f"{len(re.findall(r'^      - ', text, re.M))}")
-    return (f"name: {branch}\n\non:\n  push:\n    branches: ['{branch}']\n\n"
-            f"permissions:\n  contents: read\n\n{text}"), computers, limits
+    written = (f"name: {branch}\n\non:\n  push:\n    branches: ['{branch}']\n\n"
+               f"permissions:\n  contents: read\n\n{text}")
+    verify_rehearsal(source, written)
+    return written, computers, limits
 
 
 def starts_on_push(workflow, branch):
     try:
-        sections = yaml.safe_load(workflow)
+        sections = yaml.load(workflow, Loader=NoDuplicateKeys)
     except yaml.YAMLError:
-        return False
+        return True
     if not isinstance(sections, dict):
-        return False
+        return True
     events = sections.get(True, sections.get("on"))
     if isinstance(events, str):
         return events == "push"
@@ -240,7 +320,19 @@ def starts_on_push(workflow, branch):
 def refuse_other_runs(head, branch):
     folder = ".github/workflows/"
     paths = git("ls-tree", "--full-tree", "--name-only", head, folder).splitlines()
-    others = [path.removeprefix(folder) for path in paths if starts_on_push(git("show", f"{head}:{path}"), branch)]
+    others = []
+    for path in paths:
+        text = git("show", f"{head}:{path}")
+        try:
+            loaded = yaml.load(text, Loader=NoDuplicateKeys)
+        except yaml.YAMLError:
+            loaded = None
+        if not isinstance(loaded, dict):
+            refuse(f"{path.removeprefix(folder)} of this commit does not load as YAML, and a workflow "
+                   "GitHub cannot read fails every push and mails the repository's owner: repair it "
+                   "before a lane")
+        if starts_on_push(text, branch):
+            others.append(path.removeprefix(folder))
     if others:
         refuse(f"GitHub would also start {', '.join(others)} of this commit on the lane, and a red run mails the "
                "repository's owner. Is this the folder you meant? Start gh-test in your own checkout, on a commit "
