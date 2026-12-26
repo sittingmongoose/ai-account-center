@@ -265,6 +265,30 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_older_record_never_replaces_a_newer_saved_one() {
+        let dir = tempfile::tempdir().expect("fixture root");
+        let owners = super::super::tests::collection_owners();
+        let key = "d".repeat(64);
+        let first = Producer::new(dir.path().to_path_buf(), owners.clone());
+        first
+            .keep_observation(key.clone(), memory(&key, 200, json!(["newer"])))
+            .await;
+        let second = Producer::new(dir.path().to_path_buf(), owners.clone());
+        second
+            .keep_observation(key.clone(), memory(&key, 100, json!(["older"])))
+            .await;
+        let read_back = Producer::new(dir.path().to_path_buf(), owners)
+            .saved_observation(&key)
+            .await
+            .expect("saved");
+        assert_eq!(
+            read_back["saved"]["found"],
+            json!(["newer"]),
+            "a later writer put an older copy back: {read_back}"
+        );
+    }
+
+    #[tokio::test]
     async fn an_older_result_never_replaces_a_newer_one() {
         let dir = tempfile::tempdir().expect("fixture root");
         let owners = super::super::tests::collection_owners();
