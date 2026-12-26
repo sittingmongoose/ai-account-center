@@ -122,7 +122,9 @@ mod tests {
         assert_eq!(holds.changes_between(1_000, 3_000), vec![2_000]);
         assert_eq!(holds.changes_between(2_000, 3_000), Vec::<i64>::new());
         assert!(holds.changes_within(0, 1_000));
-        assert!(!holds.changes_within(1_000, 3_000));
+        assert!(holds.changes_within(1_000, 3_000));
+        let at_the_edge = Holds::new(1.0, vec![(1_000, 2.0)]);
+        assert!(!at_the_edge.changes_within(1_000, 2_000));
     }
 
     #[test]
