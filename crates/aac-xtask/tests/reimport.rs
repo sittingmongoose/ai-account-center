@@ -542,18 +542,25 @@ impl aac_store::collect::Pricing for TestPricing {
         &self,
         model: &str,
         provider: Option<&str>,
-        at: i64,
     ) -> aac_store::collect::PricingResolution {
         let mut resolver = self.resolver.lock().unwrap_or_else(|p| p.into_inner());
-        let resolution = resolver.get_model_pricing_with_source(model, provider, None, at);
-        let rates = resolution.pricing.rates;
+        let resolution = resolver.get_model_pricing_with_source(model, provider, None);
+        let rates = |rates: aac_views::pricing::Rates| aac_store::collect::Rates {
+            input: rates.input_per_million,
+            output: rates.output_per_million,
+            cache_creation: rates.cache_creation_per_million,
+            cache_read: rates.cache_read_per_million,
+        };
+        let price = &resolution.pricing.price;
         aac_store::collect::PricingResolution {
-            rates: aac_store::collect::Rates {
-                input: rates.input_per_million,
-                output: rates.output_per_million,
-                cache_creation: rates.cache_creation_per_million,
-                cache_read: rates.cache_read_per_million,
-            },
+            price: aac_store::collect::Price::new(
+                rates(price.first()),
+                price
+                    .later()
+                    .iter()
+                    .map(|(from, rates_at)| (*from, rates(*rates_at)))
+                    .collect(),
+            ),
             source: resolution.source.as_str().to_string(),
         }
     }

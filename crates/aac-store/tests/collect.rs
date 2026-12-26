@@ -1,4 +1,4 @@
-use aac_store::collect::{self, Pricing, PricingResolution, Rates};
+use aac_store::collect::{self, Price, Pricing, PricingResolution, Rates};
 use aac_store::report::{self, ReportArgs};
 use serde_json::{Map, Value, json};
 use std::collections::{HashMap, HashSet};
@@ -33,15 +33,15 @@ struct FixturePricing {
 }
 
 impl Pricing for FixturePricing {
-    fn resolve(&self, model: &str, provider: Option<&str>, _at: i64) -> PricingResolution {
+    fn resolve(&self, model: &str, provider: Option<&str>) -> PricingResolution {
         let key = format!("{model}\u{0}{}", provider.unwrap_or(""));
         self.facts.get(&key).cloned().unwrap_or(PricingResolution {
-            rates: Rates {
+            price: Price::one(Rates {
                 input: 0.0,
                 output: 0.0,
                 cache_creation: 0.0,
                 cache_read: 0.0,
-            },
+            }),
             source: "fallback".into(),
         })
     }
@@ -54,12 +54,12 @@ fn pricing(doc: &Value) -> FixturePricing {
         facts.insert(
             key.clone(),
             PricingResolution {
-                rates: Rates {
+                price: Price::one(Rates {
                     input: rates["input"].as_f64().unwrap_or(0.0),
                     output: rates["output"].as_f64().unwrap_or(0.0),
                     cache_creation: rates["cacheCreation"].as_f64().unwrap_or(0.0),
                     cache_read: rates["cacheRead"].as_f64().unwrap_or(0.0),
-                },
+                }),
                 source: value["source"].as_str().unwrap_or("fallback").to_string(),
             },
         );

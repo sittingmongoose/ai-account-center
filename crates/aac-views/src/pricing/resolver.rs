@@ -39,52 +39,82 @@ impl Rates {
     }
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct Price {
+    first: Rates,
+    later: Vec<(i64, Rates)>,
+}
+
+impl Price {
+    pub fn one(rates: Rates) -> Price {
+        Price {
+            first: rates,
+            later: Vec::new(),
+        }
+    }
+
+    pub fn new(first: Rates, later: Vec<(i64, Rates)>) -> Price {
+        Price { first, later }
+    }
+
+    pub fn first(&self) -> Rates {
+        self.first
+    }
+
+    pub fn later(&self) -> &[(i64, Rates)] {
+        &self.later
+    }
+
+    pub fn at(&self, at_ms: i64) -> Rates {
+        self.later
+            .iter()
+            .rev()
+            .find(|(from, _)| *from <= at_ms)
+            .map_or(self.first, |(_, rates)| *rates)
+    }
+
+    pub fn changed(&self) -> bool {
+        !self.later.is_empty()
+    }
+
+    pub fn changes_between(&self, first_ms: i64, last_ms: i64) -> bool {
+        self.later
+            .iter()
+            .any(|(from, _)| *from > first_ms && *from <= last_ms)
+    }
+
+    pub fn marks(&self) -> impl Iterator<Item = (Option<i64>, Rates)> + '_ {
+        std::iter::once((None, self.first))
+            .chain(self.later.iter().map(|(from, rates)| (Some(*from), *rates)))
+    }
+}
+
 /// `ModelPricing`: rates plus the optional per-service-tier overrides.
 #[derive(Clone, Debug)]
 pub struct Pricing {
-    /// The rates of the newest segment the row carries; a lookup asks [`Pricing::rates_at`].
-    pub rates: Rates,
-    /// The row's price segments in ascending order of their moments, the endless one first.
-    pub segments: Vec<(Option<i64>, Rates)>,
+    pub price: Price,
     /// `serviceTiers`, in table order.
     pub service_tiers: Option<Vec<(String, Rates)>>,
 }
 
-impl Pricing {
-    /// A price that has never changed.
-    pub fn one_price(rates: Rates) -> Pricing {
-        Pricing {
-            rates,
-            segments: vec![(None, rates)],
-            service_tiers: None,
-        }
-    }
-
-    /// The rates that hold at `at_ms`, the moment of the use the tokens belong to.
-    pub fn rates_at(&self, at_ms: i64) -> Rates {
-        super::table::holds_at(&self.segments, at_ms)
-    }
-
-    /// The segments in the shape the facts table carries them, oldest first.
-    pub fn segments_value(&self) -> Value {
-        Value::Array(
-            self.segments
-                .iter()
-                .map(|(from, rates)| match rates_value(rates) {
-                    Value::Object(mut row) => {
-                        row.insert(
-                            "at".into(),
-                            from.map_or(Value::Null, |ms| {
-                                Value::Number(serde_json::Number::from(ms))
-                            }),
-                        );
-                        Value::Object(row)
-                    }
-                    _ => unreachable!("rates_value builds an object"),
-                })
-                .collect(),
-        )
-    }
+pub fn marks_value(price: &Price) -> Value {
+    Value::Array(
+        price
+            .marks()
+            .map(|(from, rates)| match rates_value(&rates) {
+                Value::Object(mut row) => {
+                    row.insert(
+                        "at".into(),
+                        from.map_or(Value::Null, |ms| {
+                            Value::Number(serde_json::Number::from(ms))
+                        }),
+                    );
+                    Value::Object(row)
+                }
+                _ => unreachable!("rates_value builds an object"),
+            })
+            .collect(),
+    )
 }
 
 /// Which table supplied the rates.
@@ -156,8 +186,8 @@ fn rates_value(rates: &Rates) -> Value {
 
 impl Pricing {
     /// The pricing object in the field order the TS table writes.
-    pub fn to_value(&self) -> Value {
-        let mut value = match rates_value(&self.rates) {
+    pub fn to_value(&self, at_ms: i64) -> Value {
+        let mut value = match rates_value(&self.price.at(at_ms)) {
             Value::Object(value) => value,
             _ => unreachable!("rates_value builds an object"),
         };
@@ -174,9 +204,9 @@ impl Pricing {
 
 impl Resolution {
     /// `{pricing, source}` as `getModelPricingWithSource` returns it.
-    pub fn to_value(&self) -> Value {
+    pub fn to_value(&self, at_ms: i64) -> Value {
         let mut value = Map::new();
-        value.insert("pricing".into(), self.pricing.to_value());
+        value.insert("pricing".into(), self.pricing.to_value(at_ms));
         value.insert(
             "source".into(),
             Value::String(self.source.as_str().to_owned()),
@@ -186,6 +216,26 @@ impl Resolution {
 }
 
 impl AnalyticsRates {
+    fn of(price: &Price, source: Source, at_ms: i64) -> Option<AnalyticsRates> {
+        let rates = price.at(at_ms);
+        let row = AnalyticsRates {
+            input_per_million: rates.input_per_million,
+            output_per_million: rates.output_per_million,
+            cache_creation_per_million: rates.cache_creation_per_million,
+            cache_read_per_million: rates.cache_read_per_million,
+            source: source.as_str().to_owned(),
+        };
+        [
+            row.input_per_million,
+            row.output_per_million,
+            row.cache_creation_per_million,
+            row.cache_read_per_million,
+        ]
+        .iter()
+        .all(|rate| rate.is_finite() && *rate >= 0.0)
+        .then_some(row)
+    }
+
     /// The 5-field row `defaultAccountAnalyticsPricing` returns.
     pub fn to_value(&self) -> Value {
         let mut value = Map::new();
@@ -205,12 +255,15 @@ impl AnalyticsRates {
 }
 
 fn unknown_model_pricing() -> Pricing {
-    Pricing::one_price(Rates {
-        input_per_million: 3.0,
-        output_per_million: 15.0,
-        cache_creation_per_million: 3.75,
-        cache_read_per_million: 0.3,
-    })
+    Pricing {
+        price: Price::one(Rates {
+            input_per_million: 3.0,
+            output_per_million: 15.0,
+            cache_creation_per_million: 3.75,
+            cache_read_per_million: 0.3,
+        }),
+        service_tiers: None,
+    }
 }
 
 /// `stripProviderPrefix` (`model-pricing.ts`): everything after the first `/`.
@@ -392,8 +445,7 @@ fn apply_service_tier(pricing: Pricing, tier: Option<&str>) -> Pricing {
             .map(|(_, rates)| *rates)
     }) {
         Some(rates) => Pricing {
-            rates,
-            segments: pricing.segments,
+            price: Price::one(rates),
             service_tiers: pricing.service_tiers,
         },
         None => pricing,
@@ -404,25 +456,20 @@ struct ModelsDevMatch {
     rates: Rates,
 }
 
-/// A row models.dev carries: that list holds only the newest price, so a row that states the
-/// newest price of a table row carrying dated prices is that price and holds from its moment;
-/// before it the table's earlier price holds. Any other row is a reseller's own price, which the
-/// table does not date and which therefore holds at every moment.
-fn models_dev_resolution(table: &Table, model: &str, dev: Rates, at: i64) -> Resolution {
+fn models_dev_resolution(table: &Table, model: &str, dev: Rates) -> Resolution {
     if let Some(row) = ccs_static_pricing(table, model)
-        && let Some(rates) = super::table::dated_price_of(&row, dev, at)
+        && super::table::states_a_dated_price(&row, dev)
     {
         return Resolution {
-            pricing: Pricing {
-                rates,
-                segments: row.segments,
-                service_tiers: row.service_tiers,
-            },
+            pricing: row,
             source: Source::Builtin,
         };
     }
     Resolution {
-        pricing: Pricing::one_price(dev),
+        pricing: Pricing {
+            price: Price::one(dev),
+            service_tiers: None,
+        },
         source: Source::ModelsDev,
     }
 }
@@ -431,7 +478,7 @@ fn models_dev_resolution(table: &Table, model: &str, dev: Rates, at: i64) -> Res
 /// file's identity) exactly as `getCachedModelsDevRegistry` does.
 pub struct Resolver {
     cache: RegistryCache,
-    analytics_memo: HashMap<String, Option<AnalyticsRates>>,
+    analytics_memo: HashMap<String, Option<(Price, Source)>>,
 }
 
 impl Resolver {
@@ -472,13 +519,7 @@ impl Resolver {
         found.map(|(_, _, rates)| ModelsDevMatch { rates })
     }
 
-    fn resolve_base_pricing(&mut self, model: &str, provider: Option<&str>, at: i64) -> Resolution {
-        let mut resolution = self.pick_base_pricing(model, provider, at);
-        resolution.pricing.rates = resolution.pricing.rates_at(at);
-        resolution
-    }
-
-    fn pick_base_pricing(&mut self, model: &str, provider: Option<&str>, at: i64) -> Resolution {
+    fn resolve_base_pricing(&mut self, model: &str, provider: Option<&str>) -> Resolution {
         let table = Table::get();
         if has_provider_context(model, provider) {
             if let Some(pricing) = ccs_policy_override_pricing(table, model) {
@@ -491,7 +532,7 @@ impl Resolver {
                 && (!found.rates.all_zero()
                     || ccs_static_pricing(table, model).is_none_or(|maker| maker.rates.all_zero()))
             {
-                return models_dev_resolution(table, model, found.rates, at);
+                return models_dev_resolution(table, model, found.rates);
             }
         }
         if let Some(pricing) = ccs_static_pricing(table, model) {
@@ -501,7 +542,7 @@ impl Resolver {
             };
         }
         if let Some(found) = self.resolve_models_dev(model, provider) {
-            return models_dev_resolution(table, model, found.rates, at);
+            return models_dev_resolution(table, model, found.rates);
         }
         for candidate in lookup_candidates(model) {
             for (key, pricing) in table.normalized_entries() {
@@ -525,9 +566,8 @@ impl Resolver {
         model: &str,
         provider: Option<&str>,
         service_tier: Option<&str>,
-        at: i64,
     ) -> Resolution {
-        let resolved = self.resolve_base_pricing(model, provider, at);
+        let resolved = self.resolve_base_pricing(model, provider);
         Resolution {
             pricing: apply_service_tier(resolved.pricing, service_tier),
             source: resolved.source,
@@ -542,23 +582,8 @@ impl Resolver {
         provider: Option<&str>,
         at: i64,
     ) -> Option<AnalyticsRates> {
-        let resolution = self.get_model_pricing_with_source(model, provider, None, at);
-        let rates = AnalyticsRates {
-            input_per_million: resolution.pricing.rates.input_per_million,
-            output_per_million: resolution.pricing.rates.output_per_million,
-            cache_creation_per_million: resolution.pricing.rates.cache_creation_per_million,
-            cache_read_per_million: resolution.pricing.rates.cache_read_per_million,
-            source: resolution.source.as_str().to_owned(),
-        };
-        [
-            rates.input_per_million,
-            rates.output_per_million,
-            rates.cache_creation_per_million,
-            rates.cache_read_per_million,
-        ]
-        .iter()
-        .all(|rate| rate.is_finite() && *rate >= 0.0)
-        .then_some(rates)
+        let resolution = self.get_model_pricing_with_source(model, provider, None);
+        AnalyticsRates::of(&resolution.pricing.price, resolution.source, at)
     }
 
     /// `memoiseAccountAnalyticsPricing(defaultAccountAnalyticsPricing)`: per `provider\0model`
@@ -569,26 +594,23 @@ impl Resolver {
         provider: Option<&str>,
         at: i64,
     ) -> Option<AnalyticsRates> {
-        let key = format!("{}\0{model}\0{at}", provider.unwrap_or(""));
+        let key = format!("{}\0{model}", provider.unwrap_or(""));
         if !self.analytics_memo.contains_key(&key) {
             if self.analytics_memo.len() >= 4096 {
                 self.analytics_memo.clear();
             }
-            let value = self.default_account_analytics_pricing(model, provider, at);
-            self.analytics_memo.insert(key.clone(), value);
+            let found = self.get_model_pricing_with_source(model, provider, None);
+            self.analytics_memo
+                .insert(key.clone(), Some((found.pricing.price, found.source)));
         }
-        self.analytics_memo.get(&key).cloned().flatten()
+        let (price, source) = self.analytics_memo.get(&key).cloned().flatten()?;
+        AnalyticsRates::of(&price, source, at)
     }
 
     /// The pricing facts table the owned Analytics read consumes: `model\0route` → the analytics
     /// rates row (or null), built over the store dictionary's models and routes the way
     /// `rust-analytics-owned-input.ts` forwards them today.
-    pub fn facts_table(
-        &mut self,
-        models: &[String],
-        routes: &[String],
-        at: i64,
-    ) -> Map<String, Value> {
+    pub fn facts_table(&mut self, models: &[String], routes: &[String]) -> Map<String, Value> {
         let mut table = Map::new();
         for model in models {
             for route in routes
@@ -597,8 +619,9 @@ impl Resolver {
                 .chain(std::iter::once(None))
             {
                 let key = format!("{model}\0{}", route.unwrap_or(""));
-                let resolved = self.get_model_pricing_with_source(model, route, None, at);
-                let rates = resolved.pricing.rates;
+                let resolved = self.get_model_pricing_with_source(model, route, None);
+                let price = &resolved.pricing.price;
+                let rates = price.first();
                 let mut value = AnalyticsRates {
                     input_per_million: rates.input_per_million,
                     output_per_million: rates.output_per_million,
@@ -607,10 +630,10 @@ impl Resolver {
                     source: resolved.source.as_str().to_owned(),
                 }
                 .to_value();
-                if resolved.pricing.segments.len() > 1
+                if price.changed()
                     && let Value::Object(row) = &mut value
                 {
-                    row.insert("holdsFrom".into(), resolved.pricing.segments_value());
+                    row.insert("holdsFrom".into(), marks_value(price));
                 }
                 table.insert(key, value);
             }
@@ -628,9 +651,10 @@ impl Resolver {
         at: i64,
     ) -> f64 {
         let rates = self
-            .get_model_pricing_with_source(model, provider, service_tier, at)
+            .get_model_pricing_with_source(model, provider, service_tier)
             .pricing
-            .rates;
+            .price
+            .at(at);
         (usage[0] / 1_000_000.0) * rates.input_per_million
             + (usage[1] / 1_000_000.0) * rates.output_per_million
             + (usage[2] / 1_000_000.0) * rates.cache_creation_per_million
@@ -694,19 +718,19 @@ mod tests {
         let mut resolver = cacheless();
         assert_eq!(
             resolver
-                .get_model_pricing_with_source("claude-sonnet-4-5", None, None, DECEMBER)
+                .get_model_pricing_with_source("claude-sonnet-4-5", None, None)
                 .source,
             Source::Builtin
         );
         assert_eq!(
             resolver
-                .get_model_pricing_with_source("claude-sonnet-4-5", Some(""), None, DECEMBER)
+                .get_model_pricing_with_source("claude-sonnet-4-5", Some(""), None)
                 .source,
             Source::Builtin
         );
         assert_eq!(
             resolver
-                .get_model_pricing_with_source("anthropic/claude-sonnet-4-5", None, None, DECEMBER)
+                .get_model_pricing_with_source("anthropic/claude-sonnet-4-5", None, None)
                 .source,
             Source::Builtin
         );
@@ -803,8 +827,8 @@ mod tests {
         cases
             .iter()
             .filter_map(|(model, route, expected)| {
-                let found = resolver.get_model_pricing_with_source(model, *route, None, DECEMBER);
-                let rates = found.pricing.rates;
+                let found = resolver.get_model_pricing_with_source(model, *route, None);
+                let rates = found.pricing.price.at(DECEMBER);
                 let got = [
                     rates.input_per_million,
                     rates.output_per_million,
@@ -916,9 +940,8 @@ mod tests {
             ("union-alpha", "zai-coding-plan"),
             ("hungerg-free", "opencode-go"),
         ] {
-            let found =
-                resolver.get_model_pricing_with_source(model, Some(provider), None, DECEMBER);
-            assert!(found.pricing.rates.all_zero(), "{model}: {found:?}");
+            let found = resolver.get_model_pricing_with_source(model, Some(provider), None);
+            assert!(found.pricing.price.first().all_zero(), "{model}: {found:?}");
             assert_eq!(found.source, Source::ModelsDev, "{model}");
         }
     }
@@ -935,13 +958,9 @@ mod tests {
         );
     }
 
-    /// 2027-01-01T08:00:00Z, the moment Gemini 3.8 Flash doubles, and the hour before it: 23:00
-    /// Pacific on December 31, the last hour at the old price.
     const FLASH_DAY: i64 = 1_798_790_400_000;
     const LAST_OLD_HOUR: i64 = 1_798_786_800_000;
-    /// 2027-01-31T08:00:00Z, the moment SWE-2.1 goes to list.
     const SWE_DAY: i64 = 1_801_382_400_000;
-    /// 2026-12-01T08:00:00Z, the moment Gemini 4 Argon's introductory price ended.
     const ARGON_DAY: i64 = 1_796_112_000_000;
 
     fn named(rates: Rates) -> [f64; 4] {
@@ -992,9 +1011,9 @@ mod tests {
             "gemini-3.8-flash".to_owned(),
             "claude-sonnet-4-6".to_owned(),
         ];
-        let facts = resolver.facts_table(&models, &[], FLASH_DAY);
+        let facts = resolver.facts_table(&models, &[]);
         let flash = &facts["gemini-3.8-flash\u{0}"];
-        assert_eq!(flash["inputPerMillion"], 1.5);
+        assert_eq!(flash["inputPerMillion"], 0.75);
         let segments = flash["holdsFrom"].as_array().expect("the row's segments");
         assert_eq!(segments.len(), 2);
         assert!(segments[0]["at"].is_null());
@@ -1029,13 +1048,15 @@ mod tests {
                 FLASH_DAY
             };
             let old = resolver
-                .get_model_pricing_with_source(model, None, None, moment - 3_600_000)
+                .get_model_pricing_with_source(model, None, None)
                 .pricing
-                .rates;
+                .price
+                .at(moment - 3_600_000);
             let new = resolver
-                .get_model_pricing_with_source(model, None, None, moment)
+                .get_model_pricing_with_source(model, None, None)
                 .pricing
-                .rates;
+                .price
+                .at(moment);
             assert_eq!(named(old), before, "{model} before");
             assert_eq!(named(new), after, "{model} after");
         }
@@ -1069,7 +1090,7 @@ mod tests {
     }
 
     #[test]
-    fn a_models_dev_row_that_states_the_newest_price_holds_from_its_day() {
+    fn a_models_dev_row_that_states_a_price_the_table_dates_reads_the_table() {
         let (_root, mut resolver) = over_priced_rows(&[
             (
                 "google",
@@ -1079,47 +1100,58 @@ mod tests {
                 ],
             ),
             (
+                "a-lagging-maker",
+                &[
+                    ("gemini-3.8-flash", 0.75, 3.75),
+                    ("gemini-4-argon", 2.0, 10.0),
+                ],
+            ),
+            (
                 "a-reseller",
                 &[("gemini-3.8-flash", 1.05, 5.25), ("gpt-5.5", 4.0, 20.0)],
             ),
         ]);
-        let december = resolver
-            .get_model_pricing_with_source("gemini-3.8-flash", Some("google"), None, DECEMBER)
-            .pricing
-            .rates;
-        assert_eq!(december.input_per_million, 0.75);
-        let january = resolver
-            .get_model_pricing_with_source("gemini-3.8-flash", Some("google"), None, FLASH_DAY)
-            .pricing
-            .rates;
-        assert_eq!(january.input_per_million, 1.5);
-        let november = resolver
-            .get_model_pricing_with_source(
-                "gemini-4-argon",
-                Some("google"),
-                None,
-                DECEMBER - 21 * 86_400_000,
-            )
-            .pricing
-            .rates;
-        assert_eq!(november.input_per_million, 2.0);
-        let december_argon = resolver
-            .get_model_pricing_with_source("gemini-4-argon", Some("google"), None, DECEMBER)
-            .pricing
-            .rates;
-        assert_eq!(december_argon.input_per_million, 4.0);
+        for (route, moment, input) in [
+            ("google", DECEMBER, 0.75),
+            ("google", FLASH_DAY, 1.5),
+            ("a-lagging-maker", DECEMBER, 0.75),
+            ("a-lagging-maker", FLASH_DAY, 1.5),
+            ("a-lagging-maker", FLASH_DAY + 90 * 86_400_000, 1.5),
+        ] {
+            let found =
+                resolver.get_model_pricing_with_source("gemini-3.8-flash", Some(route), None);
+            assert_eq!(
+                found.pricing.price.at(moment).input_per_million,
+                input,
+                "{route} at {moment}"
+            );
+            assert_eq!(found.source, Source::Builtin, "{route}");
+        }
+        let november = DECEMBER - 21 * 86_400_000;
+        for (route, moment, input) in [
+            ("google", november, 2.0),
+            ("google", DECEMBER, 4.0),
+            ("a-lagging-maker", november, 2.0),
+            ("a-lagging-maker", DECEMBER, 4.0),
+        ] {
+            let found = resolver.get_model_pricing_with_source("gemini-4-argon", Some(route), None);
+            assert_eq!(
+                found.pricing.price.at(moment).input_per_million,
+                input,
+                "{route} at {moment}"
+            );
+        }
         for moment in [DECEMBER, FLASH_DAY] {
             let reseller = resolver.get_model_pricing_with_source(
                 "gemini-3.8-flash",
                 Some("a-reseller"),
                 None,
-                moment,
             );
-            assert_eq!(reseller.pricing.rates.input_per_million, 1.05);
+            assert_eq!(reseller.pricing.price.at(moment).input_per_million, 1.05);
             assert_eq!(reseller.source, Source::ModelsDev);
             let undated =
-                resolver.get_model_pricing_with_source("gpt-5.5", Some("a-reseller"), None, moment);
-            assert_eq!(undated.pricing.rates.input_per_million, 4.0);
+                resolver.get_model_pricing_with_source("gpt-5.5", Some("a-reseller"), None);
+            assert_eq!(undated.pricing.price.at(moment).input_per_million, 4.0);
             assert_eq!(undated.source, Source::ModelsDev);
         }
     }
@@ -1134,7 +1166,7 @@ mod tests {
             "grok-4.8",
             "a-model-nobody-lists",
         ] {
-            let found = resolver.get_model_pricing_with_source(model, None, None, DECEMBER);
+            let found = resolver.get_model_pricing_with_source(model, None, None);
             assert_eq!(found.source, Source::Fallback, "{model}");
         }
         assert_eq!(

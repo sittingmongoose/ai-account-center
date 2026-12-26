@@ -1,4 +1,4 @@
-use aac_store::collect::{self, Pricing, PricingResolution, Rates};
+use aac_store::collect::{self, Price, Pricing, PricingResolution, Rates};
 use aac_store::scan_row::{Interner, ScanRow, with_interner};
 use serde_json::{Value, json};
 use std::alloc::{GlobalAlloc, Layout, System};
@@ -108,14 +108,14 @@ struct AsTyped {
 
 struct Flat;
 impl Pricing for Flat {
-    fn resolve(&self, _model: &str, _provider: Option<&str>, _at: i64) -> PricingResolution {
+    fn resolve(&self, _model: &str, _provider: Option<&str>) -> PricingResolution {
         PricingResolution {
-            rates: Rates {
+            price: Price::one(Rates {
                 input: 3.0,
                 output: 15.0,
                 cache_creation: 3.75,
                 cache_read: 0.3,
-            },
+            }),
             source: "models.dev".into(),
         }
     }

@@ -149,10 +149,9 @@ fn lookups_are_byte_equal() {
             &case.model,
             case.provider.as_deref(),
             case.service_tier.as_deref(),
-            CORPUS_MOMENT,
         );
         assert_eq!(
-            text(&resolution.to_value()),
+            text(&resolution.to_value(CORPUS_MOMENT)),
             case.resolution,
             "{}: resolution",
             case.name
@@ -252,7 +251,7 @@ fn facts_tables_are_byte_equal() {
         let root = tempfile::tempdir().expect("tempdir");
         install_fixture(&corpus, root.path(), &Some(case.fixture.clone()), 123.0);
         let mut resolver = Resolver::over(root.path().join("models-dev-registry-cache.json"));
-        let table = resolver.facts_table(&case.models, &case.routes, CORPUS_MOMENT);
+        let table = resolver.facts_table(&case.models, &case.routes);
         assert_eq!(text(&Value::Object(table)), case.table, "{}", case.name);
     }
 }

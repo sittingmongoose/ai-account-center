@@ -2,7 +2,7 @@ use std::sync::OnceLock;
 
 use serde_json::{Map, Value};
 
-use super::resolver::{Pricing, Rates, normalize_model_name};
+use super::resolver::{Price, Pricing, Rates, normalize_model_name};
 
 const DATA: &str = include_str!("data.json");
 
@@ -19,55 +19,37 @@ fn rates_of(row: &Value) -> Option<Rates> {
     })
 }
 
-/// The price that holds at `at_ms` over a row's segments, in ascending order of their moments: a
-/// segment holds from its moment until the next one, and the segment with no moment holds before
-/// all of them.
-pub fn holds_at(segments: &[(Option<i64>, Rates)], at_ms: i64) -> Rates {
-    let none = Rates {
-        input_per_million: 0.0,
-        output_per_million: 0.0,
-        cache_creation_per_million: 0.0,
-        cache_read_per_million: 0.0,
-    };
-    let mut chosen = segments.first().map_or(none, |(_, rates)| *rates);
-    for (from, rates) in segments {
-        if from.is_none_or(|from| from <= at_ms) {
-            chosen = *rates;
-        }
-    }
-    chosen
+fn stated_rates(row: &Value) -> Rates {
+    rates_of(row).unwrap_or_else(|| panic!("a priced row states its four rates: {row}"))
 }
 
-/// The price that holds at `at_ms` when a models.dev row states the newest price of a table row
-/// that carries dated prices: models.dev holds only the newest price, so a row whose input and
-/// output are that price is it, and it holds from its moment; before it the earlier price holds.
-/// A models.dev row with other numbers is a reseller's own price and is left alone.
-pub fn dated_price_of(row: &Pricing, dev: Rates, at_ms: i64) -> Option<Rates> {
-    let newest = row.segments.last()?.1;
-    (row.segments.len() > 1
-        && newest.input_per_million == dev.input_per_million
-        && newest.output_per_million == dev.output_per_million)
-        .then(|| row.rates_at(at_ms))
+pub fn states_a_dated_price(row: &Pricing, dev: Rates) -> bool {
+    row.price.changed()
+        && row.price.marks().any(|(_, rates)| {
+            rates.input_per_million == dev.input_per_million
+                && rates.output_per_million == dev.output_per_million
+        })
 }
 
 fn dated_rates(row: &Value) -> Vec<(i64, Rates)> {
-    let mut dated: Vec<(i64, Rates)> = row
-        .get("ratesFrom")
-        .and_then(Value::as_array)
-        .map(|entries| {
-            entries
-                .iter()
-                .filter_map(|entry| {
-                    let from = entry
-                        .get("from")
-                        .and_then(Value::as_str)
-                        .and_then(aac_num::ecma::parse_instant)?;
-                    Some((from, rates_of(entry)?))
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-    dated.sort_by_key(|(from, _)| *from);
+    let Some(entries) = row.get("ratesFrom").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    let mut dated = Vec::with_capacity(entries.len());
+    let mut previous = i64::MIN;
+    for entry in entries {
+        let from = entry
+            .get("from")
+            .and_then(Value::as_str)
+            .and_then(aac_num::ecma::parse_instant)
+            .unwrap_or_else(|| panic!("a dated price states the instant it holds from: {entry}"));
+        assert!(
+            from > previous,
+            "the dated prices come in order, each moment once: {entry}"
+        );
+        previous = from;
+        dated.push((from, stated_rates(entry)));
+    }
     dated
 }
 
@@ -79,8 +61,10 @@ pub struct Table {
     aliases: Map<String, Value>,
 }
 
-fn parse_pricing(value: &Value) -> Option<Pricing> {
-    let row = value.as_object()?;
+fn parse_pricing(value: &Value) -> Pricing {
+    let row = value
+        .as_object()
+        .unwrap_or_else(|| panic!("a priced row is an object: {value}"));
     let service_tiers = row
         .get("serviceTiers")
         .and_then(Value::as_object)
@@ -90,19 +74,10 @@ fn parse_pricing(value: &Value) -> Option<Pricing> {
                 .filter_map(|(name, rates)| Some((name.clone(), rates_of(rates)?)))
                 .collect::<Vec<(String, Rates)>>()
         });
-    let base = rates_of(value)?;
-    let mut segments = vec![(None, base)];
-    segments.extend(
-        dated_rates(value)
-            .into_iter()
-            .map(|(from, rates)| (Some(from), rates)),
-    );
-    let latest = segments.last().map_or(base, |(_, rates)| *rates);
-    Some(Pricing {
-        rates: latest,
-        segments,
+    Pricing {
+        price: Price::new(stated_rates(value), dated_rates(value)),
         service_tiers,
-    })
+    }
 }
 
 fn js_assign<V>(map: &mut Vec<(String, V)>, key: String, value: V) {
@@ -121,7 +96,7 @@ impl Table {
             .expect("table registry");
         let entries: Vec<(String, Pricing)> = registry
             .iter()
-            .filter_map(|(key, value)| parse_pricing(value).map(|pricing| (key.clone(), pricing)))
+            .map(|(key, value)| (key.clone(), parse_pricing(value)))
             .collect();
         let mut normalized = Vec::with_capacity(entries.len());
         for (key, pricing) in &entries {
@@ -185,8 +160,6 @@ pub fn known_table_models() -> Vec<String> {
 mod tests {
     use super::*;
 
-    /// The moments the table's three dated rows hold from: Pacific midnight of the day each maker
-    /// names, written as instants.
     const FLASH_DAY: i64 = 1_798_790_400_000;
     const SWE_DAY: i64 = 1_801_382_400_000;
     const ARGON_DAY: i64 = 1_796_112_000_000;
@@ -195,13 +168,22 @@ mod tests {
 
     fn at(name: &str, at_ms: i64) -> [f64; 4] {
         let row = Table::get().direct(name).expect("a table row");
-        let rates = row.rates_at(at_ms);
+        let rates = row.price.at(at_ms);
         [
             rates.input_per_million,
             rates.output_per_million,
             rates.cache_creation_per_million,
             rates.cache_read_per_million,
         ]
+    }
+
+    fn rates(input: f64, output: f64) -> Rates {
+        Rates {
+            input_per_million: input,
+            output_per_million: output,
+            cache_creation_per_million: 0.0,
+            cache_read_per_million: 0.0,
+        }
     }
 
     #[test]
@@ -229,54 +211,48 @@ mod tests {
     }
 
     #[test]
-    fn the_dated_rows_carry_their_segments_oldest_first() {
+    fn a_models_dev_row_is_the_makers_when_it_states_a_price_the_table_dates() {
         let flash = Table::get().direct("gemini-3.8-flash").expect("row");
-        assert_eq!(flash.segments.len(), 2);
-        assert_eq!(flash.segments[0].0, None);
-        assert_eq!(flash.segments[0].1.input_per_million, 0.75);
-        assert_eq!(flash.segments[1].0, Some(FLASH_DAY));
-        assert_eq!(flash.segments[1].1.input_per_million, 1.5);
-        assert_eq!(flash.rates.input_per_million, 1.5);
+        assert!(states_a_dated_price(flash, rates(1.5, 7.5)));
+        assert!(states_a_dated_price(flash, rates(0.75, 3.75)));
+        assert!(!states_a_dated_price(flash, rates(1.05, 5.25)));
         let plain = Table::get().direct("claude-sonnet-4-6").expect("row");
-        assert_eq!(plain.segments.len(), 1);
+        assert!(!states_a_dated_price(plain, rates(3.0, 15.0)));
     }
 
     #[test]
-    fn a_models_dev_row_is_dated_when_it_states_the_newest_price() {
-        let flash = Table::get().direct("gemini-3.8-flash").expect("row");
-        let newest = Rates {
-            input_per_million: 1.5,
-            output_per_million: 7.5,
-            cache_creation_per_million: 0.0,
-            cache_read_per_million: 0.15,
-        };
-        assert_eq!(
-            dated_price_of(flash, newest, FLASH_DAY - 1).map(|rates| rates.input_per_million),
-            Some(0.75)
-        );
-        assert_eq!(
-            dated_price_of(flash, newest, FLASH_DAY).map(|rates| rates.input_per_million),
-            Some(1.5)
-        );
+    fn every_dated_entry_in_the_file_is_in_its_row() {
+        let data: Value = serde_json::from_str(DATA).expect("the generated file parses");
+        let registry = data["registry"].as_object().expect("the registry");
+        let mut dated = 0;
+        for (key, value) in registry {
+            let row = Table::get().direct(key).expect("every row is in the table");
+            let entries = value
+                .get("ratesFrom")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            assert_eq!(row.price.later().len(), entries.len(), "{key}");
+            for (index, entry) in entries.iter().enumerate() {
+                let from = entry["from"]
+                    .as_str()
+                    .and_then(aac_num::ecma::parse_instant)
+                    .expect("a stated moment");
+                assert_eq!(row.price.later()[index].0, from, "{key}");
+                assert_eq!(row.price.later()[index].1, stated_rates(entry), "{key}");
+                dated += 1;
+            }
+        }
+        assert_eq!(dated, 3, "the table dates three prices, each one moment");
     }
 
     #[test]
-    fn a_models_dev_row_with_its_own_price_is_left_alone() {
+    fn the_dated_rows_carry_their_moments_in_order() {
         let flash = Table::get().direct("gemini-3.8-flash").expect("row");
-        let reseller = Rates {
-            input_per_million: 1.05,
-            output_per_million: 5.25,
-            cache_creation_per_million: 0.0,
-            cache_read_per_million: 0.105,
-        };
-        assert!(dated_price_of(flash, reseller, FLASH_DAY).is_none());
+        assert_eq!(flash.price.later(), [(FLASH_DAY, rates(1.5, 7.5))]);
+        assert_eq!(flash.price.first().input_per_million, 0.75);
         let plain = Table::get().direct("claude-sonnet-4-6").expect("row");
-        let newest = Rates {
-            input_per_million: 1.5,
-            output_per_million: 7.5,
-            cache_creation_per_million: 0.0,
-            cache_read_per_million: 0.15,
-        };
-        assert!(dated_price_of(plain, newest, FLASH_DAY).is_none());
+        assert!(plain.price.later().is_empty());
+        assert!(!plain.price.changed());
     }
 }

@@ -13,14 +13,14 @@ const KIND_BACKFILL: &str = "backfill";
 pub struct Unpriced;
 
 impl Pricing for Unpriced {
-    fn resolve(&self, _model: &str, _provider: Option<&str>, _at: i64) -> PricingResolution {
+    fn resolve(&self, _model: &str, _provider: Option<&str>) -> PricingResolution {
         PricingResolution {
-            rates: Rates {
+            price: crate::collect::Price::one(Rates {
                 input: 0.0,
                 output: 0.0,
                 cache_creation: 0.0,
                 cache_read: 0.0,
-            },
+            }),
             source: "fallback".into(),
         }
     }

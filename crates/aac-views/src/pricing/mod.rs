@@ -21,5 +21,5 @@ pub use models_dev::{
     MODELS_DEV_API_URL, RegistryCache, RegistryRefresh, cache_path, normalize_cache_payload,
     normalize_registry_payload, refresh_models_dev_registry,
 };
-pub use resolver::{AnalyticsRates, Pricing, Rates, Resolution, Resolver, Source};
+pub use resolver::{AnalyticsRates, Price, Pricing, Rates, Resolution, Resolver, Source};
 pub use table::known_table_models;

@@ -1014,20 +1014,20 @@ fn reimport_backfills_open_and_closed_days_without_changing_cells_and_replays() 
 
 #[test]
 fn scanner_messages_sum_to_their_hour_cells() {
-    use aac_store::collect::{self, Pricing, PricingResolution, Rates};
+    use aac_store::collect::{self, Price, Pricing, PricingResolution, Rates};
     use aac_store::report;
     use aac_store::scan_row::{Interner, ScanMessage, ScanRow};
 
     struct Flat;
     impl Pricing for Flat {
-        fn resolve(&self, _model: &str, _provider: Option<&str>, _at: i64) -> PricingResolution {
+        fn resolve(&self, _model: &str, _provider: Option<&str>) -> PricingResolution {
             PricingResolution {
-                rates: Rates {
+                price: Price::one(Rates {
                     input: 1.0,
                     output: 2.0,
                     cache_creation: 3.0,
                     cache_read: 0.5,
-                },
+                }),
                 source: "test".into(),
             }
         }

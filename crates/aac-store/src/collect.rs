@@ -96,16 +96,53 @@ pub struct Rates {
     pub cache_read: f64,
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct Price {
+    first: Rates,
+    later: Vec<(i64, Rates)>,
+}
+
+impl Price {
+    pub fn one(rates: Rates) -> Price {
+        Price {
+            first: rates,
+            later: Vec::new(),
+        }
+    }
+
+    pub fn new(first: Rates, later: Vec<(i64, Rates)>) -> Price {
+        Price { first, later }
+    }
+
+    pub fn first(&self) -> Rates {
+        self.first
+    }
+
+    pub fn later(&self) -> &[(i64, Rates)] {
+        &self.later
+    }
+
+    pub fn at(&self, at: i64) -> Rates {
+        self.later
+            .iter()
+            .rev()
+            .find(|(from, _)| *from <= at)
+            .map_or(self.first, |(_, rates)| *rates)
+    }
+
+    pub fn changed(&self) -> bool {
+        !self.later.is_empty()
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct PricingResolution {
-    pub rates: Rates,
+    pub price: Price,
     pub source: String,
 }
 
-pub type PriceLookup = (String, Option<String>, i64);
-
 pub trait Pricing {
-    fn resolve(&self, model: &str, provider: Option<&str>, at: i64) -> PricingResolution;
+    fn resolve(&self, model: &str, provider: Option<&str>) -> PricingResolution;
 }
 
 fn label(value: &str, max_bytes: usize) -> String {
@@ -307,15 +344,15 @@ fn assemble_cells<T>(
             }
         }
     }
-    let mut resolved: HashMap<(usize, i64), PricingResolution> = HashMap::new();
+    let mut resolved: HashMap<usize, PricingResolution> = HashMap::new();
     let mut cells = Vec::new();
     for slot in order {
         let (route, model_raw) = &routes[slot.route];
-        let resolution = resolved.entry((slot.route, slot.hour_ms)).or_insert_with(|| {
+        let resolution = resolved.entry(slot.route).or_insert_with(|| {
             let provider = if route.is_empty() { None } else { Some(route.as_str()) };
-            pricing.resolve(model_raw, provider, slot.hour_ms)
+            pricing.resolve(model_raw, provider)
         });
-        let listed = listed(slot.unlogged, resolution.rates);
+        let listed = listed(slot.unlogged, resolution.price.at(slot.hour_ms));
         if slot.tokens.iter().sum::<u64>() == 0 && slot.logged == 0.0 {
             continue;
         }
@@ -419,6 +456,7 @@ fn unlogged_by_hour(
     rows: &[&ScanRow],
     srows: &[&ScanRow],
     pricing: &dyn Pricing,
+    resolved: &mut HashMap<(Option<String>, Arc<str>), PricingResolution>,
     by_hour: &mut HashMap<(String, (Option<String>, Arc<str>)), PricedHours>,
 ) {
     let mut legacy_sessions: HashMap<&str, Option<&str>> = HashMap::new();
@@ -438,7 +476,7 @@ fn unlogged_by_hour(
         }
     }
     let mut hours: HashMap<&str, Option<i64>> = HashMap::new();
-    let mut resolved: HashMap<((Option<String>, Arc<str>), i64), PricingResolution> = HashMap::new();
+    let mut dated: HashMap<(&str, &str, Option<&str>), Option<(Option<String>, Arc<str>)>> = HashMap::new();
     for row in rows {
         if known_cost(row) {
             continue;
@@ -455,28 +493,36 @@ fn unlogged_by_hour(
         let Some(at) = at else {
             continue;
         };
-        let provider = scan_provider(&row.kind, Some(&row.model), row.provider.as_deref());
-        let provider = normalize_provider(Some(routing(row, &provider)));
-        let key = (provider, Arc::clone(&row.model));
-        let resolution = resolved
-            .entry((key.clone(), at))
-            .or_insert_with(|| pricing.resolve(&row.model, key.0.as_deref(), at))
-            .clone();
+        let Some(key) = dated
+            .entry((&row.kind, &row.model, row.provider.as_deref()))
+            .or_insert_with(|| {
+                let provider = scan_provider(&row.kind, Some(&row.model), row.provider.as_deref());
+                let provider = normalize_provider(Some(routing(row, &provider)));
+                let key: (Option<String>, Arc<str>) = (provider, Arc::clone(&row.model));
+                resolved
+                    .entry(key.clone())
+                    .or_insert_with(|| pricing.resolve(&row.model, key.0.as_deref()))
+                    .price
+                    .changed()
+                    .then_some(key)
+            })
+            .clone()
+        else {
+            continue;
+        };
+        let rates = resolved
+            .get(&key)
+            .expect("the hour's model was just resolved")
+            .price
+            .at(at);
         let tokens = entry_tokens(row).map(|value| value as f64);
-        let rates = [
-            resolution.rates.input,
-            resolution.rates.output,
-            resolution.rates.cache_creation,
-            resolution.rates.cache_read,
-        ];
         let priced = by_hour.entry((session.to_owned(), key)).or_default();
-        for (((weight, sum), tokens), rate) in priced
-            .weights
-            .iter_mut()
-            .zip(priced.rates.iter_mut())
-            .zip(tokens)
-            .zip(rates)
-        {
+        for (((weight, sum), tokens), rate) in priced.weights.iter_mut().zip(priced.rates.iter_mut()).zip(tokens).zip([
+            rates.input,
+            rates.output,
+            rates.cache_creation,
+            rates.cache_read,
+        ]) {
             *weight += tokens;
             *sum += tokens * rate;
         }
@@ -499,7 +545,8 @@ fn sessions_from_rows(rows: &[&ScanRow], srows: &[&ScanRow], pricing: &dyn Prici
 
 fn each_session(rows: &[&ScanRow], srows: &[&ScanRow], pricing: &dyn Pricing, mut each: impl FnMut(Value)) {
     let mut by_hour: HashMap<(String, (Option<String>, Arc<str>)), PricedHours> = HashMap::new();
-    unlogged_by_hour(rows, srows, pricing, &mut by_hour);
+    let mut resolved: HashMap<(Option<String>, Arc<str>), PricingResolution> = HashMap::new();
+    unlogged_by_hour(rows, srows, pricing, &mut resolved, &mut by_hour);
     let mut order: Vec<SessionBucket> = Vec::new();
     let mut ids: Vec<&str> = Vec::new();
     let mut sessions: HashMap<&str, usize> = HashMap::new();
@@ -562,7 +609,6 @@ fn each_session(rows: &[&ScanRow], srows: &[&ScanRow], pricing: &dyn Pricing, mu
             }
         }
     }
-    let mut resolved: HashMap<((Option<String>, Arc<str>), i64), PricingResolution> = HashMap::new();
     let mut sorted: Vec<(String, &str, SessionBucket)> = ids
         .into_iter()
         .zip(order)
@@ -573,14 +619,14 @@ fn each_session(rows: &[&ScanRow], srows: &[&ScanRow], pricing: &dyn Pricing, mu
         let mut breakdowns: Vec<(f64, Value)> = Vec::new();
         for model in bucket.models {
             let (provider, name) = &model.key;
+            let resolution = resolved
+                .entry(model.key.clone())
+                .or_insert_with(|| pricing.resolve(name, provider.as_deref()));
             let hours = by_hour.get(&(session_id.to_owned(), model.key.clone()));
             let at = hours.map_or(model.last_ms, |hours| hours.last_at);
-            let resolution = resolved
-                .entry((model.key.clone(), at))
-                .or_insert_with(|| pricing.resolve(name, provider.as_deref(), at));
             let rates = match hours {
-                None => resolution.rates,
-                Some(hours) => weighted_rates(hours, resolution.rates),
+                None => resolution.price.at(at),
+                Some(hours) => weighted_rates(hours, resolution.price.at(at)),
             };
             let listed = listed(model.unlogged, rates);
             let cost = model.logged + listed;
@@ -676,7 +722,7 @@ pub fn each_report_message(
     pricing: &dyn Pricing,
     mut output: impl FnMut(crate::contract::Message),
 ) -> RefusedMessages {
-    let mut resolved: HashMap<(String, String, i64), PricingResolution> = HashMap::new();
+    let mut resolved: HashMap<(String, String), PricingResolution> = HashMap::new();
     let mut refused = RefusedMessages::default();
     for msg in msgs {
         let Some(at) = msg.at else {
@@ -716,18 +762,12 @@ pub fn each_report_message(
             route_label(Some(provider_word))
         };
         let resolution = resolved
-            .entry((route.clone(), model_raw.clone(), at))
-            .or_insert_with(|| {
-                pricing.resolve(
-                    &model_raw,
-                    if route.is_empty() { None } else { Some(route.as_str()) },
-                    at,
-                )
-            });
+            .entry((route.clone(), model_raw.clone()))
+            .or_insert_with(|| pricing.resolve(&model_raw, if route.is_empty() { None } else { Some(route.as_str()) }));
         let listed = if logged > 0.0 {
             0.0
         } else {
-            listed(tokens.map(|v| v as f64), resolution.rates)
+            listed(tokens.map(|v| v as f64), resolution.price.at(at))
         };
         let cost_usd = logged + listed;
         let fallback_usd = if resolution.source == "fallback" { listed } else { 0.0 };
@@ -790,17 +830,21 @@ mod oracle;
 mod tests {
     use super::*;
 
+    fn rates(input: f64, output: f64) -> Rates {
+        Rates {
+            input,
+            output,
+            cache_creation: 0.0,
+            cache_read: 0.0,
+        }
+    }
+
     struct FixedPricing;
 
     impl Pricing for FixedPricing {
-        fn resolve(&self, _model: &str, _provider: Option<&str>, _at: i64) -> PricingResolution {
+        fn resolve(&self, _model: &str, _provider: Option<&str>) -> PricingResolution {
             PricingResolution {
-                rates: Rates {
-                    input: 2.0,
-                    output: 0.0,
-                    cache_creation: 0.0,
-                    cache_read: 0.0,
-                },
+                price: Price::one(rates(2.0, 0.0)),
                 source: "fallback".to_owned(),
             }
         }
@@ -811,15 +855,9 @@ mod tests {
     }
 
     impl Pricing for StepChange {
-        fn resolve(&self, _model: &str, _provider: Option<&str>, at: i64) -> PricingResolution {
-            let input = if at < self.from { 1.0 } else { 2.0 };
+        fn resolve(&self, _model: &str, _provider: Option<&str>) -> PricingResolution {
             PricingResolution {
-                rates: Rates {
-                    input,
-                    output: 0.0,
-                    cache_creation: 0.0,
-                    cache_read: 0.0,
-                },
+                price: Price::new(rates(1.0, 0.0), vec![(self.from, rates(2.0, 0.0))]),
                 source: "builtin".to_owned(),
             }
         }
@@ -830,14 +868,24 @@ mod tests {
     }
 
     impl Pricing for InputOnlyStep {
-        fn resolve(&self, _model: &str, _provider: Option<&str>, at: i64) -> PricingResolution {
+        fn resolve(&self, _model: &str, _provider: Option<&str>) -> PricingResolution {
             PricingResolution {
-                rates: Rates {
-                    input: if at < self.from { 1.0 } else { 2.0 },
-                    output: 5.0,
-                    cache_creation: 0.0,
-                    cache_read: 0.0,
-                },
+                price: Price::new(rates(1.0, 5.0), vec![(self.from, rates(2.0, 5.0))]),
+                source: "builtin".to_owned(),
+            }
+        }
+    }
+
+    struct Counted {
+        calls: std::cell::Cell<usize>,
+        price: Price,
+    }
+
+    impl Pricing for Counted {
+        fn resolve(&self, _model: &str, _provider: Option<&str>) -> PricingResolution {
+            self.calls.set(self.calls.get() + 1);
+            PricingResolution {
+                price: self.price.clone(),
                 source: "builtin".to_owned(),
             }
         }
@@ -940,6 +988,85 @@ mod tests {
         );
         let breakdown = &worker["session"][0]["modelBreakdowns"][0];
         assert_eq!(breakdown["cost"], 9.0);
+    }
+
+    const AWKWARD_HOURS: [[u64; 4]; 9] = [
+        [315_022, 105_764, 181_560, 299_694],
+        [271_590, 712_551, 598_286, 640_972],
+        [338_382, 387_744, 155_807, 63_062],
+        [90_889, 405_219, 718_829, 483_678],
+        [854_313, 222_470, 129_424, 538_617],
+        [35_247, 286_605, 378_413, 86_325],
+        [560_616, 692_818, 850_160, 92_019],
+        [24_819, 784_373, 558_387, 811_957],
+        [632_726, 772_011, 359_671, 155_279],
+    ];
+
+    #[test]
+    fn a_session_of_a_model_without_a_dated_price_keeps_its_exact_cost() {
+        let rows: Vec<ScanRow> = AWKWARD_HOURS
+            .iter()
+            .enumerate()
+            .map(|(index, tokens)| hour_row(CHANGE + index as i64 * HOUR, *tokens))
+            .collect();
+        let refs: Vec<&ScanRow> = rows.iter().collect();
+        let mut totals = [0u64; 4];
+        for tokens in AWKWARD_HOURS {
+            for (total, value) in totals.iter_mut().zip(tokens) {
+                *total += value;
+            }
+        }
+        let session = ScanRow {
+            first: Some(CHANGE),
+            last: Some(CHANGE + 8 * HOUR + 60_000),
+            hour: None,
+            tokens: totals,
+            ..changed_hour(CHANGE)
+        };
+        let price = Price::one(Rates {
+            input: 3.0,
+            output: 15.0,
+            cache_creation: 3.75,
+            cache_read: 0.3,
+        });
+        let pricing = Counted {
+            calls: std::cell::Cell::new(0),
+            price,
+        };
+        let worker = worker_from_rows(&refs, &[&session], "ubuntu", CHANGE + 30 * HOUR, &pricing);
+        let cost = worker["session"][0]["modelBreakdowns"][0]["cost"]
+            .as_f64()
+            .expect("a cost");
+        let exact = (totals[0] as f64 / 1_000_000.0) * 3.0
+            + (totals[1] as f64 / 1_000_000.0) * 15.0
+            + (totals[2] as f64 / 1_000_000.0) * 3.75
+            + (totals[3] as f64 / 1_000_000.0) * 0.3;
+        assert_eq!(cost, exact);
+    }
+
+    #[test]
+    fn one_lookup_prices_every_message_of_a_model_and_route() {
+        let messages: Vec<ScanMessage> = (0..200)
+            .map(|index| ScanMessage {
+                kind: Arc::from("agy"),
+                file: Arc::from("a".repeat(64)),
+                key: Arc::from(format!("{index:016x}")),
+                at: Some(CHANGE - HOUR + index * 60_000),
+                session: Some(Arc::from("0123456789abcdef")),
+                model: Arc::from("a-model-whose-price-changed"),
+                provider: Some(Arc::from("google")),
+                tokens: [1_000, 2_000, 0, 3_000],
+                cost: 0.0,
+            })
+            .collect();
+        let refs: Vec<&ScanMessage> = messages.iter().collect();
+        let pricing = Counted {
+            calls: std::cell::Cell::new(0),
+            price: Price::new(rates(1.0, 0.0), vec![(CHANGE, rates(2.0, 0.0))]),
+        };
+        let (filled, _) = report_messages(&refs, CHANGE + 30 * HOUR, &pricing);
+        assert_eq!(filled.len(), 200);
+        assert_eq!(pricing.calls.get(), 1);
     }
 
     #[test]

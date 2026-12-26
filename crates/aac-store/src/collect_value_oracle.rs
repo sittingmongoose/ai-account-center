@@ -207,16 +207,16 @@ pub fn cells_from_compact(
         let slot = slots.remove(&id).expect("ordered slot");
         let route = slot.cell["route"].as_str().unwrap_or("").to_string();
         let model_raw = slot.cell["modelRaw"].as_str().unwrap_or("").to_string();
-        let key = format!("{route}\u{0}{model_raw}\u{0}{id}");
+        let key = format!("{route}\u{0}{model_raw}");
         let resolved = cache
             .entry(key)
             .or_insert_with(|| {
                 let provider = if route.is_empty() { None } else { Some(route.as_str()) };
-                let at = slot.cell["hour"].as_str().and_then(parse_instant);
-                pricing.resolve(&model_raw, provider, at.unwrap_or(0))
+                pricing.resolve(&model_raw, provider)
             })
             .clone();
-        let rates = resolved.rates;
+        let hour = slot.cell["hour"].as_str().and_then(parse_instant);
+        let rates = resolved.price.at(hour.unwrap_or(0));
         let [input, output, write, read] = slot.unlogged;
         let listed = (input / 1_000_000.0) * rates.input
             + (output / 1_000_000.0) * rates.output
@@ -279,7 +279,12 @@ fn weighted_rates(hours: &OracleHours, last: Rates) -> Rates {
     }
 }
 
-fn unlogged_by_hour(hourly: &[Value], pricing: &dyn Pricing, into: &mut HashMap<(String, String), OracleHours>) {
+fn unlogged_by_hour(
+    hourly: &[Value],
+    pricing: &dyn Pricing,
+    cache: &mut HashMap<String, PricingResolution>,
+    into: &mut HashMap<(String, String), OracleHours>,
+) {
     for row in hourly {
         let entry = &row["entry"];
         if entry["costUsd"].as_f64().is_some_and(|cost| cost > 0.0) {
@@ -301,12 +306,18 @@ fn unlogged_by_hour(hourly: &[Value], pricing: &dyn Pricing, into: &mut HashMap<
             count(&entry["cacheCreationTokens"]) as f64,
             count(&entry["cacheReadTokens"]) as f64,
         ];
-        let resolution = pricing.resolve(&model_name, provider.as_deref(), at);
+        let resolved = cache
+            .entry(model_key.clone())
+            .or_insert_with(|| pricing.resolve(&model_name, provider.as_deref()));
+        if !resolved.price.changed() {
+            continue;
+        }
+        let at_rates = resolved.price.at(at);
         let rates = [
-            resolution.rates.input,
-            resolution.rates.output,
-            resolution.rates.cache_creation,
-            resolution.rates.cache_read,
+            at_rates.input,
+            at_rates.output,
+            at_rates.cache_creation,
+            at_rates.cache_read,
         ];
         let priced = into.entry((session.to_string(), model_key)).or_default();
         for (((weight, sum), tokens), rate) in priced
@@ -325,7 +336,8 @@ fn unlogged_by_hour(hourly: &[Value], pricing: &dyn Pricing, into: &mut HashMap<
 
 pub fn aggregate_sessions(rows: &[Value], hourly: &[Value], pricing: &dyn Pricing) -> Vec<Value> {
     let mut by_hour: HashMap<(String, String), OracleHours> = HashMap::new();
-    unlogged_by_hour(hourly, pricing, &mut by_hour);
+    let mut cache: HashMap<String, PricingResolution> = HashMap::new();
+    unlogged_by_hour(hourly, pricing, &mut cache, &mut by_hour);
     let mut order: Vec<String> = Vec::new();
     let mut sessions: HashMap<String, SessionBucket> = HashMap::new();
     for row in rows {
@@ -410,7 +422,6 @@ pub fn aggregate_sessions(rows: &[Value], hourly: &[Value], pricing: &dyn Pricin
             }
         }
     }
-    let mut cache: HashMap<(String, i64), PricingResolution> = HashMap::new();
     let mut out: Vec<Value> = Vec::new();
     for session_id in order {
         let bucket = sessions.remove(&session_id).expect("ordered bucket");
@@ -422,12 +433,12 @@ pub fn aggregate_sessions(rows: &[Value], hourly: &[Value], pricing: &dyn Pricin
             let last_ms = bucket.last.get(&model_key).copied().unwrap_or(bucket.last_ms);
             let at = hours.map_or(last_ms, |hours| hours.last_at);
             let resolved = cache
-                .entry((model_key.clone(), at))
-                .or_insert_with(|| pricing.resolve(&model_name, provider, at))
+                .entry(model_key.clone())
+                .or_insert_with(|| pricing.resolve(&model_name, provider))
                 .clone();
             let rates = match hours {
-                None => resolved.rates,
-                Some(hours) => weighted_rates(hours, resolved.rates),
+                None => resolved.price.at(at),
+                Some(hours) => weighted_rates(hours, resolved.price.at(at)),
             };
             let [input, output, write, read] = bucket.unlogged.get(&model_key).copied().unwrap_or([0.0; 4]);
             let listed = (input / 1_000_000.0) * rates.input
@@ -523,15 +534,15 @@ mod parity {
 
     struct Fixture;
     impl Pricing for Fixture {
-        fn resolve(&self, model: &str, provider: Option<&str>, _at: i64) -> PricingResolution {
-            let known = model.starts_with("gpt") || provider == Some("anthropic");
+        fn resolve(&self, model: &str, _provider: Option<&str>) -> PricingResolution {
+            let known = model.starts_with("gpt") || _provider == Some("anthropic");
             PricingResolution {
-                rates: Rates {
+                price: super::super::Price::one(Rates {
                     input: 3.0 + model.len() as f64,
                     output: 15.0,
                     cache_creation: 3.75,
-                    cache_read: if provider.is_some() { 0.3 } else { 0.1 },
-                },
+                    cache_read: if _provider.is_some() { 0.3 } else { 0.1 },
+                }),
                 source: if known { "models.dev" } else { "fallback" }.into(),
             }
         }

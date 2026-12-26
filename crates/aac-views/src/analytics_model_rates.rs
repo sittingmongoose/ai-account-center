@@ -143,16 +143,16 @@ fn candidates(model: &str) -> Vec<String> {
 fn direct(model: &str, at_ms: i64) -> Option<[f64; 4]> {
     let table = Table::get();
     if let Some(pricing) = table.direct(model) {
-        return Some(rates(&pricing.rates_at(at_ms)));
+        return Some(rates(&pricing.price.at(at_ms)));
     }
     for candidate in candidates(model) {
         if let Some(pricing) = table.normalized(&candidate) {
-            return Some(rates(&pricing.rates_at(at_ms)));
+            return Some(rates(&pricing.price.at(at_ms)));
         }
         if let Some(alias) = table.alias(&candidate)
             && let Some(pricing) = table.normalized(alias)
         {
-            return Some(rates(&pricing.rates_at(at_ms)));
+            return Some(rates(&pricing.price.at(at_ms)));
         }
     }
     None
@@ -167,8 +167,7 @@ fn rates(rate: &crate::pricing::resolver::Rates) -> [f64; 4] {
     ]
 }
 
-/// `modelRates`: the rate CCS prices a model at, with where it came from. `at_ms` is the moment the
-/// page names, so a model whose price changed is named at the price that holds now.
+/// `modelRates`: the rate CCS prices a model at, with where it came from.
 pub fn model_rates(model: &str, at_ms: i64) -> ModelRates {
     let text = model.trim();
     if text.is_empty() {
@@ -190,7 +189,7 @@ pub fn model_rates(model: &str, at_ms: i64) -> ModelRates {
     for candidate in candidates(text) {
         for (key, pricing) in Table::get().normalized_entries() {
             if candidate.ends_with(key.as_str()) {
-                return named(rates(&pricing.rates_at(at_ms)), "builtin");
+                return named(rates(&pricing.price.at(at_ms)), "builtin");
             }
         }
     }
@@ -255,7 +254,6 @@ pub fn reconcile(row: &Map<String, Value>, at_ms: i64) -> Reconciled {
 mod tests {
     use super::*;
 
-    /// A December afternoon: the price of the day these rows were read.
     const NOW: i64 = 1_797_724_800_000;
 
     #[test]

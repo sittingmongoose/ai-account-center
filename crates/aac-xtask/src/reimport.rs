@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use aac_store::claude_copies::{Copies, HISTORY_OWNERS, LIVE_OWNERS, Owners};
-use aac_store::collect::{self, PriceLookup, Pricing, PricingResolution, Rates};
+use aac_store::collect::{self, Price, Pricing, PricingResolution, Rates};
 use aac_store::scan_row::{Interner, ScanMessage, ScanRow};
 use aac_store::{activity, analytics_cache, contract, ops, report};
 use serde_json::{Value, json};
@@ -112,12 +112,29 @@ fn parse(args: &[String]) -> Result<Options> {
 
 struct Pricer {
     resolver: Mutex<aac_views::pricing::Resolver>,
-    resolved: Mutex<HashMap<PriceLookup, PricingResolution>>,
+    resolved: Mutex<HashMap<(String, Option<String>), PricingResolution>>,
+}
+
+fn price_of(price: &aac_views::pricing::Price) -> Price {
+    let rates = |rates: aac_views::pricing::Rates| Rates {
+        input: rates.input_per_million,
+        output: rates.output_per_million,
+        cache_creation: rates.cache_creation_per_million,
+        cache_read: rates.cache_read_per_million,
+    };
+    Price::new(
+        rates(price.first()),
+        price
+            .later()
+            .iter()
+            .map(|(from, rates_at)| (*from, rates(*rates_at)))
+            .collect(),
+    )
 }
 
 impl Pricing for Pricer {
-    fn resolve(&self, model: &str, provider: Option<&str>, at: i64) -> PricingResolution {
-        let key = (model.to_owned(), provider.map(str::to_owned), at);
+    fn resolve(&self, model: &str, provider: Option<&str>) -> PricingResolution {
+        let key = (model.to_owned(), provider.map(str::to_owned));
         if let Some(found) = self
             .resolved
             .lock()
@@ -127,15 +144,10 @@ impl Pricing for Pricer {
             return found.clone();
         }
         let mut resolver = self.resolver.lock().unwrap_or_else(|p| p.into_inner());
-        let resolution = resolver.get_model_pricing_with_source(model, provider, None, at);
-        let rates = resolution.pricing.rates;
+        let resolution = resolver.get_model_pricing_with_source(model, provider, None);
+        let price = price_of(&resolution.pricing.price);
         let found = PricingResolution {
-            rates: Rates {
-                input: rates.input_per_million,
-                output: rates.output_per_million,
-                cache_creation: rates.cache_creation_per_million,
-                cache_read: rates.cache_read_per_million,
-            },
+            price,
             source: resolution.source.as_str().to_string(),
         };
         self.resolved

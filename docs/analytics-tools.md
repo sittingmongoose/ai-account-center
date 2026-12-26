@@ -190,9 +190,12 @@ partial.
 A price that changed is chosen by the hour, not by the reading: every cost is
 the listed rate that held at the hour its tokens belong to, so a month that
 spans a change is right on both sides of it and a record filed later costs what
-it would have cost on its own day. A model whose price is dated in the table
-(`swe-2-1` on January 31, 2027; Gemini 3.8 Flash on January 1, 2027) reads the
-same way in filing, reimport, backfill and the hours the page prices itself.
+it would have cost on its own day. Three models carry a dated price: Gemini 4
+Argon from December 1, 2026, Gemini 3.8 Flash from January 1, 2027, and
+`swe-2-1` from January 31, 2027. They read the same way in filing, reimport,
+backfill and the hours the page prices itself. A session whose price changed
+inside its span names no cost by token type, because its totals cannot say
+which side of the change each token was on; an hour always does.
 
 A dashboard from before Devin was an Analytics tool reads the same store: the
 Devin hours stay there and are only left out of its totals again.

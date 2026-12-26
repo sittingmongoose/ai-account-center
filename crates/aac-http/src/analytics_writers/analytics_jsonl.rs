@@ -493,19 +493,14 @@ mod tests {
     struct FixturePricing;
 
     impl Pricing for FixturePricing {
-        fn resolve(
-            &self,
-            _model: &str,
-            _provider: Option<&str>,
-            _at: i64,
-        ) -> collect::PricingResolution {
+        fn resolve(&self, _model: &str, _provider: Option<&str>) -> collect::PricingResolution {
             collect::PricingResolution {
-                rates: collect::Rates {
+                price: collect::Price::one(collect::Rates {
                     input: 1.0,
                     output: 2.0,
                     cache_creation: 0.0,
                     cache_read: 0.0,
-                },
+                }),
                 source: "fixture".into(),
             }
         }

@@ -2,7 +2,7 @@ use crate::store_host::StoreHost;
 use crate::usage_findings::{Judged, UsageFindings};
 use aac_status::usage_findings::FindingKind;
 use aac_store::activity;
-use aac_store::collect::{self, PriceLookup, Pricing, PricingResolution, Rates};
+use aac_store::collect::{self, Price, Pricing, PricingResolution, Rates};
 use aac_store::report::{self, Ingestor, OwnedReportArgs};
 use aac_store::sampler::{self, BackfillSource};
 use scan_answer::Answer;
@@ -77,7 +77,7 @@ struct QuotaState {
 
 struct ResolverPricing {
     resolver: Mutex<aac_views::pricing::Resolver>,
-    resolved: Mutex<HashMap<PriceLookup, PricingResolution>>,
+    resolved: Mutex<HashMap<(String, Option<String>), PricingResolution>>,
 }
 
 impl ResolverPricing {
@@ -89,9 +89,26 @@ impl ResolverPricing {
     }
 }
 
+fn price_of(price: &aac_views::pricing::Price) -> Price {
+    let rates = |rates: aac_views::pricing::Rates| Rates {
+        input: rates.input_per_million,
+        output: rates.output_per_million,
+        cache_creation: rates.cache_creation_per_million,
+        cache_read: rates.cache_read_per_million,
+    };
+    Price::new(
+        rates(price.first()),
+        price
+            .later()
+            .iter()
+            .map(|(from, rates_at)| (*from, rates(*rates_at)))
+            .collect(),
+    )
+}
+
 impl Pricing for ResolverPricing {
-    fn resolve(&self, model: &str, provider: Option<&str>, at: i64) -> PricingResolution {
-        let key = (model.to_owned(), provider.map(str::to_owned), at);
+    fn resolve(&self, model: &str, provider: Option<&str>) -> PricingResolution {
+        let key = (model.to_owned(), provider.map(str::to_owned));
         if let Some(found) = self
             .resolved
             .lock()
@@ -101,15 +118,10 @@ impl Pricing for ResolverPricing {
             return found.clone();
         }
         let mut resolver = self.resolver.lock().unwrap_or_else(|p| p.into_inner());
-        let resolution = resolver.get_model_pricing_with_source(model, provider, None, at);
-        let rates = resolution.pricing.rates;
+        let resolution = resolver.get_model_pricing_with_source(model, provider, None);
+        let price = price_of(&resolution.pricing.price);
         let found = PricingResolution {
-            rates: Rates {
-                input: rates.input_per_million,
-                output: rates.output_per_million,
-                cache_creation: rates.cache_creation_per_million,
-                cache_read: rates.cache_read_per_million,
-            },
+            price,
             source: resolution.source.as_str().to_string(),
         };
         self.resolved
@@ -3660,19 +3672,14 @@ mod tests {
     fn grok_turn_activity(turn: Value) -> Value {
         struct Rated;
         impl Pricing for Rated {
-            fn resolve(
-                &self,
-                _model: &str,
-                _provider: Option<&str>,
-                _at: i64,
-            ) -> PricingResolution {
+            fn resolve(&self, _model: &str, _provider: Option<&str>) -> PricingResolution {
                 PricingResolution {
-                    rates: Rates {
+                    price: Price::one(Rates {
                         input: 3.0,
                         output: 15.0,
                         cache_creation: 3.75,
                         cache_read: 0.3,
-                    },
+                    }),
                     source: "catalog".into(),
                 }
             }
