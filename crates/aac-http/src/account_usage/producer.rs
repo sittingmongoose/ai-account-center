@@ -338,11 +338,17 @@ impl Producer {
             current.clone()
         };
 
+        let root = self.root.clone();
+        let named = tokio::task::spawn_blocking(move || antigravity::accounts(&root))
+            .await
+            .unwrap_or_default();
+        let copies = selection::Copies::of(&named);
         let additional = self.additional(
             disk.sources,
             disk.legacy,
             disk.source_problem,
             companions.antigravity_problem.is_some(),
+            &copies,
             now,
             force,
         );

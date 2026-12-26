@@ -669,6 +669,7 @@ async fn discovered_identities_list_each_stored_key_once() {
         identity: id(key),
         bound,
         selector: "discover".to_owned(),
+        listed_under_the_source: true,
         email: None,
     };
     assert_eq!(

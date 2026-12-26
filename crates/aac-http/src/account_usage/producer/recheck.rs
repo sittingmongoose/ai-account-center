@@ -845,6 +845,7 @@ mod tests {
                     disk.legacy,
                     disk.source_problem,
                     false,
+                    &super::selection::Copies::default(),
                     1_795_280_400_000,
                     false,
                 )
@@ -1021,6 +1022,7 @@ mod tests {
                     disk.legacy,
                     disk.source_problem,
                     false,
+                    &super::selection::Copies::default(),
                     1_795_280_400_000,
                     false,
                 )
@@ -1114,6 +1116,7 @@ mod tests {
                     fallback_disk.legacy,
                     fallback_disk.source_problem,
                     false,
+                    &super::selection::Copies::default(),
                     deps.now.load(std::sync::atomic::Ordering::Relaxed),
                     false,
                 )
@@ -1173,6 +1176,7 @@ mod tests {
                     unseen_disk.legacy,
                     unseen_disk.source_problem,
                     false,
+                    &super::selection::Copies::default(),
                     deps.now.load(std::sync::atomic::Ordering::Relaxed),
                     false,
                 )
@@ -1222,6 +1226,7 @@ mod tests {
                 disk.legacy,
                 disk.source_problem,
                 false,
+                &super::selection::Copies::default(),
                 1_795_280_400_000,
                 false,
             )

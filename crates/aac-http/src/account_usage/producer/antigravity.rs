@@ -23,12 +23,14 @@ const KEPT: [&str; 7] = [
 const READ: [&str; 4] = ["sampledAt", "fetchedAt", "windows", "quotaMethod"];
 
 pub(super) struct Account {
-    email: String,
-    identity: Value,
-    quota_key: String,
+    pub(super) email: String,
+    pub(super) identity: Value,
+    pub(super) quota_key: String,
 }
 
-fn accounts(root: &Path) -> BTreeMap<String, Account> {
+/// The accounts the saved copies hold, as the page takes them: `companions.antigravity` and
+/// the Antigravity profile registry are one list, so a row is built from the same names here.
+pub(super) fn accounts(root: &Path) -> BTreeMap<String, Account> {
     listed(root)
         .known()
         .unwrap_or_default()

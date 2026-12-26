@@ -137,12 +137,14 @@ itself. An account that exists only as that computer's own `agy` login is read
 too, and T3's own login, a saved copy and `agy` itself are one account, never
 three: the account is only read once Google confirms which one the login belongs
 to, and a login that cannot be confirmed is said so rather than guessed. Its
-reading is what the usage rows use. Every account it proves that no saved copy
-holds gets a row of its own, with the address Google confirmed, the computer and
-the numbers; an account a saved copy already holds never gets a second row, and
-when the list of saved copies cannot be read that row is left out rather than
-guessed. Such a row has no Sign in again and no Remove: Add on the page saves the
-account here, and from then on its saved row is the one to manage. The page reads
+reading is what the usage rows use. The login `agy` itself holds keeps the row
+the computer's Antigravity entry gives it; every further account the listing
+proves that no saved copy holds gets a row of its own, with the address Google
+confirmed, the computer and the numbers. An account a saved copy already holds
+never gets a second row, and when a copy's own store cannot be read the accounts
+it might hold are left out rather than guessed. Such a row has no Sign in again,
+no Remove and no name of its own: Add on the page saves the account here, and
+from then on its saved row is the one to manage. The page reads
 that computer's own Antigravity entry in the account list; when the list has no
 such entry, no row is made for that computer and nothing is added in its place.
 A login that `agy` says is signed out, that Google refuses with `invalid_grant`,

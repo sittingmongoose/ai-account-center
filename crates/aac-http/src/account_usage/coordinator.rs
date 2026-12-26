@@ -146,6 +146,8 @@ pub struct FoundAccount {
     /// One selector the account was listed under, never the discover entry's own
     /// when the account carries another, so the account can be asked for again.
     pub selector: String,
+    /// Whether the store the discover entry reads itself holds the account.
+    pub listed_under_the_source: bool,
     /// The address the listing confirmed, or None when the tool screened none.
     pub email: Option<String>,
 }
@@ -1143,9 +1145,12 @@ impl FailoverCoordinator {
     /// read this time: their keys are unknown, so they are never treated as free. Each found
     /// account also carries one of the selectors it was listed under, other than the discover
     /// entry's own where it has one, and the address its listing confirmed, so a row built for
-    /// it can be asked for again without asking for every account of the store. An inventory of
-    /// local stores only: no provider is asked and no secret leaves the helper. None when the
-    /// computer's stores could not be read at all.
+    /// it can be asked for again without asking for every account of the store, and whether the
+    /// store the discover entry reads itself holds it. An Antigravity account is known only
+    /// through the listing of the store that holds it (agy's own, an older store beside it, a T3
+    /// instance, a saved copy), so that entry lists every Antigravity store of the computer, not
+    /// only its own. An inventory of local stores only: no provider is asked and no secret
+    /// leaves the helper. None when the computer's stores could not be read at all.
     pub async fn discovered_identities(
         &self,
         target: &UsageFailoverTarget,
@@ -1163,6 +1168,7 @@ impl FailoverCoordinator {
         bound_hosts: &[UsageHost],
     ) -> Option<(Discovered, Vec<UsageHost>)> {
         let source = target.primary_sources.first()?;
+        let every_store = source.provider == "antigravity";
         let mut discover_hosts = vec![source.host.clone()];
         for host in self.deps.hosts().await {
             if host.host == source.host.host
@@ -1185,7 +1191,8 @@ impl FailoverCoordinator {
         }
         let mut unread: Vec<String> = Vec::new();
         let mut taken: Vec<UsageIdentity> = Vec::new();
-        let mut raw_found: Vec<(UsageIdentity, UsageHost, String, Option<String>)> = Vec::new();
+        let mut raw_found: Vec<(UsageIdentity, UsageHost, String, bool, Option<String>)> =
+            Vec::new();
         let collect_unread = |gaps: &[String], unread: &mut Vec<String>| {
             for selector in bound {
                 if selector_unread(selector, gaps) && !unread.contains(selector) {
@@ -1212,7 +1219,8 @@ impl FailoverCoordinator {
                 {
                     taken.push(candidate.identity.clone());
                 }
-                if candidate.selectors.contains(&source.selector) {
+                let ours = candidate.selectors.contains(&source.selector);
+                if ours || every_store {
                     let own = candidate
                         .selectors
                         .iter()
@@ -1223,6 +1231,7 @@ impl FailoverCoordinator {
                         candidate.identity.clone(),
                         host.clone(),
                         own,
+                        ours,
                         candidate.email.clone(),
                     ));
                 }
@@ -1263,7 +1272,7 @@ impl FailoverCoordinator {
         }
         let mut found: Vec<FoundAccount> = Vec::new();
         let mut hosts: Vec<UsageHost> = Vec::new();
-        for (identity, host, selector, email) in raw_found {
+        for (identity, host, selector, ours, email) in raw_found {
             if found.iter().any(|seen| seen.identity == identity) {
                 continue;
             }
@@ -1272,6 +1281,7 @@ impl FailoverCoordinator {
                 identity,
                 bound,
                 selector,
+                listed_under_the_source: ours,
                 email,
             });
             hosts.push(host);

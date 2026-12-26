@@ -7,6 +7,7 @@ use crate::account_usage::{
     sources::{self, Credential, Source},
 };
 use serde_json::{Value, json};
+use std::collections::{BTreeMap, BTreeSet};
 
 struct Keyed {
     provider: String,
@@ -15,32 +16,66 @@ struct Keyed {
     row: Value,
 }
 
+/// The accounts the saved copies hold, by identity and by profile. A copy is never an entry
+/// of the account list, so this is where the page learns which accounts already have a row
+/// of their own, whichever computer listed them.
+#[derive(Default)]
+pub(super) struct Copies {
+    identities: BTreeSet<String>,
+    profiles: BTreeMap<String, String>,
+}
+
+impl Copies {
+    pub(super) fn of(named: &BTreeMap<String, super::antigravity::Account>) -> Self {
+        Self {
+            identities: named
+                .values()
+                .map(|account| account.quota_key.clone())
+                .collect(),
+            profiles: named
+                .iter()
+                .map(|(id, account)| (id.clone(), account.quota_key.clone()))
+                .collect(),
+        }
+    }
+
+    fn holds(&self, identity_key: &str) -> bool {
+        self.identities.contains(identity_key)
+    }
+
+    fn identity_of(&self, selector: &str) -> Option<&str> {
+        self.profiles
+            .get(selector.strip_prefix("antigravity-profile:")?)
+            .map(String::as_str)
+    }
+
+    fn selectors(&self) -> Vec<String> {
+        self.profiles
+            .keys()
+            .map(|id| format!("antigravity-profile:{id}"))
+            .collect()
+    }
+
+    fn keys(&self) -> impl Iterator<Item = &String> {
+        self.identities.iter()
+    }
+}
+
 /// The selector an entry the person saved is listed under, or None when the entry is not
-/// one: a key of the registry, a copy of an Antigravity profile. An entry discovery made
-/// for itself is not saved, so it never counts.
+/// one. An entry discovery made for itself is not saved, so it never counts, and a saved
+/// Antigravity copy is no entry at all.
 fn saved_selector(source: &Source) -> Option<String> {
     match &source.credential {
         Credential::AacKey { .. } if sources::is_discovered_key_record(source) => None,
-        Credential::AacKey { .. } | Credential::AntigravityProfile { .. } => {
-            Some(super::failover::selector_of(&source.credential))
-        }
+        Credential::AacKey { .. } => Some(super::failover::selector_of(&source.credential)),
         _ => None,
     }
 }
 
-/// An Antigravity reading reports the computer's own login as unread when it could not
-/// confirm who holds it. That login is no account the registry can list, so its gap must
-/// not withhold the rows of the accounts that were listed. No other reader means an
-/// account by its own gap: theirs names a store, and a store that could not be read may
-/// hold any account.
-fn own_login_is_no_account(kind: &str, gap: &str, own: &str) -> bool {
-    kind == "antigravity-subject" && gap == own
-}
-
 /// An Antigravity row names an account only when the tool that holds the login listed it:
 /// no file of ours says which account a reading belongs to. A source that lists nothing
-/// still says something is missing, so its row stays, except when the tool could not be
-/// asked at all or a saved copy already holds what the source would name.
+/// still says something is missing, so its row stays, except when the tool was asked and
+/// listed no account at all, or a saved copy already holds what the source would name.
 fn listed_only_by_its_tool(kind: &str) -> bool {
     kind == "antigravity-subject"
 }
@@ -106,6 +141,7 @@ fn discovery_record(key: &str, found: &[FoundAccount], hosts: &[UsageHost], at: 
             "found":found.iter().map(|account| json!({
                 "identity":account.identity.value(),
                 "bound":account.bound,
+                "own":account.listed_under_the_source,
                 "selector":account.selector,
                 "email":account.email
             })).collect::<Vec<_>>(),
@@ -159,6 +195,7 @@ fn remembered_account(row: &Value, identity: UsageIdentity, bound: bool) -> Opti
         identity,
         bound,
         selector,
+        listed_under_the_source: row.get("own").and_then(Value::as_bool).unwrap_or(true),
         email: rows::email(&row["email"]),
     })
 }
@@ -211,33 +248,41 @@ fn pinned_sources(
     source: &Source,
     kind: &str,
     found: Option<Vec<FoundAccount>>,
-    unread: bool,
     hosts: &[UsageHost],
     entries: &[Source],
 ) -> Vec<(Source, Option<FoundAccount>)> {
-    let saved_copy = entries.iter().any(|entry| {
-        entry.id != source.id
-            && entry.provider == source.provider
-            && saved_selector(entry).is_some()
-    });
-    let Some(found) = found.filter(|found| !found.is_empty()) else {
-        return if listed_only_by_its_tool(kind) && (unread || saved_copy) {
+    let tool_listed = listed_only_by_its_tool(kind);
+    let Some(found) = found else {
+        return vec![(source.clone(), None)];
+    };
+    if found.is_empty() {
+        return if tool_listed {
             Vec::new()
         } else {
             vec![(source.clone(), None)]
         };
-    };
+    }
     let key_entry = |digest: &str| {
         entries.iter().find(|entry| {
             entry.provider == source.provider
                 && matches!(&entry.credential, Credential::AacKey { key_id } if key_id == digest)
         })
     };
+    let own = tool_listed
+        .then(|| {
+            found
+                .iter()
+                .position(|account| account.listed_under_the_source && !account.bound)
+        })
+        .flatten();
     found
         .into_iter()
         .enumerate()
         .filter(|(_, account)| !account.bound)
         .filter_map(|(index, account)| {
+            if Some(index) == own {
+                return Some((source.clone(), Some(account)));
+            }
             let digest = account
                 .identity
                 .key
@@ -254,7 +299,7 @@ fn pinned_sources(
             let mut pinned = source.clone();
             pinned.id = format!("{}:{digest}", source.id);
             pinned.email = None;
-            if listed_only_by_its_tool(kind) {
+            if tool_listed {
                 pinned.label = Some(
                     account
                         .email
@@ -315,6 +360,7 @@ impl Producer {
         legacy: bool,
         problem: Option<(&'static str, &'static str)>,
         antigravity_unread: bool,
+        copies: &Copies,
         now: i64,
         force: bool,
     ) -> Vec<Value> {
@@ -329,7 +375,7 @@ impl Producer {
                 .unwrap_or(order.len())
         });
         let sources = if problem.is_none() {
-            self.expand_discovery(sources, legacy).await
+            self.expand_discovery(sources, legacy, copies).await
         } else {
             sources.into_iter().map(|source| (source, None)).collect()
         };
@@ -390,6 +436,7 @@ impl Producer {
         &self,
         sources: Vec<Source>,
         legacy: bool,
+        copies: &Copies,
     ) -> Vec<(Source, Option<FoundAccount>)> {
         let mut out = Vec::with_capacity(sources.len());
         for source in &sources {
@@ -400,22 +447,21 @@ impl Producer {
                 out.push((source.clone(), None));
                 continue;
             };
-            let own = super::failover::selector_of(&source.credential);
             let target = super::failover::additional_target(&self.root, source, legacy);
             let failover = self.failover();
             let memory = discovery_memory_key(&failover.key(&target));
             let started = super::now_at_least(0);
-            let (found, hosts, unread) = match failover
-                .discovered_identities_with_hosts(
-                    &target,
-                    &bound_selectors(&sources, source),
-                    &bound_hosts(&sources, source),
-                )
+            let mut bound = bound_selectors(&sources, source);
+            if listed_only_by_its_tool(kind) {
+                bound.extend(copies.selectors());
+            }
+            let found = match failover
+                .discovered_identities_with_hosts(&target, &bound, &bound_hosts(&sources, source))
                 .await
             {
                 None => {
                     let configured = self.configured_usage_hosts(&target).await;
-                    let manual: Vec<Option<UsageIdentity>> = sources
+                    let mut manual: Vec<Option<UsageIdentity>> = sources
                         .iter()
                         .filter(|other| {
                             *other != source
@@ -428,49 +474,70 @@ impl Producer {
                             ))
                         })
                         .collect();
-                    match remembered_discovery(
+                    if listed_only_by_its_tool(kind) {
+                        manual.extend(copies.keys().map(|key| {
+                            Some(UsageIdentity {
+                                kind: kind.to_owned(),
+                                key: key.clone(),
+                            })
+                        }));
+                    }
+                    remembered_discovery(
                         self.saved_observation(&memory).await,
                         &memory,
                         kind,
                         &configured,
-                    ) {
-                        Some((found, hosts)) => (Some(rebind(found, &manual)), hosts, true),
-                        None => (None, Vec::new(), true),
-                    }
+                    )
+                    .map(|(found, hosts)| (rebind(found, &manual), hosts))
                 }
                 Some((discovered, hosts)) => {
-                    let discovered = Discovered {
-                        found: discovered.found,
-                        unread: discovered
-                            .unread
-                            .into_iter()
-                            .filter(|gap| !own_login_is_no_account(kind, gap, &own))
-                            .collect(),
-                    };
                     let known = |selector: &str| {
-                        sources
-                            .iter()
-                            .filter(|other| *other != source && other.provider == source.provider)
-                            .find(|other| saved_selector(other).as_deref() == Some(selector))
-                            .and_then(|other| {
-                                failover.reading_identity(&super::failover::additional_target(
-                                    &self.root, other, legacy,
-                                ))
+                        copies
+                            .identity_of(selector)
+                            .map(|key| UsageIdentity {
+                                kind: kind.to_owned(),
+                                key: key.to_owned(),
+                            })
+                            .or_else(|| {
+                                sources
+                                    .iter()
+                                    .filter(|other| {
+                                        *other != source && other.provider == source.provider
+                                    })
+                                    .find(|other| {
+                                        saved_selector(other).as_deref() == Some(selector)
+                                    })
+                                    .and_then(|other| {
+                                        failover.reading_identity(
+                                            &super::failover::additional_target(
+                                                &self.root, other, legacy,
+                                            ),
+                                        )
+                                    })
                             })
                     };
                     match settle_unread(discovered, known) {
                         Some(found) => {
                             let record = discovery_record(&memory, &found, &hosts, started);
                             self.keep_observation(memory, record).await;
-                            (Some(found), hosts, false)
+                            Some((found, hosts))
                         }
                         None => continue,
                     }
                 }
             };
-            out.extend(pinned_sources(
-                source, kind, found, unread, &hosts, &sources,
-            ));
+            let Some((found, hosts)) = found else {
+                out.extend(pinned_sources(source, kind, None, &[], &sources));
+                continue;
+            };
+            let found: Vec<FoundAccount> = found
+                .into_iter()
+                .map(|account| FoundAccount {
+                    bound: account.bound || copies.holds(&account.identity.key),
+                    ..account
+                })
+                .collect();
+            out.extend(pinned_sources(source, kind, Some(found), &hosts, &sources));
         }
         out
     }
@@ -703,8 +770,8 @@ impl Producer {
 #[cfg(test)]
 mod tests {
     use super::{
-        Discovered, FoundAccount, Keyed, UsageIdentity, bound_selectors, one_row_per_identity,
-        own_login_is_no_account, pinned_sources, rebind, settle_unread,
+        Copies, Discovered, FoundAccount, Keyed, UsageIdentity, bound_selectors,
+        one_row_per_identity, pinned_sources, rebind, settle_unread,
     };
     use crate::account_usage::sources::{Credential, Source};
     use serde_json::json;
@@ -736,6 +803,7 @@ mod tests {
             identity: identity(letter),
             bound,
             selector: "discover".to_owned(),
+            listed_under_the_source: true,
             email: None,
         }
     }
@@ -776,7 +844,6 @@ mod tests {
             &sources[0],
             "opencode-go-credential",
             Some(vec![found("a", true), found("b", true), found("c", false)]),
-            false,
             &[],
             &sources,
         );
@@ -823,7 +890,6 @@ mod tests {
                 found("b", false),
                 found("c", false),
             ]),
-            false,
             &[],
             std::slice::from_ref(&alone),
         );
@@ -846,7 +912,6 @@ mod tests {
                 &entry,
                 "opencode-go-credential",
                 Some(vec![found("a", true)]),
-                false,
                 &[],
                 std::slice::from_ref(&entry)
             )
@@ -857,7 +922,6 @@ mod tests {
                 &entry,
                 "opencode-go-credential",
                 remembered,
-                false,
                 &[],
                 std::slice::from_ref(&entry),
             );
@@ -865,24 +929,6 @@ mod tests {
             assert_eq!(kept[0].0, entry);
             assert_eq!(kept[0].1, None);
         }
-    }
-
-    #[test]
-    fn only_the_computers_own_antigravity_login_is_no_account() {
-        assert!(own_login_is_no_account(
-            "antigravity-subject",
-            "discover",
-            "discover"
-        ));
-        assert!(
-            !own_login_is_no_account("opencode-go-credential", "discover", "discover"),
-            "another reader's discover gap names a store, which may hold any account"
-        );
-        assert!(!own_login_is_no_account(
-            "antigravity-subject",
-            "antigravity-profile:work",
-            "discover"
-        ));
     }
 
     fn keyed(id: &str, provider: &str, discovered: bool, identity: Option<&str>) -> Keyed {
@@ -950,7 +996,6 @@ mod tests {
             &entry,
             "opencode-go-credential",
             Some(settled),
-            false,
             &[],
             std::slice::from_ref(&entry),
         )
@@ -979,7 +1024,6 @@ mod tests {
                 found("b", false),
                 found("c", false),
             ]),
-            false,
             &[],
             &entries,
         );
@@ -999,7 +1043,6 @@ mod tests {
             &parent,
             "opencode-go-credential",
             Some(vec![found("a", false), found("b", false)]),
-            false,
             &[],
             &entries,
         );
@@ -1323,6 +1366,7 @@ mod tests {
                 false,
                 None,
                 false,
+                &Copies::default(),
                 deps.now.load(Ordering::Relaxed),
                 false,
             )
@@ -1372,6 +1416,7 @@ mod tests {
                 false,
                 None,
                 true,
+                &Copies::default(),
                 deps.now.load(Ordering::Relaxed),
                 false,
             )
@@ -1386,6 +1431,7 @@ mod tests {
                 false,
                 None,
                 true,
+                &Copies::default(),
                 deps.now.load(Ordering::Relaxed),
                 false,
             )

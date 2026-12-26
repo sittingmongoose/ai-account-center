@@ -583,6 +583,45 @@ mod tests {
     }
 
     #[test]
+    fn an_account_the_tool_lists_alone_is_offered_no_action_of_a_saved_copy() {
+        let scope = tempfile::tempdir().expect("tempdir");
+        let root = scope.path().canonicalize().expect("canon").join("ccs");
+        fs::create_dir_all(&root).expect("mkdir");
+        set_mode(&root, 0o700);
+        let dash = json!({
+            "providers": [{
+                "id": "antigravity",
+                "accountCount": 1,
+                "capabilities": {"add": true, "signInAgain": true, "remove": true, "recheck": true},
+                "signIn": {"available": true, "unavailableReason": null}
+            }],
+            "accounts": [{
+                "id": "antigravity:usage:52f3251b",
+                "provider": "antigravity",
+                "label": "beta@example.test",
+                "email": "beta@example.test",
+                "platform": "ubuntu",
+                "status": "ok",
+                "isActive": false,
+                "capabilities": {"antigravityHostIds": ["ubuntu"]}
+            }]
+        });
+        let listed = listing_with_home(&root, dash, Vec::new(), Some(scope.path()), Some("ubuntu"))
+            .expect("listing");
+        let row = &listed["accounts"][0];
+        assert_eq!(row["id"], "antigravity:usage:52f3251b");
+        assert_eq!(
+            row["credential"],
+            Value::Null,
+            "no saved copy stands behind it"
+        );
+        for action in ["remove", "signInAgain", "replaceKey", "recheck"] {
+            assert_eq!(row["actions"][action], false, "{action}: {row}");
+        }
+        assert_eq!(row["removeRefusal"], Value::Null);
+    }
+
+    #[test]
     fn step3_codex_says_when_the_login_computer_is_not_configured() {
         let scope = tempfile::tempdir().expect("tempdir");
         let root = scope.path().canonicalize().expect("canon").join("ccs");
