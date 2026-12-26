@@ -3295,7 +3295,7 @@ pub fn range(engine: &Engine, q: &RangeQuery) -> Result<Json> {
         let (mut tools_m, mut routes_m, mut models_m, mut comps_m) =
             (BTreeMap::new(), BTreeMap::new(), BTreeMap::new(), BTreeMap::new());
         let (mut tools, mut routes, mut models, mut comps) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
-        let mut sums: BTreeMap<(u64, u32, u32, u32, u32, u32), Sum> = BTreeMap::new();
+        let mut sums: BTreeMap<(u64, u32, u32, u32, u32, u32, u8), Sum> = BTreeMap::new();
         let mut flagged: BTreeMap<(u32, u32), (u64, u64)> = BTreeMap::new();
         let lo = Key::new().u32((q.from_ms / DAY_MS) as u32);
         let hi = Key::new().u32((q.to_ms / DAY_MS) as u32).u32(u32::MAX).u32(u32::MAX);
