@@ -416,6 +416,8 @@ fn merge_answers(
     home: &Path,
     verified: Vec<(String, Proof)>,
     refused: Vec<(String, String)>,
+    staged: &[String],
+    staged_unreadable: bool,
     at_ms: f64,
 ) {
     let Ok(directory) = crate::agy_usage::private_cache_dir(home) else {
@@ -440,11 +442,12 @@ fn merge_answers(
             .map(|(key, digest)| (key, Refusal { digest, at_ms })),
     );
     let mut tracker = ReadTracker::default();
-    let current: Vec<String> = logins(home, &mut tracker)
+    let mut current: Vec<String> = logins(home, &mut tracker)
         .iter()
         .filter_map(Login::key)
         .collect();
-    if tracker.total_failures() == 0 {
+    current.extend(staged.iter().cloned());
+    if tracker.total_failures() == 0 && !staged_unreadable {
         proofs.retain(|key, _| current.contains(key));
         refusals.retain(|key, _| current.contains(key) && !answered.contains(key));
     } else {
@@ -561,11 +564,34 @@ async fn check(
     }
 }
 
-pub(super) async fn prove(home: &Path, env: &SpecialEnv<'_>) {
-    prove_within(home, env, PROVE_BUDGET).await;
+pub(super) async fn prove(home: &Path, ccs: &Path, env: &SpecialEnv<'_>) {
+    prove_within(home, ccs, env, PROVE_BUDGET).await;
 }
 
-async fn prove_within(home: &Path, env: &SpecialEnv<'_>, budget: Duration) {
+/// The answers of this computer's T3 logins, and of the sign-ins still staged for it: a staged
+/// credential is not among the logins yet, so its answer must not read as one of a login that is
+/// gone.
+fn staged_keys(ccs: &Path) -> (Vec<String>, bool) {
+    let (raw, unreadable) = aac_files::profile_staging::staged_credentials(
+        ccs,
+        aac_files::profile_staging::SignInTool::Antigravity,
+    );
+    let keys = raw
+        .into_iter()
+        .filter_map(|raw| {
+            let value = decode_strict_json_object(&raw)?;
+            Login {
+                folder: None,
+                raw,
+                value,
+            }
+            .key()
+        })
+        .collect();
+    (keys, unreadable)
+}
+
+async fn prove_within(home: &Path, ccs: &Path, env: &SpecialEnv<'_>, budget: Duration) {
     use futures_util::StreamExt;
     let now_ms = now_unix_secs(env.now_secs) * 1000.0;
     let mut tracker = ReadTracker::default();
@@ -602,13 +628,21 @@ async fn prove_within(home: &Path, env: &SpecialEnv<'_>, budget: Duration) {
             remembered.contains(key) && !verified.iter().any(|(answered, _)| answered == key)
         })
         .collect();
-    let live: Vec<String> = found.iter().filter_map(Login::key).collect();
-    let stale = tracker.total_failures() == 0 && proofs.keys().any(|key| !live.contains(key));
+    let (staged, staged_unreadable) = staged_keys(ccs);
+    let live: Vec<String> = found
+        .iter()
+        .filter_map(Login::key)
+        .chain(staged.iter().cloned())
+        .collect();
+    let stale = tracker.total_failures() == 0
+        && !staged_unreadable
+        && proofs.keys().any(|key| !live.contains(key));
     if !verified.is_empty() || !refused.is_empty() || stale {
         let home = home.to_path_buf();
-        let _ =
-            tokio::task::spawn_blocking(move || merge_answers(&home, verified, refused, now_ms))
-                .await;
+        let _ = tokio::task::spawn_blocking(move || {
+            merge_answers(&home, verified, refused, &staged, staged_unreadable, now_ms)
+        })
+        .await;
     }
 }
 
@@ -623,7 +657,14 @@ pub(crate) struct Account {
 impl Account {
     pub(crate) fn remember(&self, home: &Path) {
         let at_ms = now_unix_secs(None) * 1000.0;
-        merge_answers(home, vec![self.proof.clone()], Vec::new(), at_ms);
+        merge_answers(
+            home,
+            vec![self.proof.clone()],
+            Vec::new(),
+            &[],
+            false,
+            at_ms,
+        );
     }
 }
 
@@ -972,7 +1013,11 @@ mod tests {
     }
 
     async fn read_once(home: &Path, env: &SpecialEnv<'_>) {
-        crate::failover_special::prepare("antigravity", home, env).await;
+        read_once_at(home, &home.join(".ccs"), env).await;
+    }
+
+    async fn read_once_at(home: &Path, ccs: &Path, env: &SpecialEnv<'_>) {
+        crate::failover_special::prepare("antigravity", home, ccs, env).await;
         let _ = listed(home, env);
     }
 
@@ -994,6 +1039,68 @@ mod tests {
         );
         fs::write(&file, json!({"version": 1, "refused": rows}).to_string()).expect("refusals");
         fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).expect("private refusals");
+    }
+
+    #[tokio::test]
+    async fn a_staged_sign_ins_answer_stays_while_a_new_login_is_confirmed() {
+        let (_scope, home) = fixture_home();
+        let ccs = home.join(".ccs");
+        sign_in(&home, "access-new", "refresh-old", LATER);
+        let google = Google::new(vec![(
+            "access-new",
+            person("1234", "person@example.com", true),
+        )]);
+        let staged = aac_files::profile_staging::prepare_signin(
+            &ccs,
+            aac_files::profile_staging::SignInTool::Antigravity,
+            &"a".repeat(16),
+            &format!("job_{}", "b".repeat(16)),
+        )
+        .expect("staged home");
+        let credential = json!({
+            "auth_method": "consumer",
+            "id_token_email": "person@example.com",
+            "token": {
+                "access_token": "access-staged",
+                "refresh_token": "refresh-staged",
+                "token_type": "Bearer",
+                "expiry": LATER,
+                "expires_in": 3599
+            }
+        });
+        let file = staged.join(".gemini/antigravity-cli/antigravity-oauth-token");
+        fs::create_dir_all(file.parent().expect("staged folder")).expect("staged folder");
+        fs::write(&file, credential.to_string()).expect("staged credential");
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).expect("private credential");
+        let directory = crate::agy_usage::private_cache_dir(&home).expect("cache");
+        let mut answers = BTreeMap::new();
+        answers.insert(
+            proof_key("native", "refresh-staged"),
+            Proof {
+                email: "person@example.com".to_owned(),
+                subject: "1234".to_owned(),
+                access: access_digest("access-staged"),
+                verified_at: EARLIER.to_owned(),
+            },
+        );
+        write_proofs(&directory, &answers);
+
+        let env = SpecialEnv {
+            now_secs: Some(NOW),
+            identity: Some(&google),
+            ..SpecialEnv::default()
+        };
+        read_once_at(&home, &ccs, &env).await;
+
+        let saved = read_proofs(&home).expect("answers");
+        assert!(
+            saved.contains_key(&proof_key("native", "refresh-staged")),
+            "the staged sign-in's answer stays: {saved:?}"
+        );
+        assert!(
+            saved.contains_key(&proof_key(FOLDER, "refresh-old")),
+            "the new T3 login is confirmed: {saved:?}"
+        );
     }
 
     #[tokio::test]
@@ -1824,7 +1931,7 @@ mod tests {
             ..SpecialEnv::default()
         };
         paused_runtime().block_on(async {
-            let proving = prove_within(&home, &env, budget);
+            let proving = prove_within(&home, &home.join(".ccs"), &env, budget);
             tokio::pin!(proving);
             tokio::select! {
                 () = &mut proving => {}
@@ -1879,7 +1986,12 @@ mod tests {
             renewal_clock: Some(Arc::new(move || now)),
             ..SpecialEnv::default()
         };
-        paused_runtime().block_on(prove_within(&home, &env, Duration::from_secs(1)));
+        paused_runtime().block_on(prove_within(
+            &home,
+            &home.join(".ccs"),
+            &env,
+            Duration::from_secs(1),
+        ));
         assert_eq!(read_proofs(&home).expect("answers").len(), 1);
     }
 
@@ -1911,7 +2023,12 @@ mod tests {
             renewal_clock: None,
             ..SpecialEnv::default()
         };
-        paused_runtime().block_on(prove_within(&home, &env, Duration::from_secs(1)));
+        paused_runtime().block_on(prove_within(
+            &home,
+            &home.join(".ccs"),
+            &env,
+            Duration::from_secs(1),
+        ));
         assert!(
             !finished.exists(),
             "a stalled renewal on the product clock outlasted its deadline and let agy finish"

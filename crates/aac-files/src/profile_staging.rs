@@ -5,6 +5,7 @@ use super::{
         create_file_at, create_private_dir_at, create_private_dir_at_with, ensure_owned_child_dir,
         file_key, open_leaf, open_owned_child_dir, open_owned_dir, owned_directory,
     },
+    read::{self, Ancestors, Mode, Owner, ReadPolicy},
     require_absolute,
 };
 #[cfg(unix)]
@@ -127,6 +128,9 @@ fn sweep_where(
 
 const SIGNIN_STALE: Duration = Duration::from_secs(30 * 60);
 
+const STAGED_CREDENTIAL: [&str; 3] = [".gemini", "antigravity-cli", "antigravity-oauth-token"];
+const STAGED_CREDENTIAL_CAP: u64 = 16_384;
+
 /// Which tool signs in; each keeps its homes in a folder of its own under the AAC root.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SignInTool {
@@ -243,25 +247,32 @@ pub fn sweep_signins(
     })
 }
 
-/// Whether a sign-in of this tool is still staged and might install: a home not yet past the
-/// life of a sign-in job.
-pub fn signin_in_flight(root: &Path, tool: SignInTool, now_ms: u64) -> bool {
-    let cutoff = Duration::from_millis(now_ms).saturating_sub(SIGNIN_STALE);
-    let Ok(entries) = fs::read_dir(root.join(tool.folder())) else {
-        return false;
+/// The credential every staged sign-in home of this tool holds, in no order, and whether one of
+/// them could not be read yet: a home without its credential and a damaged one alike, so a reader
+/// never decides a sign-in's answer is the answer of a login that is gone.
+pub fn staged_credentials(root: &Path, tool: SignInTool) -> (Vec<Vec<u8>>, bool) {
+    let Ok(entries) = fs::read_dir(staging_folder(root, tool)) else {
+        return (Vec::new(), false);
     };
-    entries.flatten().any(|entry| {
-        entry.file_name().to_str().is_some_and(signin_name)
-            && fs::symlink_metadata(entry.path()).is_ok_and(|metadata| {
-                metadata.is_dir()
-                    && !path::foreign(&metadata)
-                    && metadata
-                        .modified()
-                        .ok()
-                        .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
-                        .is_some_and(|modified| modified > cutoff)
-            })
-    })
+    let mut found = Vec::new();
+    let mut unreadable = false;
+    for entry in entries.flatten() {
+        if !entry.file_name().to_str().is_some_and(signin_name) {
+            continue;
+        }
+        let file = STAGED_CREDENTIAL
+            .iter()
+            .fold(entry.path(), |path, part| path.join(part));
+        let policy = ReadPolicy::capped(STAGED_CREDENTIAL_CAP)
+            .mode(Mode::Private)
+            .owner(Owner::Mine)
+            .ancestors(Ancestors::NoLinkBelow(root));
+        match read::read(&file, &policy) {
+            read::Read::Bytes(bytes, _) => found.push(bytes),
+            _ => unreadable = true,
+        }
+    }
+    (found, unreadable)
 }
 
 fn antigravity_name(name: &str) -> bool {

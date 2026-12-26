@@ -1488,8 +1488,37 @@ fn a_t3_login_and_two_answers(home: &Path) -> String {
         EMAIL,
         SUBJECT,
     );
-    confirm_login(home, "native", "new-access", "new-refresh", EMAIL, SUBJECT);
+    confirm_login(
+        home,
+        "native",
+        "new-access",
+        "fixture-private-refresh",
+        EMAIL,
+        SUBJECT,
+    );
     folder
+}
+
+fn a_staged_sign_in(ccs: &Path) -> PathBuf {
+    let staged = aac_files::profile_staging::prepare_signin(
+        ccs,
+        aac_files::profile_staging::SignInTool::Antigravity,
+        &"a".repeat(16),
+        &format!("job_{}", "b".repeat(16)),
+    )
+    .unwrap();
+    let credential = agy_native_json(
+        "new-access",
+        "2099-01-01T00:00:00Z",
+        &fake_jwt(EMAIL, SUBJECT, "signature"),
+    )
+    .to_string();
+    write_private(
+        &staged,
+        ".gemini/antigravity-cli/antigravity-oauth-token",
+        credential.as_bytes(),
+    );
+    staged
 }
 
 fn staged_answer(home: &Path) -> Value {
@@ -1497,7 +1526,7 @@ fn staged_answer(home: &Path) -> Value {
         fs::read_to_string(home.join(".cache/ai-account-center/antigravity-t3-identities.json"))
             .unwrap();
     let proofs: Value = serde_json::from_str(&text).unwrap();
-    let key = sha256_hex(b"antigravity-t3:native:new-refresh");
+    let key = sha256_hex(b"antigravity-t3:native:fixture-private-refresh");
     proofs["proofs"].get(&key).cloned().unwrap_or(Value::Null)
 }
 
@@ -1507,16 +1536,7 @@ async fn a_confirm_step_leaves_the_answer_of_a_sign_in_still_staged_alone() {
     let home = dir.path().canonicalize().unwrap();
     let ccs = home.join(".ccs");
     a_t3_login_and_two_answers(&home);
-    let account = "a".repeat(16);
-    let job = format!("job_{}", "b".repeat(16));
-    let staged = aac_files::profile_staging::prepare_signin(
-        &ccs,
-        aac_files::profile_staging::SignInTool::Antigravity,
-        &account,
-        &job,
-    )
-    .unwrap();
-    assert!(staged.exists());
+    assert!(a_staged_sign_in(&ccs).exists());
 
     special::SpecialAdapter::new()
         .prepare_for("antigravity", &home, &ccs)

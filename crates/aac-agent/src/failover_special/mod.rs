@@ -120,23 +120,9 @@ impl SpecialAdapter {
         Ok(inventory(provider, home, platform, Some(ccs)).into_inventory_value())
     }
 
-    /// Confirm the accounts of this computer's sign-ins that inventory cannot read offline,
-    /// unless a sign-in of the same tool is still staged: its credential is not among the logins
-    /// yet, and an answer that sign-in still needs must not be read as the answer of a login
-    /// that is gone.
+    /// Confirm the accounts of this computer's sign-ins that inventory cannot read offline.
     pub async fn prepare_for(&mut self, provider: &str, home: &Path, ccs: &Path) {
-        if parse_special_provider(provider) == Some(ProviderId::Antigravity)
-            && aac_core::UtcMs::now().is_ok_and(|now| {
-                aac_files::profile_staging::signin_in_flight(
-                    ccs,
-                    aac_files::profile_staging::SignInTool::Antigravity,
-                    now.get(),
-                )
-            })
-        {
-            return;
-        }
-        prepare(provider, home, &SpecialEnv::default()).await;
+        prepare(provider, home, ccs, &SpecialEnv::default()).await;
     }
 
     /// Collect one previously inventoried private candidate.
@@ -860,9 +846,9 @@ pub async fn confirm_login_account(
 }
 
 /// Confirm, with the provider, the accounts of sign-ins that local files do not name.
-pub async fn prepare(provider: &str, home: &Path, env: &SpecialEnv<'_>) {
+pub async fn prepare(provider: &str, home: &Path, ccs: &Path, env: &SpecialEnv<'_>) {
     if parse_special_provider(provider) == Some(ProviderId::Antigravity) {
-        t3::prove(home, env).await;
+        t3::prove(home, ccs, env).await;
     }
 }
 

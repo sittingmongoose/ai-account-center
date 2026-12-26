@@ -226,7 +226,7 @@ impl SignIn {
     }
 
     async fn reading(&self, env: &SpecialEnv<'_>, identity: &str) -> Reading {
-        crate::failover_special::prepare("antigravity", &self.home, env).await;
+        crate::failover_special::prepare("antigravity", &self.home, &self.ccs, env).await;
         let found = inventory_with("antigravity", &self.home, "ubuntu", Some(&self.ccs), env);
         Reading {
             login: antigravity_logins_of(&found.candidates, identity)
