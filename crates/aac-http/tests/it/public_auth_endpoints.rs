@@ -2838,3 +2838,240 @@ async fn a_thrown_out_page_is_closed_and_answers_signed_out() {
     assert!(reply.headers().get(header::SET_COOKIE).is_none());
     page_is_open(&srv, &mut pages[0], "the next oldest page stays").await;
 }
+
+fn state_file(srv: &InProcessServer) -> PathBuf {
+    srv.root.join("auth/state.json")
+}
+
+fn write_state(srv: &InProcessServer, epoch: i64) {
+    write_private(
+        &state_file(srv),
+        &json!({"version": 1, "sessionEpoch": epoch}).to_string(),
+    );
+}
+
+fn read_epoch(srv: &InProcessServer) -> i64 {
+    let text = fs::read_to_string(state_file(srv)).unwrap();
+    let doc: Value = serde_json::from_str(&text).unwrap();
+    doc["sessionEpoch"].as_i64().unwrap()
+}
+
+async fn status_of(srv: &InProcessServer, path: &str, cookie: Option<&str>) -> StatusCode {
+    let request = srv.req(Method::GET, path);
+    let request = match cookie {
+        Some(cookie) => request.header(header::COOKIE, cookie),
+        None => request,
+    };
+    request.send().await.unwrap().status()
+}
+
+async fn ws_status(srv: &InProcessServer, path: &str, headers: &[(&str, &str)]) -> u16 {
+    let mut request = format!("ws://{}{path}", srv.addr)
+        .into_client_request()
+        .unwrap();
+    for (name, value) in headers {
+        request
+            .headers_mut()
+            .insert(name.parse::<HeaderName>().unwrap(), value.parse().unwrap());
+    }
+    match connect_async(request).await {
+        Ok(_) => 101,
+        Err(tokio_tungstenite::tungstenite::Error::Http(response)) => response.status().as_u16(),
+        Err(other) => panic!("the socket answered {other}"),
+    }
+}
+
+#[tokio::test]
+async fn a_damaged_state_file_leaves_the_page_check_and_sign_in_working() {
+    let srv = InProcessServer::start_with_doc(configured_auth_doc(None)).await;
+    write_state(&srv, 1);
+    let kept = srv.login(USERNAME, PASSWORD, Some(true)).await;
+    assert_eq!(
+        status_of(&srv, "/api/auth/session", Some(&kept)).await,
+        StatusCode::OK
+    );
+
+    let saved = fs::read(state_file(&srv)).unwrap();
+    fs::write(state_file(&srv), b"not a state").unwrap();
+
+    let page = status_of(&srv, "/", Some(&kept)).await;
+    assert_eq!(
+        page,
+        status_of(&srv, "/", None).await,
+        "the page's own files are served as they are to a browser without a sign-in"
+    );
+    assert_eq!(page, StatusCode::OK);
+
+    let check = srv
+        .req(Method::GET, "/api/auth/check")
+        .header(header::COOKIE, &kept)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(check.status(), StatusCode::OK);
+    let body = read_json(check).await;
+    assert_eq!(
+        body["authenticated"],
+        json!(false),
+        "a record says nothing while the epoch cannot be read"
+    );
+    assert!(
+        body["signedOutReason"].is_null(),
+        "the browser must not be told it was signed out"
+    );
+
+    let fresh = srv.login(USERNAME, PASSWORD, Some(true)).await;
+    assert_eq!(
+        status_of(&srv, "/api/auth/session", Some(&fresh)).await,
+        StatusCode::OK,
+        "the sign-in works and its browser is served"
+    );
+    let repaired: Value =
+        serde_json::from_str(&fs::read_to_string(state_file(&srv)).unwrap()).unwrap();
+    assert_eq!(
+        repaired["version"],
+        json!(1),
+        "the sign-in repairs the file"
+    );
+
+    fs::write(state_file(&srv), &saved).unwrap();
+}
+
+#[tokio::test]
+async fn a_request_while_the_epoch_cannot_be_read_is_refused_and_the_browser_stays() {
+    let srv = InProcessServer::start_with_doc(configured_auth_doc(None)).await;
+    write_state(&srv, 1);
+    let cookie = srv.login(USERNAME, PASSWORD, Some(true)).await;
+    assert_eq!(
+        status_of(&srv, "/api/auth/session", Some(&cookie)).await,
+        StatusCode::OK
+    );
+
+    let saved = fs::read(state_file(&srv)).unwrap();
+    fs::write(state_file(&srv), b"not a state").unwrap();
+
+    let refused = srv
+        .req(Method::GET, "/api/auth/session")
+        .header(header::COOKIE, &cookie)
+        .send()
+        .await
+        .unwrap();
+    let status = refused.status();
+    let body = read_json(refused).await;
+
+    fs::write(state_file(&srv), &saved).unwrap();
+    assert_eq!(
+        status_of(&srv, "/api/auth/session", Some(&cookie)).await,
+        StatusCode::OK,
+        "the next request, once the epoch reads again, signs the same browser in as before"
+    );
+    assert_eq!(
+        status,
+        StatusCode::SERVICE_UNAVAILABLE,
+        "an answer that needs a signed-in browser is refused while sign-in cannot be checked"
+    );
+    assert_eq!(body["code"], "auth_unavailable");
+}
+
+#[tokio::test]
+async fn a_device_token_beside_a_kept_record_is_served_while_the_epoch_cannot_be_read() {
+    let srv = InProcessServer::start_with_doc(configured_auth_doc(None)).await;
+    write_state(&srv, 1);
+    let kept = srv.login(USERNAME, PASSWORD, Some(true)).await;
+    let pair = srv
+        .req(Method::POST, "/api/auth/devices/pair")
+        .json(&json!({
+            "username": USERNAME,
+            "password": PASSWORD,
+            "deviceName": "Desk",
+            "platform": "windows"
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(pair.status(), StatusCode::CREATED);
+    let token = read_json(pair).await["token"].as_str().unwrap().to_owned();
+
+    fs::write(state_file(&srv), b"not a state").unwrap();
+    let served = srv
+        .req(Method::GET, "/api/accounts/settings")
+        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+        .header(header::COOKIE, &kept)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        served.status(),
+        StatusCode::OK,
+        "a device token with a kept record beside it is served as on live"
+    );
+}
+
+#[tokio::test]
+async fn the_socket_keeps_its_404_and_403_and_refuses_503_while_the_epoch_cannot_be_read() {
+    let srv = InProcessServer::start_with_doc(configured_auth_doc(None)).await;
+    write_state(&srv, 1);
+    let kept = srv.login(USERNAME, PASSWORD, Some(true)).await;
+    assert_eq!(ws_status(&srv, "/ws", &[("cookie", &kept)]).await, 101);
+
+    fs::write(state_file(&srv), b"not a state").unwrap();
+    assert_eq!(ws_status(&srv, "/not-ws", &[("cookie", &kept)]).await, 404);
+    assert_eq!(
+        ws_status(
+            &srv,
+            "/ws",
+            &[("cookie", &kept), ("origin", "https://elsewhere.example")]
+        )
+        .await,
+        403
+    );
+    assert_eq!(ws_status(&srv, "/ws", &[("cookie", &kept)]).await, 503);
+}
+
+#[tokio::test]
+async fn a_page_stays_open_through_one_unreadable_config() {
+    let srv = InProcessServer::start_with_doc(configured_auth_doc(None)).await;
+    write_state(&srv, 1);
+    let cookie = srv.login(USERNAME, PASSWORD, Some(true)).await;
+    let mut page = open_page(&srv, &cookie).await;
+
+    let saved = fs::read(state_file(&srv)).unwrap();
+    fs::write(state_file(&srv), b"not a state").unwrap();
+    srv.auth.events().publish(DashboardEvent::StatusChanged {});
+    match tokio::time::timeout(Duration::from_millis(900), page.next()).await {
+        Err(_) => {}
+        Ok(other) => {
+            panic!("the page was closed or answered while sign-in could not be checked: {other:?}")
+        }
+    }
+
+    fs::write(state_file(&srv), &saved).unwrap();
+    page_is_open(
+        &srv,
+        &mut page,
+        "the same page is served again once the config reads",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn a_config_that_says_the_sign_in_changed_closes_the_page() {
+    let srv = InProcessServer::start_with_doc(configured_auth_doc(None)).await;
+    write_state(&srv, 1);
+    let cookie = srv.login(USERNAME, PASSWORD, Some(true)).await;
+    let mut page = open_page(&srv, &cookie).await;
+
+    write_state(&srv, read_epoch(&srv) + 1);
+    srv.auth.events().publish(DashboardEvent::StatusChanged {});
+    match tokio::time::timeout(Duration::from_secs(20), page.next()).await {
+        Ok(Some(Ok(Message::Close(Some(frame))))) => {
+            assert_eq!(
+                u16::from(frame.code),
+                4001,
+                "the page is closed as signed out when the epoch is another one"
+            )
+        }
+        Ok(other) => panic!("the page answered {other:?}, not the signed-out close"),
+        Err(_) => panic!("the page was not closed within 20 s after the epoch changed"),
+    }
+}
