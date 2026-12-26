@@ -1066,7 +1066,10 @@ mod tests {
 
     #[tokio::test]
     async fn a_login_of_another_kind_is_no_gap_and_no_account() {
-        let google = Google::new(vec![]);
+        let google = Google::new(vec![(
+            "access-t3",
+            person("1234", "person@example.com", true),
+        )]);
         let env = SpecialEnv {
             now_secs: Some(NOW),
             identity: Some(&google),
@@ -1089,7 +1092,10 @@ mod tests {
 
     #[tokio::test]
     async fn a_file_that_cannot_be_read_is_a_gap() {
-        let google = Google::new(vec![]);
+        let google = Google::new(vec![(
+            "access-t3",
+            person("1234", "person@example.com", true),
+        )]);
         let env = SpecialEnv {
             now_secs: Some(NOW),
             identity: Some(&google),

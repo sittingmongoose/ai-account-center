@@ -1013,7 +1013,7 @@ mod tests {
 
     fn remembered_all(world: &World, answers: &[(&str, &str, &str)]) {
         let mut proofs = serde_json::Map::new();
-        for (place, access_of_the_login, access_seen) in answers.iter().copied() {
+        for (place, access_of_the_login, access_seen) in answers {
             proofs.insert(
                 sha256_hex(format!(
                     "antigravity-t3:{place}:refresh-of-{access_of_the_login}"
@@ -1268,13 +1268,13 @@ mod tests {
         let answers = answers_of(&world);
         assert!(
             answers["proofs"]
-                .get(&answer_for(&sha256_hex("one"), "new-access"))
+                .get(answer_for(&sha256_hex("one"), "new-access"))
                 .is_some(),
             "the folder it wrote is answered: {answers}"
         );
         assert!(
             answers["proofs"]
-                .get(&answer_for("native", "new-access"))
+                .get(answer_for("native", "new-access"))
                 .is_none(),
             "agy's own login was not written, so it gets no answer: {answers}"
         );
