@@ -2657,14 +2657,6 @@ fn change_time_drop(prints: &mut Map<String, Value>, keys: &[String]) {
     }
 }
 
-fn change_time_same_but_stamp(actual: &Value, expected: &Value) -> bool {
-    let mut without = actual.clone();
-    if let Some(print) = without.as_object_mut() {
-        print.shift_remove("changeStamp");
-    }
-    without == *expected
-}
-
 #[test]
 fn r84_a_settled_ledger_keeps_prints_without_a_change_time_unread() {
     let mut lab = Lab::new();
