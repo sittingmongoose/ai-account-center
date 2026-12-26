@@ -758,8 +758,21 @@ pub(super) mod tests {
             1,
             "the usage row stays what main serves: {row}"
         );
+        let key = super::identity_key(
+            &root,
+            banked::PROVIDER,
+            &json!({
+                "kind": banked::IDENTITY_KIND,
+                "key": identity_key(EMAIL, SUBJECT)
+            }),
+        );
         for _ in 0..200 {
-            if !asked.lock().expect("asked").is_empty() {
+            let kept = computers
+                .producer
+                .saved_observation(&key)
+                .await
+                .is_some_and(|record| banked::carried(Some(&record)).is_some());
+            if kept {
                 break;
             }
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
@@ -768,6 +781,17 @@ pub(super) mod tests {
             *asked.lock().expect("asked"),
             ["agy-banked".to_owned()],
             "the list was not asked for exactly once"
+        );
+        assert!(
+            banked::carried(
+                computers
+                    .producer
+                    .saved_observation(&key)
+                    .await
+                    .as_ref()
+            )
+            .is_some(),
+            "the account's own record did not gain the list"
         );
 
         let shown = computers
