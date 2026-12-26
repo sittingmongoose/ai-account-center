@@ -316,7 +316,7 @@ fn rate_source(source: &str) -> &'static str {
     }
 }
 
-fn rate_text(m: &PageModel) -> String {
+fn rate_text(m: &PageModel, zone: &Zone) -> String {
     if is_free_rate(m.rate.as_ref()) {
         return "Free: this model has no per-token charge at its listed rate, so its cost is $0. It is a known price, never unknown.".to_owned();
     }
@@ -329,8 +329,25 @@ fn rate_text(m: &PageModel) -> String {
             money_text(rate.cache_read),
             rate_source(&rate.source)
         );
+        let changed = if rate.changed.is_empty() {
+            String::new()
+        } else {
+            let days = rate
+                .changed
+                .iter()
+                .filter_map(|at| analytics_view::md_txt(zone, *at))
+                .collect::<Vec<_>>();
+            if days.is_empty() {
+                String::new()
+            } else {
+                format!(
+                    " The price changed on {}. Each hour is counted at the price it had then.",
+                    and_list(&days)
+                )
+            }
+        };
         return format!(
-            "{base}{}",
+            "{base}{changed}{}",
             if m.mode == "rates" {
                 " The four parts add up to the logged estimate."
             } else {
@@ -357,7 +374,12 @@ fn tool_names(tools: &[String]) -> String {
 }
 
 /// `modelRows`: one row per shown model, with its split, ratio and rate words.
-pub fn model_rows(data: &ActivityData, state: &PageState, window_text: &str) -> R<Vec<Value>> {
+pub fn model_rows(
+    data: &ActivityData,
+    state: &PageState,
+    window_text: &str,
+    zone: &Zone,
+) -> R<Vec<Value>> {
     let list = models_shown(data, state);
     let max = list
         .iter()
@@ -472,7 +494,7 @@ pub fn model_rows(data: &ActivityData, state: &PageState, window_text: &str) -> 
                     share2((m.tok.cache_read + m.tok.cache_write) / (m.tok.input + m.tok.cache_read + m.tok.cache_write).max(1.0) * 100.0)
                 ),
             },
-            "rate": format!("{}{}", rate_text(m), if partial { " The cost shown is partial." } else { "" }),
+            "rate": format!("{}{}", rate_text(m, zone), if partial { " The cost shown is partial." } else { "" }),
         }));
     }
     Ok(rows)
@@ -918,7 +940,7 @@ pub fn cbm_json(
         ),
         "note": note,
         "sort": if state.cbm_sort == "tokens" { "tokens" } else { "cost" },
-        "rows": model_rows(data, state, &window_text)?,
+        "rows": model_rows(data, state, &window_text, zone)?,
         "foot": foot.join(" "),
         "empty": empty,
     }))

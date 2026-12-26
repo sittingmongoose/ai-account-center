@@ -211,12 +211,21 @@ pub struct Rate {
     pub cache_read: f64,
     /// `source` (`"builtin"` when the row carries none).
     pub source: String,
+    /// The moments the price changed at inside the model's hours, in order; empty when one price
+    /// held throughout, which is also what a model CCS lists no rate for carries.
+    pub changed: Vec<i64>,
 }
 
 impl Rate {
     /// The JSON the view writes (`{in, out, cw, cr, source}`).
     pub fn to_json(&self) -> Value {
-        json!({ "in": self.input, "out": self.output, "cw": self.cache_write, "cr": self.cache_read, "source": self.source })
+        let mut value = json!({ "in": self.input, "out": self.output, "cw": self.cache_write, "cr": self.cache_read, "source": self.source });
+        if !self.changed.is_empty()
+            && let Value::Object(fields) = &mut value
+        {
+            fields.insert("changedAt".into(), json!(self.changed));
+        }
+        value
     }
 }
 
@@ -253,6 +262,16 @@ pub fn listed_rate(rates: Option<&Value>) -> Option<Rate> {
             .filter(|s| !s.is_empty())
             .unwrap_or("builtin")
             .to_owned(),
+        changed: rates
+            .get("changedAt")
+            .and_then(Value::as_array)
+            .map(|moments| {
+                moments
+                    .iter()
+                    .filter_map(Value::as_i64)
+                    .collect::<Vec<i64>>()
+            })
+            .unwrap_or_default(),
     })
 }
 
@@ -341,6 +360,7 @@ pub fn model_split(
             cache_write: rate.cache_write,
             cache_read: rate.cache_read,
             source: rate.source.to_owned(),
+            changed: Vec::new(),
         });
         return if listed.is_some() && reconciled.reconciled {
             Split {

@@ -1,5 +1,6 @@
 //! A value that holds from a moment: the endless one first, then each later one with the instant it
 //! holds from, in order.
+use alloc::vec::Vec;
 
 /// `Holds`: the value before its first change, always present, then each later value with the moment
 /// it holds from.

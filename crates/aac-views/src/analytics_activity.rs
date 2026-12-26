@@ -1387,6 +1387,7 @@ struct PricedModel {
     values: [f64; 6],
     parts: Option<[f64; 4]>,
     rates: Option<HourRate>,
+    price: Option<Price>,
     quality: f64,
 }
 struct PricedBreakdowns {
@@ -1449,6 +1450,7 @@ fn price_breakdowns(
             values,
             parts,
             rates,
+            price: found.map(|row| row.price.clone()),
             quality,
         });
         match parts {
@@ -1935,7 +1937,10 @@ fn project(
         provider: String,
         totals: Accumulator,
         rates: Option<HourRate>,
-        rates_seen: bool,
+        price: Option<Price>,
+        first_at: i64,
+        last_at: i64,
+        moved: Vec<i64>,
         tools: Vec<String>,
     }
     let mut model_buckets: OrderedMap<ModelBucket> = OrderedMap::new();
@@ -2050,7 +2055,10 @@ fn project(
                         provider: bucket.provider.clone(),
                         totals: clone_accumulator(&bucket.totals),
                         rates: bucket.rates.clone(),
-                        rates_seen: bucket.rates_seen,
+                        price: bucket.price.clone(),
+                        first_at: bucket.first_at,
+                        last_at: bucket.last_at,
+                        moved: bucket.moved.clone(),
                         tools: bucket.tools.clone(),
                     });
                     let bucket = existing.get_or_insert(ModelBucket {
@@ -2058,7 +2066,10 @@ fn project(
                         provider: source.provider.clone(),
                         totals: Accumulator::new(),
                         rates: None,
-                        rates_seen: false,
+                        price: None,
+                        first_at: at_ms,
+                        last_at: at_ms,
+                        moved: Vec::new(),
                         tools: Vec::new(),
                     });
                     if !bucket.tools.contains(&result.tool) {
@@ -2066,15 +2077,20 @@ fn project(
                     }
                     bucket.totals.add_values(&model.values);
                     bucket.totals.add_parts(model.parts.as_ref());
-                    if !bucket.rates_seen {
-                        bucket.rates = model.rates.clone();
-                    } else if bucket.rates.is_some()
-                        && (model.rates.is_none()
-                            || !same_rates(bucket.rates.as_ref(), model.rates.as_ref()))
+                    if bucket.rates.is_some()
+                        && !same_rates(bucket.rates.as_ref(), model.rates.as_ref())
                     {
-                        bucket.rates = None;
+                        bucket.moved.push(at_ms);
                     }
-                    bucket.rates_seen = true;
+                    if let Some(price) = &model.price {
+                        if bucket.price.as_ref().is_some_and(|held| held != price) {
+                            bucket.moved.push(at_ms);
+                        }
+                        bucket.price = Some(price.clone());
+                    }
+                    bucket.rates = model.rates.clone();
+                    bucket.first_at = bucket.first_at.min(at_ms);
+                    bucket.last_at = bucket.last_at.max(at_ms);
                     if let Some(bucket) = existing {
                         model_buckets.set(key, bucket);
                     }
@@ -2508,13 +2524,28 @@ fn project(
                 }
             }
             if let Some(target) = out.as_object_mut() {
-                target.insert(
-                    "rates".into(),
-                    row.rates
-                        .as_ref()
-                        .map(Pricing::value)
-                        .unwrap_or(Value::Null),
-                );
+                let changed = row
+                    .price
+                    .as_ref()
+                    .map(|price| {
+                        let mut changes = price.changes_between(row.first_at, row.last_at);
+                        changes.extend(row.moved.iter().copied());
+                        changes.sort_unstable();
+                        changes.dedup();
+                        changes
+                    })
+                    .unwrap_or_default();
+                let mut rates = row
+                    .rates
+                    .as_ref()
+                    .map(Pricing::value)
+                    .unwrap_or(Value::Null);
+                if !changed.is_empty()
+                    && let Value::Object(fields) = &mut rates
+                {
+                    fields.insert("changedAt".into(), json!(changed));
+                }
+                target.insert("rates".into(), rates);
                 target.insert(
                     "tools".into(),
                     json!(
