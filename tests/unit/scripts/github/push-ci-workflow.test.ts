@@ -278,6 +278,13 @@ const appUpdates = [
   'cargo test --locked -p aac-agent --lib apps:: --no-fail-fast',
   'cargo test --locked -p aac-agent --test apps_update --features parity-fixtures --no-fail-fast',
 ];
+const macLimited = [
+  'python3 scripts/github/test-limit.py 120 480 signin cargo test --locked -p aac-agent --lib -- signin_session',
+  'python3 scripts/github/test-limit.py 120 180 cancel cargo test --locked -p aac-agent --test signin_cancel --test antigravity_verb',
+  'python3 scripts/github/test-limit.py 120 240 jobs cargo test --locked -p aac-http --lib -- lifecycle_jobs signin_callbacks',
+  'python3 scripts/github/test-limit.py 120 300 apps cargo test --locked -p aac-agent --lib -- apps::',
+  'python3 scripts/github/test-limit.py 240 480 update cargo test --locked -p aac-agent --test apps_update --features parity-fixtures',
+];
 const everyEventJobs = sourceJobs.filter(([name]) => name !== preLandJob);
 
 function commandsOf(job: Job): string {
@@ -1329,12 +1336,19 @@ describe('push ci workflow coverage', () => {
     const mac = jobs['mac-tests'];
     expect(mac['runs-on']).toBe('macos-latest');
     expect(jobs['ci-gate'].needs).toContain('mac-tests');
-    expect(commandsOf(mac).split('\n').map((line) => line.trim()).filter(Boolean)).toEqual([
-      'cargo test --locked -p aac-agent --lib signin_session --no-fail-fast',
-      'cargo test --locked -p aac-agent --test signin_cancel --test antigravity_verb --no-fail-fast',
-      'cargo test --locked -p aac-http --lib --no-fail-fast -- lifecycle_jobs signin_callbacks',
-      ...appUpdates,
-    ]);
+    expect(commandsOf(mac).split('\n').map((line) => line.trim()).filter(Boolean)).toEqual(
+      macLimited,
+    );
+  });
+
+  test('every step of the Mac job ends with the name of the test that stands', () => {
+    const lines = commandsOf(jobs['mac-tests'])
+      .split('\n')
+      .map((line) => line.trim())
+      .filter(Boolean);
+    for (const line of lines) {
+      expect(line).toMatch(/^python3 scripts\/github\/test-limit\.py \d+ \d+ \w+ cargo test /);
+    }
   });
 
   test('the Mac job runs in the land check and its rehearsal, never on main or a pull request', () => {
@@ -1731,12 +1745,7 @@ describe('the commands each job runs', () => {
       `${scanner} --no-fail-fast --test agy_paging`,
       `${scanner} --no-fail-fast --lib "\${tests[@]}"`,
     ],
-    'mac-tests': [
-      'cargo test --locked -p aac-agent --lib signin_session --no-fail-fast',
-      'cargo test --locked -p aac-agent --test signin_cancel --test antigravity_verb --no-fail-fast',
-      'cargo test --locked -p aac-http --lib --no-fail-fast -- lifecycle_jobs signin_callbacks',
-      ...appUpdates,
-    ],
+    'mac-tests': macLimited,
   };
 
   test('every job runs exactly its commands, on every computer it uses', () => {

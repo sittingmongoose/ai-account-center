@@ -135,23 +135,40 @@ async fn a_cli_that_has_been_reaped_is_no_longer_signalled_by_its_number() {
     assert_eq!(after_the_reap, "killpg\n", "{calls}");
 }
 
+const START_WITHIN: Duration = Duration::from_secs(20);
+
+async fn started(dir: &std::path::Path) -> bool {
+    let mark = dir.join("starting");
+    let deadline = tokio::time::Instant::now() + START_WITHIN;
+    loop {
+        if mark.exists() {
+            return true;
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return false;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+fn release(dir: &std::path::Path) {
+    std::fs::write(dir.join("go"), b"").expect("the relay may go on");
+}
+
 #[tokio::test]
 async fn a_stop_while_the_relay_is_starting_is_a_seen_end() {
     let dir = tempfile::tempdir().expect("relay fixture");
     std::fs::write(
         dir.path().join("sitecustomize.py"),
         concat!(
-            "import os\n",
+            "import os, time\n",
             "_here = os.path.dirname(__file__)\n",
-            "open(os.path.join(_here, 'starting'), 'w').close()\n",
-            "open(os.path.join(_here, 'go')).close()\n",
+            "open(os.path.join(_here, 'starting'), 'w').write('1')\n",
+            "while not os.path.exists(os.path.join(_here, 'go')):\n",
+            "    time.sleep(0.005)\n",
         ),
     )
     .expect("startup fixture module");
-    for pipe in ["starting", "go"] {
-        nix::unistd::mkfifo(&dir.path().join(pipe), nix::sys::stat::Mode::S_IRWXU)
-            .expect("startup fixture pipe");
-    }
     let env = BTreeMap::from([
         ("PATH".into(), std::env::var("PATH").unwrap_or_default()),
         ("PYTHONPATH".into(), dir.path().display().to_string()),
@@ -162,17 +179,9 @@ async fn a_stop_while_the_relay_is_starting_is_a_seen_end() {
         env,
         pty: true,
     });
-    tokio::fs::read(dir.path().join("starting"))
-        .await
-        .expect("the relay is starting");
+    assert!(started(dir.path()).await, "the relay is starting");
     handle.kill();
-    let go = tokio::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open(dir.path().join("go"))
-        .await
-        .expect("the relay may go on");
+    release(dir.path());
     let seen = handle.stop().await;
-    drop(go);
     assert!(seen, "the end was not seen");
 }
