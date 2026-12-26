@@ -1036,6 +1036,47 @@ mod tests {
         jobs.stop().await;
     }
 
+    #[tokio::test]
+    async fn r1_a_removal_refused_for_a_busy_account_list_names_its_reason() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let (native, jobs) = start_native(&root).await;
+        ready_root(&root, &native).await;
+        let held = native
+            .owners
+            .claim(
+                aac_files::registry::rows().unwrap(),
+                "account-registry",
+                &root,
+                None,
+            )
+            .unwrap();
+
+        let _turn = LOG_TURN.lock().await;
+        let log = removal_log();
+        let before = log.lock().expect("removal log").len();
+        let started = std::time::Instant::now();
+        let answer = remove(&native, &named_key("ubuntu", None)).await;
+        let waited = started.elapsed();
+        drop(held);
+        let text = {
+            let bytes = log.lock().expect("removal log");
+            String::from_utf8_lossy(&bytes[before..]).to_string()
+        };
+        println!("R1 account list held: waited {waited:?}, answer {answer:?}, log {text:?}");
+        assert!(matches!(answer, Err(Refusal::Failed)));
+        assert!(
+            text.contains("Busy"),
+            "the failed removal left no reason in the log: {text:?}"
+        );
+        jobs.stop().await;
+    }
+
     fn source(provider: &str, credential: Credential) -> Source {
         Source {
             id: format!("{provider}:usage"),

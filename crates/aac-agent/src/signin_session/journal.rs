@@ -109,6 +109,15 @@ fn recovery_job(job: &Value) -> Value {
     })
 }
 
+#[cfg(test)]
+type Hook = Box<dyn FnOnce()>;
+
+#[cfg(test)]
+thread_local! {
+    static BETWEEN_READ_AND_WRITE: std::cell::RefCell<Option<Hook>> =
+        const { std::cell::RefCell::new(None) };
+}
+
 /// The journal under one CCS root.
 pub struct Journal {
     root: PathBuf,
@@ -153,6 +162,10 @@ impl Journal {
         }
         let bytes = serde_json::to_vec(&merged)
             .map_err(|_| Failure::new(Cause::Bug, "journal encoding failed"))?;
+        #[cfg(test)]
+        if let Some(hook) = BETWEEN_READ_AND_WRITE.with(|slot| slot.borrow_mut().take()) {
+            hook();
+        }
         aac_files::wait_while_busy(BUSY_WITHIN, || {
             self.store(id).and_then(|store| store.write(&bytes))
         })
@@ -687,6 +700,53 @@ mod tests {
                 path.display()
             );
         }
+    }
+
+    fn cancel_while_the_job_is_held(held_for: std::time::Duration) {
+        let dir = private_dir();
+        let journal = Journal::open(dir.path()).unwrap();
+        let id = "job_0123456789abcdef";
+        journal
+            .record(&entry(id, "waiting", std::process::id(), None))
+            .unwrap();
+        let root = dir.path().to_path_buf();
+        BETWEEN_READ_AND_WRITE.with(|slot| {
+            *slot.borrow_mut() = Some(Box::new(move || {
+                let held = aac_files::registry::claim_as_agent(
+                    "signin-jobs",
+                    &root,
+                    Some("job_0123456789abcdef.json"),
+                )
+                .unwrap();
+                std::thread::spawn(move || {
+                    std::thread::sleep(held_for);
+                    drop(held);
+                });
+            }));
+        });
+        let started = std::time::Instant::now();
+        let answer = journal.request_cancel(id).map(|entry| entry.is_some());
+        let waited = started.elapsed();
+        println!("R1 held {held_for:?} waited {waited:?} answer {answer:?}");
+        assert!(
+            matches!(answer, Ok(true)),
+            "the cancel was not recorded after {waited:?}, the job held for {held_for:?}: {answer:?}"
+        );
+    }
+
+    #[test]
+    fn r1_a_cancel_outlasts_a_job_held_for_one_and_a_half_seconds() {
+        cancel_while_the_job_is_held(std::time::Duration::from_millis(1500));
+    }
+
+    #[test]
+    fn r1_a_cancel_outlasts_a_job_held_for_a_moment() {
+        cancel_while_the_job_is_held(std::time::Duration::from_millis(150));
+    }
+
+    #[test]
+    fn r1_how_long_a_cancel_waits_before_it_gives_up() {
+        cancel_while_the_job_is_held(std::time::Duration::from_secs(20));
     }
 
     #[test]
