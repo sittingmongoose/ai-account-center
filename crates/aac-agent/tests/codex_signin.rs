@@ -2991,3 +2991,120 @@ fn two_seen_neighbour_two_homes_and_no_name_start_nothing() {
     let answer = sign_in_again(&computer, "work");
     assert_eq!(answer["code"], "instance_missing", "{answer}");
 }
+
+fn one_folder(first: &str, second: Option<&str>, prepare: impl Fn(&Computer, &Path)) -> Value {
+    let computer = Computer::new();
+    let one = computer.instance("one");
+    folder(&one);
+    let mut entries = serde_json::Map::new();
+    entries.insert(
+        "codex_0".into(),
+        json!({"driver":"codex","displayName":first,"config":{"homePath":one}}),
+    );
+    if let Some(second) = second {
+        entries.insert(
+            "codex_1".into(),
+            json!({"driver":"codex","displayName":second,"config":{"homePath":one}}),
+        );
+    }
+    computer.settings(Value::Object(entries));
+    prepare(&computer, &one.join("auth.json"));
+    sign_in_again(&computer, "work")
+}
+
+#[test]
+fn lead_two_unnamed_instances_on_one_folder_are_one_home() {
+    let answer = one_folder("Laptop", Some("Spare"), |_, _| {});
+    assert_eq!(answer["status"], "ok", "{answer}");
+}
+
+#[test]
+fn lead_two_instances_named_for_work_on_one_folder_are_one_home() {
+    let answer = one_folder(
+        "work@example.test",
+        Some("work@example.test (second)"),
+        |_, _| {},
+    );
+    assert_eq!(answer["status"], "ok", "{answer}");
+}
+
+#[test]
+fn lead_two_instances_named_for_work_on_one_emptied_folder_are_one_home() {
+    let answer = one_folder(
+        "work@example.test",
+        Some("work@example.test (second)"),
+        |_, path| file(path, "{}"),
+    );
+    assert_eq!(answer["status"], "ok", "{answer}");
+}
+
+#[test]
+fn lead_two_unnamed_instances_on_one_folder_work_was_seen_in_are_one_home() {
+    let answer = one_folder("Laptop", Some("Spare"), |computer, path| {
+        the_reading_saw_it_then_it_went(computer, path, "work")
+    });
+    assert_eq!(answer["status"], "ok", "{answer}");
+}
+
+#[test]
+fn lead_one_named_and_one_unnamed_instance_on_one_folder_are_one_home() {
+    let answer = one_folder("work@example.test", Some("Spare"), |_, _| {});
+    assert_eq!(answer["status"], "ok", "{answer}");
+}
+
+#[test]
+fn lead_one_unnamed_instance_on_its_own_folder_is_one_home() {
+    let answer = one_folder("Laptop", None, |_, _| {});
+    assert_eq!(answer["status"], "ok", "{answer}");
+}
+
+#[test]
+fn lead_one_instance_named_for_work_on_its_own_folder_is_one_home() {
+    let answer = one_folder("work@example.test", None, |_, _| {});
+    assert_eq!(answer["status"], "ok", "{answer}");
+}
+
+#[test]
+fn lead_another_accounts_name_and_a_spare_on_one_folder_hold_work() {
+    let answer = one_folder("team@example.test", Some("Spare"), |_, _| {});
+    assert_eq!(answer["status"], "ok", "{answer}");
+}
+
+#[test]
+fn lead_two_folders_one_written_by_two_instances_the_named_one_is_taken() {
+    let computer = Computer::new();
+    let shared = computer.instance("shared");
+    let named = computer.instance("named");
+    folder(&shared);
+    folder(&named);
+    computer.settings(json!({
+        "codex_0": {"driver":"codex","displayName":"Laptop","config":{"homePath":shared}},
+        "codex_1": {"driver":"codex","displayName":"Spare","config":{"homePath":shared}},
+        "codex_2": {"driver":"codex","displayName":"work@example.test",
+            "config":{"homePath":named}},
+    }));
+
+    let answer = sign_in_again(&computer, "work");
+
+    assert_eq!(answer["status"], "ok", "{answer}");
+    assert_eq!(
+        std::fs::read_to_string(named.join("auth.json")).unwrap(),
+        login("work", "new")
+    );
+    assert!(!shared.join("auth.json").exists());
+}
+
+#[test]
+fn lead_the_terminal_folder_named_once_as_a_tilde_path_and_once_as_an_empty_one() {
+    let computer = Computer::new();
+    folder(&computer.home.join(".codex"));
+    computer.settings(json!({
+        "codex_0": {"driver":"codex","displayName":"Laptop","config":{"homePath":"~/.codex"}},
+        "codex_1": {"driver":"codex","displayName":"Spare","config":{"homePath":""}},
+    }));
+
+    let answer = sign_in_again(&computer, "work");
+
+    assert_eq!(answer["status"], "ok", "{answer}");
+    assert_eq!(computer.read_default(), login("work", "new"));
+}
