@@ -278,7 +278,6 @@ const appUpdates = [
   'cargo test --locked -p aac-agent --lib apps:: --no-fail-fast',
   'cargo test --locked -p aac-agent --test apps_update --features parity-fixtures --no-fail-fast',
 ];
-const signinSession = 'cargo test --locked -p aac-agent --lib signin_session --no-fail-fast';
 const everyEventJobs = sourceJobs.filter(([name]) => name !== preLandJob);
 
 function commandsOf(job: Job): string {
@@ -1728,7 +1727,7 @@ describe('the commands each job runs', () => {
     ],
     'windows-agent-tests': [
       'cargo test --locked -p aac-agent --lib apps:: --no-fail-fast',
-      signinSession,
+      'cargo test --locked -p aac-agent --lib signin_session:: --no-fail-fast',
       'cargo test --locked -p aac-agent --test apps_update --features parity-fixtures --no-fail-fast',
       'cargo test --locked -p aac-files -p aac-store --doc --no-fail-fast',
     ],
@@ -1738,7 +1737,7 @@ describe('the commands each job runs', () => {
       `${scanner} --no-fail-fast --lib "\${tests[@]}"`,
     ],
     'mac-tests': [
-      signinSession,
+      'cargo test --locked -p aac-agent --lib signin_session --no-fail-fast',
       'cargo test --locked -p aac-agent --test signin_cancel --test antigravity_verb --no-fail-fast',
       'cargo test --locked -p aac-http --lib --no-fail-fast -- lifecycle_jobs signin_callbacks',
       ...appUpdates,
