@@ -2649,6 +2649,14 @@ impl ChangeTimeWatch {
     }
 }
 
+fn change_time_drop(prints: &mut Map<String, Value>, keys: &[String]) {
+    for key in keys {
+        if let Some(print) = prints.get_mut(key).and_then(Value::as_object_mut) {
+            print.shift_remove("changeStamp");
+        }
+    }
+}
+
 #[test]
 fn r84_a_settled_ledger_keeps_prints_without_a_change_time_unread() {
     let mut lab = Lab::new();
@@ -2658,22 +2666,21 @@ fn r84_a_settled_ledger_keeps_prints_without_a_change_time_unread() {
     let kept_packed = change_time_packed(&day, "10-01-00", 0x6000_0012, R84_SETTLED_HOUR);
     let grown_plain = change_time_rollout(&day, "10-02-00", 0x6000_0013, R84_SETTLED_HOUR);
     let grown_packed = change_time_packed(&day, "10-03-00", 0x6000_0014, R84_SETTLED_HOUR);
+    let_the_prints_settle();
     let start = at(R84_NOW);
     assert!(lab.pass(start).complete, "the first pass completes");
     let first = r84_prints(&lab.r84_cache());
-    let kept_plain_key = file_key(0x6000_0011);
-    let kept_packed_key = file_key(0x6000_0012);
-    let grown_plain_key = file_key(0x6000_0013);
-    let grown_packed_key = file_key(0x6000_0014);
-    for (key, saved) in [
-        (&kept_plain_key, &first[&kept_plain_key]),
-        (&kept_packed_key, &first[&kept_packed_key]),
-        (&grown_plain_key, &first[&grown_plain_key]),
-        (&grown_packed_key, &first[&grown_packed_key]),
-    ] {
+    let keys = [
+        file_key(0x6000_0011),
+        file_key(0x6000_0012),
+        file_key(0x6000_0013),
+        file_key(0x6000_0014),
+    ];
+    for key in &keys {
         assert!(
-            saved.get("changeStamp").is_none(),
-            "{key}: a log read too young is saved without its change time: {saved:?}"
+            first[key]["changeStamp"].is_string(),
+            "{key}: a log that settled before the pass is saved with its change time: {:?}",
+            first[key]
         );
     }
     assert_eq!(
@@ -2682,45 +2689,61 @@ fn r84_a_settled_ledger_keeps_prints_without_a_change_time_unread() {
         "every rollout is counted once"
     );
 
+    let mut old_ledger = first.clone();
+    change_time_drop(&mut old_ledger, &keys);
+
     let kept_plain_watch = ChangeTimeWatch::of(&kept_plain);
     let kept_packed_watch = ChangeTimeWatch::of(&kept_packed);
     let grown_plain_watch = ChangeTimeWatch::of(&grown_plain);
     let grown_packed_watch = ChangeTimeWatch::of(&grown_packed);
-    let_the_prints_settle();
     change_time_write(&grown_plain, 0x6000_0013, R84_SETTLED_HOUR, true);
     change_time_pack(&grown_packed, 0x6000_0014, R84_SETTLED_HOUR, true);
+    let second_at = start + 10 * MINUTE;
+    let (text, packed) = lab.packed_request(second_at, |prints| change_time_drop(prints, &keys));
+    let bytes = lab.scan_text(&text, aac_protocol::MAX_SCAN_FRAME_BYTES);
     assert!(
-        lab.pass(start + 10 * MINUTE).complete,
-        "the second pass completes"
+        lab.merge(second_at, packed, bytes).complete,
+        "the second pass over a ledger from before the change time completes"
     );
     let second = r84_prints(&lab.r84_cache());
+    let kept_plain_key = &keys[0];
+    let kept_packed_key = &keys[1];
+    let grown_plain_key = &keys[2];
+    let grown_packed_key = &keys[3];
     assert_eq!(
         kept_plain_watch.counted(),
         (0, 0),
         "a settled log without a change time is not looked at again, header or body: {:?}",
-        second[&kept_plain_key]
+        second[kept_plain_key]
     );
     assert_eq!(
-        second[&kept_plain_key], first[&kept_plain_key],
-        "its print stays as it was"
+        second[kept_plain_key], old_ledger[kept_plain_key],
+        "its print stays as the old ledger has it, without a change time"
     );
     assert_eq!(
         kept_packed_watch.counted(),
         (0, 0),
         "the kept packed log neither: {:?}",
-        second[&kept_packed_key]
+        second[kept_packed_key]
     );
     assert_eq!(
-        second[&kept_packed_key], first[&kept_packed_key],
-        "the kept packed print stays as it was"
+        second[kept_packed_key], old_ledger[kept_packed_key],
+        "the kept packed print stays as the old ledger has it"
     );
+    for key in [kept_plain_key, kept_packed_key] {
+        assert!(
+            second[key].get("changeStamp").is_none(),
+            "{key}: nothing hands a change time to a print the pass did not read: {:?}",
+            second[key]
+        );
+    }
     assert_ne!(
         grown_plain_watch.counted(),
         (0, 0),
         "the grown plain log is looked at, so the counters are live"
     );
     assert_ne!(
-        second[&grown_plain_key], first[&grown_plain_key],
+        second[grown_plain_key], old_ledger[grown_plain_key],
         "and its print moves with it"
     );
     assert_ne!(
@@ -2729,9 +2752,16 @@ fn r84_a_settled_ledger_keeps_prints_without_a_change_time_unread() {
         "the grown packed log is looked at too, so a packed zero means something"
     );
     assert_ne!(
-        second[&grown_packed_key], first[&grown_packed_key],
+        second[grown_packed_key], old_ledger[grown_packed_key],
         "and its print moves with it"
     );
+    for key in [grown_plain_key, grown_packed_key] {
+        assert!(
+            second[key]["changeStamp"].is_string(),
+            "{key}: a log the pass reads is saved with its change time again: {:?}",
+            second[key]
+        );
+    }
     assert_eq!(
         lab.hour_input(R84_SETTLED_HOUR),
         40,
