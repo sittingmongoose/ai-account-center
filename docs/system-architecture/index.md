@@ -305,7 +305,8 @@ session has ended (its epoch is no longer `auth/state.json`'s, or it is not sign
 cannot be read), then a signed-in record that did not ask to be remembered, then one that did,
 then a record whose dashboard socket is open, then the browser signing in; inside a group the
 longest unused goes first. `open` is given no open socket and no signer, so a restart keeps
-what it finds, and an ended record is not removed before its browser has been answered. A
+what it finds — unexpired records, at most 500 — and an ended record stays until its place is
+needed, and then goes first. A
 sign-in or sign-out is on disk before it is answered; one dashboard process writes the file. A password
 changed outside the dashboard (via environment variables or direct `config.yaml` edits) while
 it was down signs every kept session out at the next start (`~/.ccs/auth/credential.json` holds
