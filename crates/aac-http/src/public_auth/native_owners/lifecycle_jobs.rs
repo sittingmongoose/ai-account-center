@@ -41,6 +41,7 @@ pub(super) fn route<'a>(method: &Method, path: &'a str) -> Option<(Action, &'a s
 
 struct Record {
     job: DashboardSignInJob,
+    started: bool,
     code_sent: bool,
     installing: bool,
     committed: bool,
@@ -107,6 +108,7 @@ impl Jobs {
         let installing = finish.is_none() && previous.is_some_and(|record| record.installing);
         let committed = previous.is_some_and(|record| record.committed);
         let stop_requested = previous.is_some_and(|record| record.stop_requested);
+        let started = previous.is_some_and(|record| record.started) || job.state != "starting";
         if previous.is_some_and(|record| record.finished_at.is_some()) && finish.is_none() {
             return;
         }
@@ -114,6 +116,7 @@ impl Jobs {
             id,
             Some(Record {
                 job,
+                started,
                 code_sent,
                 installing,
                 committed,
@@ -222,6 +225,32 @@ impl Jobs {
     }
 
     async fn cancel(&self, native: &NativeOwners, id: String, secure: bool) -> Reply {
+        let ended_before_starting = {
+            let Ok(mut jobs) = self.0.lock() else {
+                return unknown();
+            };
+            let Some(record) = jobs.get_mut(&id).and_then(Option::as_mut) else {
+                return unknown();
+            };
+            if finished(&record.job.state) {
+                return answer(record.job.clone(), secure);
+            }
+            if !record.started {
+                record.stop_requested = true;
+                record.job = cancelled(record.job.clone());
+                record.finished_at = Some(now());
+                Some(record.job.clone())
+            } else {
+                None
+            }
+        };
+        if let Some(job) = ended_before_starting {
+            self.2.notify_waiters();
+            native.events.publish(DashboardEvent::SigninJob {
+                job: Box::new(job.clone()),
+            });
+            return answer(job, secure);
+        }
         let first = {
             let Ok(mut jobs) = self.0.lock() else {
                 return unknown();
@@ -466,6 +495,16 @@ impl Jobs {
         })
     }
 
+    fn begins(&self, id: &str) -> Result<(), Option<DashboardSignInJob>> {
+        let Ok(mut jobs) = self.0.lock() else {
+            return Err(None);
+        };
+        let Some(record) = jobs.get_mut(id).and_then(Option::as_mut) else {
+            return Err(None);
+        };
+        stopped_before_starting(record)
+    }
+
     pub(super) fn stopped(&self, id: &str) -> bool {
         self.0
             .lock()
@@ -521,6 +560,7 @@ impl Jobs {
                 id,
                 Some(Record {
                     job: job.clone(),
+                    started: false,
                     code_sent: false,
                     installing: false,
                     committed: false,
@@ -554,6 +594,14 @@ impl Jobs {
     ) {
         let id = initial.id.clone();
         let _turn = self.turn(&initial.provider).await;
+        match self.begins(&id) {
+            Ok(()) => {}
+            Err(Some(job)) => {
+                self.publish(native, job);
+                return;
+            }
+            Err(None) => return,
+        }
         let command = flow.prepare(&native.agents, &id).await;
         let (mut job, install) = match command {
             Ok(command) if !self.stopped(&id) => {
@@ -590,9 +638,7 @@ impl Jobs {
             && self.cancel_requested(&id)
             && !self.committed(&id)
         {
-            job.state = "cancelled".into();
-            job.error = None;
-            job.verification = None;
+            job = cancelled(job);
         } else if install && job.state == "verifying" {
             job = failure(job, ErrorCode::Timeout);
         }
@@ -723,6 +769,28 @@ fn incoming(frame: &Value, expected: &DashboardSignInJob) -> Option<DashboardSig
         verification.expires_at = Some(expected.expires_at.clone());
     }
     Some(job)
+}
+
+fn stopped_before_starting(record: &mut Record) -> Result<(), Option<DashboardSignInJob>> {
+    if record.finished_at.is_some() {
+        return Err(None);
+    }
+    if stopped(record) {
+        return Err(Some(if record.stop_requested {
+            cancelled(record.job.clone())
+        } else {
+            failure(record.job.clone(), ErrorCode::Timeout)
+        }));
+    }
+    record.started = true;
+    Ok(())
+}
+
+fn cancelled(mut job: DashboardSignInJob) -> DashboardSignInJob {
+    job.state = "cancelled".into();
+    job.error = None;
+    job.verification = None;
+    job
 }
 
 fn stopped(record: &Record) -> bool {
@@ -1131,6 +1199,54 @@ exit 1
             let second = door.start().await;
             assert_eq!(door.next(&second).await, ("waiting".into(), None));
             door.cancel(&second).await;
+        }
+
+        #[tokio::test(flavor = "multi_thread")]
+        async fn a_sign_in_cancelled_before_its_turn_is_ended_at_once_and_never_prepares() {
+            let door = FrontDoor::open();
+            let package = door.package.path().to_owned();
+            let turn = door.jobs.turn("codex").await.expect("the provider turn");
+            let id = door.start_flow(door.codex_instance_flow()).await;
+
+            let answer = door.cancel(&id).await;
+
+            assert_eq!(
+                state(&answer),
+                CANCELLED,
+                "a cancel of a waiting sign-in is answered at once"
+            );
+            drop(turn);
+            drop(
+                door.jobs
+                    .turn("codex")
+                    .await
+                    .expect("the turn is given back"),
+            );
+            assert!(
+                !package.join("codex-calls").exists(),
+                "a sign-in ended before its turn never starts a program"
+            );
+        }
+
+        #[tokio::test(flavor = "multi_thread")]
+        async fn a_sign_in_first_heard_of_as_waiting_is_asked_to_stop_not_called_cancelled() {
+            let door = FrontDoor::open();
+            std::fs::write(door.package.path().join("silent"), "").unwrap();
+            let id = "job_0000000000000000".to_string();
+            let mut job = door
+                .codex_instance_flow()
+                .initial(id.clone())
+                .expect("a starting job");
+            job.state = "waiting".into();
+            door.jobs.observe(job);
+
+            let answer = door.cancel(&id).await;
+
+            assert_eq!(
+                state(&answer),
+                STILL_RUNNING,
+                "a sign-in past starting has a program to stop, so it is not ended here"
+            );
         }
 
         #[tokio::test(flavor = "multi_thread")]

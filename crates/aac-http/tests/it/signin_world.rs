@@ -12,6 +12,7 @@ use std::{
     os::unix::fs::{DirBuilderExt, PermissionsExt},
     path::{Path, PathBuf},
     process::Stdio,
+    sync::Arc,
     time::Duration,
 };
 use tokio::{
@@ -134,6 +135,8 @@ if discards:
 sys.exit(status)
 "#;
 
+const USER_NAMESPACES_NEEDED: &str = "the dashboard was not ready: these restart tests give it its own process numbers, which need user namespaces; Linux allows them again with kernel.apparmor_restrict_unprivileged_userns=0, and a computer that forbids them fails here";
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Numbering {
     AsBefore,
@@ -182,6 +185,48 @@ struct Dashboard {
     client: Client,
     base: String,
     cookie: String,
+    printed: Arc<Printed>,
+}
+
+struct Printed {
+    lines: std::sync::Mutex<Vec<String>>,
+    count: tokio::sync::watch::Sender<usize>,
+}
+
+impl Default for Printed {
+    fn default() -> Self {
+        Self {
+            lines: std::sync::Mutex::default(),
+            count: tokio::sync::watch::channel(0).0,
+        }
+    }
+}
+
+impl Printed {
+    fn note(&self, line: &str) {
+        let mut lines = self.lines.lock().unwrap_or_else(|error| error.into_inner());
+        lines.push(line.to_owned());
+        let count = lines.len();
+        self.count.send_replace(count);
+    }
+
+    async fn awaited(&self, wanted: &str) {
+        let mut count = self.count.subscribe();
+        loop {
+            let seen = self
+                .lines
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .iter()
+                .any(|line| line.contains(wanted));
+            if seen {
+                return;
+            }
+            if count.changed().await.is_err() {
+                return;
+            }
+        }
+    }
 }
 
 impl Launch {
@@ -225,25 +270,53 @@ impl Launch {
             .env("AAC_CURSOR_BILLING_ENABLED", "0")
             .env("CCS_MUSE_SIGNIN", "on")
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
+            .stderr(Stdio::piped())
             .kill_on_drop(true);
         if self.login_on == LoginOn::AnotherComputer {
             command.env("AAC_DASHBOARD_COMPUTER", "none");
         }
         let mut dashboard = command.spawn().unwrap();
         let mut lines = BufReader::new(dashboard.stdout.take().unwrap()).lines();
+        let mut errors = dashboard.stderr.take();
+        let printed = Arc::new(Printed::default());
+        let recording = Arc::clone(&printed);
         within("the listener and the first maintenance pass", async {
             let mut awaited = vec!["public listening on", "account maintenance pass done"];
+            let mut spoken: Vec<String> = Vec::new();
             while let Some(line) = lines.next_line().await.unwrap() {
+                recording.note(&line);
                 awaited.retain(|wanted| !line.contains(wanted));
                 if awaited.is_empty() {
                     return;
                 }
+                spoken.push(line);
             }
-            panic!("the dashboard ended before it was ready");
+            let mut said = String::new();
+            if let Some(pipe) = &mut errors {
+                let _ = tokio::io::AsyncReadExt::read_to_string(pipe, &mut said).await;
+            }
+            let namespaces = said.contains("unshare") || said.contains("user namespaces");
+            panic!(
+                "{}: the dashboard printed {spoken:?} and said {said:?}",
+                if namespaces {
+                    USER_NAMESPACES_NEEDED
+                } else {
+                    "the dashboard ended before it was ready"
+                }
+            );
         })
         .await;
-        tokio::spawn(async move { while let Ok(Some(_)) = lines.next_line().await {} });
+        tokio::spawn(async move {
+            while let Ok(Some(line)) = lines.next_line().await {
+                recording.note(&line);
+            }
+        });
+        tokio::spawn(async move {
+            if let Some(pipe) = &mut errors {
+                let mut said = String::new();
+                let _ = tokio::io::AsyncReadExt::read_to_string(pipe, &mut said).await;
+            }
+        });
 
         let base = format!("http://127.0.0.1:{port}");
         let client = Client::builder().no_proxy().timeout(LIMIT).build().unwrap();
@@ -280,6 +353,7 @@ impl Launch {
             client,
             base,
             cookie,
+            printed,
         }
     }
 }
@@ -595,6 +669,10 @@ impl World {
         .unwrap();
     }
 
+    pub(crate) fn dashboard_pid(&self) -> Option<u32> {
+        self.dashboard.process.id()
+    }
+
     pub(crate) async fn restart_as(&mut self, numbering: Numbering) {
         self.stop_the_dashboard().await;
         self.launch.numbering = Some(numbering);
@@ -603,6 +681,10 @@ impl World {
 
     pub(crate) async fn start_the_dashboard(&mut self) {
         self.dashboard = self.launch.start().await;
+    }
+
+    pub(crate) async fn until_printed(&self, wanted: &str) {
+        self.dashboard.printed.awaited(wanted).await;
     }
 
     pub(crate) fn stop_before_sending(&self, request: &str) -> HeldAnswer {
@@ -637,6 +719,21 @@ impl World {
 
     pub(crate) async fn post(&self, path: &str) -> (StatusCode, Value) {
         self.send(path, json!({})).await
+    }
+
+    pub(crate) async fn get(&self, path: &str) -> (StatusCode, Value) {
+        let reply = self
+            .dashboard
+            .client
+            .get(format!("{}{path}", self.dashboard.base))
+            .header(header::ORIGIN, &self.dashboard.base)
+            .header(header::COOKIE, &self.dashboard.cookie)
+            .send()
+            .await
+            .unwrap();
+        let status = reply.status();
+        let body = reply.bytes().await.unwrap();
+        (status, serde_json::from_slice(&body).unwrap())
     }
 
     pub(crate) async fn send(&self, path: &str, body: Value) -> (StatusCode, Value) {

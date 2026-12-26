@@ -1,7 +1,7 @@
 //! G7's per-account Re-check: one source through the native collector, its row
 //! published into the shared generation cache under lane J's guards.
 use super::Producer;
-use crate::account_usage::coordinator::UsageIdentity;
+use crate::account_usage::coordinator::FoundAccount;
 use crate::account_usage::producer::CompanionInputs;
 use crate::account_usage::{AccountUsageCache, Desktop, sources, sources::Source};
 use crate::lifecycle_recheck;
@@ -15,8 +15,10 @@ pub struct Resolved {
     pub source: Source,
     /// The version 1 manifest supplied this source.
     pub legacy: bool,
-    /// The stored key a per-key OpenCode Go row reads (card OCG1); None for a registry entry.
-    pub pin: Option<UsageIdentity>,
+    /// The account a per-key or per-profile row reads: the identity it proved, one selector
+    /// it was listed under and the address that listing confirmed (card OCG1); None for a
+    /// registry entry.
+    pub account: Option<FoundAccount>,
 }
 
 pub(crate) fn discovered_key_id(id: &str) -> Option<&str> {
@@ -61,7 +63,7 @@ pub(crate) async fn lookup(
             .map(|source| Resolved {
                 source,
                 legacy: false,
-                pin: None,
+                account: None,
             })),
         Ok(sources::Sources::Legacy) => {
             let (rows, valid) = sources::legacy(Some(&root));
@@ -74,7 +76,7 @@ pub(crate) async fn lookup(
                 .map(|source| Resolved {
                     source,
                     legacy: true,
-                    pin: None,
+                    account: None,
                 }))
         }
         Err(reason) => Err(reason),
@@ -104,6 +106,11 @@ impl Producer {
                 None => return Ok(None),
             },
         };
+        let scope = self.root.clone();
+        let named = tokio::task::spawn_blocking(move || super::antigravity::accounts(&scope))
+            .await
+            .unwrap_or_default();
+        let copies = super::selection::Copies::of(&named);
         let root = self.root.clone();
         let (rows, legacy) =
             tokio::task::spawn_blocking(move || match sources::read_registry(&root) {
@@ -123,14 +130,14 @@ impl Producer {
             return Ok(None);
         }
         Ok(self
-            .expand_discovery(rows, legacy)
+            .expand_discovery(rows, legacy, &copies)
             .await
             .into_iter()
             .find(|(source, _)| source.id == id)
-            .map(|(source, pin)| Resolved {
+            .map(|(source, account)| Resolved {
                 source,
                 legacy,
-                pin,
+                account,
             }))
     }
 
@@ -147,7 +154,7 @@ impl Producer {
         };
         self.pinned_row(
             &resolved.source,
-            resolved.pin.as_ref(),
+            resolved.account.as_ref(),
             resolved.legacy,
             now,
             force,
@@ -841,8 +848,11 @@ mod tests {
                 .additional(
                     vec![source],
                     disk.legacy,
-                    disk.source_problem,
-                    false,
+                    super::super::selection::Lists {
+                        problem: disk.source_problem,
+                        copies_stand_in: false,
+                    },
+                    &super::super::selection::Copies::default(),
                     1_795_280_400_000,
                     false,
                 )
@@ -1017,8 +1027,11 @@ mod tests {
                 .additional(
                     sources,
                     disk.legacy,
-                    disk.source_problem,
-                    false,
+                    super::super::selection::Lists {
+                        problem: disk.source_problem,
+                        copies_stand_in: false,
+                    },
+                    &super::super::selection::Copies::default(),
                     1_795_280_400_000,
                     false,
                 )
@@ -1110,8 +1123,11 @@ mod tests {
                 .additional(
                     fallback_sources,
                     fallback_disk.legacy,
-                    fallback_disk.source_problem,
-                    false,
+                    super::super::selection::Lists {
+                        problem: fallback_disk.source_problem,
+                        copies_stand_in: false,
+                    },
+                    &super::super::selection::Copies::default(),
                     deps.now.load(std::sync::atomic::Ordering::Relaxed),
                     false,
                 )
@@ -1169,8 +1185,11 @@ mod tests {
                 .additional(
                     unseen_disk.sources,
                     unseen_disk.legacy,
-                    unseen_disk.source_problem,
-                    false,
+                    super::super::selection::Lists {
+                        problem: unseen_disk.source_problem,
+                        copies_stand_in: false,
+                    },
+                    &super::super::selection::Copies::default(),
                     deps.now.load(std::sync::atomic::Ordering::Relaxed),
                     false,
                 )
@@ -1218,8 +1237,11 @@ mod tests {
                     .filter(|s| s.provider == "opencode-go")
                     .collect(),
                 disk.legacy,
-                disk.source_problem,
-                false,
+                super::super::selection::Lists {
+                    problem: disk.source_problem,
+                    copies_stand_in: false,
+                },
+                &super::super::selection::Copies::default(),
                 1_795_280_400_000,
                 false,
             )

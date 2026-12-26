@@ -136,11 +136,27 @@ struct State {
     observed_plan_peer: Option<contract::MuseUsagePeer>,
 }
 
+/// One stored account a discover entry's stores hold.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FoundAccount {
+    /// The credential identity the listing proved.
+    pub identity: UsageIdentity,
+    /// Whether another entry of the registry names the same identity.
+    pub bound: bool,
+    /// One selector the account was listed under, never the discover entry's own
+    /// when the account carries another, so the account can be asked for again.
+    pub selector: String,
+    /// Whether the store the discover entry reads itself holds the account.
+    pub listed_under_the_source: bool,
+    /// The address the listing confirmed, or None when the tool screened none.
+    pub email: Option<String>,
+}
+
 /// What a discover entry's stores hold (`discovered_identities`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Discovered {
-    /// Each stored identity once, in store order, and whether another entry names it.
-    pub found: Vec<(UsageIdentity, bool)>,
+    /// Each stored account once, in store order.
+    pub found: Vec<FoundAccount>,
     /// The named entries' selectors whose stores could not be read this time.
     pub unread: Vec<String>,
 }
@@ -858,11 +874,23 @@ impl FailoverCoordinator {
                                 .collect::<Vec<_>>()
                         })
                         .unwrap_or_default();
-                    if !incomplete.is_empty() {
+                    let mut unread = incomplete;
+                    for selector in value
+                        .get("unconfirmedSelectors")
+                        .and_then(Value::as_array)
+                        .into_iter()
+                        .flatten()
+                        .filter_map(Value::as_str)
+                    {
+                        if !unread.iter().any(|seen| seen == selector) {
+                            unread.push(selector.to_owned());
+                        }
+                    }
+                    if !unread.is_empty() {
                         self.unread_selectors
                             .lock()
                             .unwrap_or_else(|e| e.into_inner())
-                            .insert(key.clone(), incomplete);
+                            .insert(key.clone(), unread);
                     } else {
                         self.unread_selectors
                             .lock()
@@ -1114,9 +1142,15 @@ impl FailoverCoordinator {
     /// in store order, each marked bound when a candidate carrying one of `bound` selectors (an
     /// account the registry already names, such as `aac-key:<id>`) holds the same identity
     /// (`discoveredIdentities`). `unread` lists the `bound` selectors whose stores could not be
-    /// read this time: their keys are unknown, so they are never treated as free. An inventory of
-    /// local stores only: no provider is asked and no secret leaves the helper. None when the
-    /// computer's stores could not be read at all.
+    /// read this time: their keys are unknown, so they are never treated as free. Each found
+    /// account also carries one of the selectors it was listed under, other than the discover
+    /// entry's own where it has one, and the address its listing confirmed, so a row built for
+    /// it can be asked for again without asking for every account of the store, and whether the
+    /// store the discover entry reads itself holds it. An Antigravity account is known only
+    /// through the listing of the store that holds it (agy's own, an older store beside it, a T3
+    /// instance, a saved copy), so that entry lists every Antigravity store of the computer, not
+    /// only its own. An inventory of local stores only: no provider is asked and no secret
+    /// leaves the helper. None when the computer's stores could not be read at all.
     pub async fn discovered_identities(
         &self,
         target: &UsageFailoverTarget,
@@ -1134,6 +1168,7 @@ impl FailoverCoordinator {
         bound_hosts: &[UsageHost],
     ) -> Option<(Discovered, Vec<UsageHost>)> {
         let source = target.primary_sources.first()?;
+        let every_store = target.provider == "antigravity";
         let mut discover_hosts = vec![source.host.clone()];
         for host in self.deps.hosts().await {
             if host.host == source.host.host
@@ -1156,7 +1191,8 @@ impl FailoverCoordinator {
         }
         let mut unread: Vec<String> = Vec::new();
         let mut taken: Vec<UsageIdentity> = Vec::new();
-        let mut raw_found: Vec<(UsageIdentity, UsageHost)> = Vec::new();
+        let mut raw_found: Vec<(UsageIdentity, UsageHost, String, bool, Option<String>)> =
+            Vec::new();
         let collect_unread = |gaps: &[String], unread: &mut Vec<String>| {
             for selector in bound {
                 if selector_unread(selector, gaps) && !unread.contains(selector) {
@@ -1183,8 +1219,21 @@ impl FailoverCoordinator {
                 {
                     taken.push(candidate.identity.clone());
                 }
-                if candidate.selectors.contains(&source.selector) {
-                    raw_found.push((candidate.identity.clone(), host.clone()));
+                let ours = candidate.selectors.contains(&source.selector);
+                if ours || every_store {
+                    let own = candidate
+                        .selectors
+                        .iter()
+                        .find(|selector| **selector != source.selector)
+                        .cloned()
+                        .unwrap_or_else(|| source.selector.clone());
+                    raw_found.push((
+                        candidate.identity.clone(),
+                        host.clone(),
+                        own,
+                        ours,
+                        candidate.email.clone(),
+                    ));
                 }
             }
         }
@@ -1221,14 +1270,20 @@ impl FailoverCoordinator {
                 }
             }
         }
-        let mut found: Vec<(UsageIdentity, bool)> = Vec::new();
+        let mut found: Vec<FoundAccount> = Vec::new();
         let mut hosts: Vec<UsageHost> = Vec::new();
-        for (identity, host) in raw_found {
-            if found.iter().any(|(seen, _)| *seen == identity) {
+        for (identity, host, selector, ours, email) in raw_found {
+            if found.iter().any(|seen| seen.identity == identity) {
                 continue;
             }
-            let is_bound = taken.contains(&identity);
-            found.push((identity, is_bound));
+            let bound = taken.contains(&identity);
+            found.push(FoundAccount {
+                identity,
+                bound,
+                selector,
+                listed_under_the_source: ours,
+                email,
+            });
             hosts.push(host);
         }
         Some((Discovered { found, unread }, hosts))
@@ -2935,6 +2990,118 @@ mod tests {
                 .inventory_calls,
             [("kimi-code".to_owned(), Some("fixture-mac".to_owned()))]
         );
+    }
+
+    #[tokio::test]
+    async fn a_login_agy_holds_alone_fills_the_row_its_source_gets() {
+        #[derive(Default)]
+        struct Fixture {
+            now: f64,
+            inventories: HashMap<String, Value>,
+            collects: HashMap<String, Value>,
+        }
+        struct Deps(Arc<Mutex<Fixture>>);
+        impl FailoverDeps for Deps {
+            fn transport<'a>(
+                &'a self,
+                _host: &'a UsageHost,
+                request: &'a Value,
+            ) -> Pin<Box<dyn Future<Output = Result<Value, ()>> + Send + 'a>> {
+                let state = Arc::clone(&self.0);
+                let request = request.clone();
+                Box::pin(async move {
+                    let s = state.lock().unwrap_or_else(|e| e.into_inner());
+                    let provider = request["provider"].as_str().unwrap_or("").to_owned();
+                    let mut reply = if request["action"] == "inventory" {
+                        s.inventories.get(&provider).cloned()
+                    } else {
+                        s.collects.get(&provider).cloned()
+                    };
+                    let reply = reply.get_or_insert_with(
+                        || json!({"version":1,"action":"inventory","candidates":[]}),
+                    );
+                    if request["action"] == "collect" && reply.get("candidate").is_none() {
+                        reply["candidate"] = request["candidate"].clone();
+                    }
+                    Ok(reply.clone())
+                })
+            }
+            fn hosts<'a>(&'a self) -> Pin<Box<dyn Future<Output = Vec<UsageHost>> + Send + 'a>> {
+                Box::pin(async { Vec::new() })
+            }
+            fn now(&self) -> f64 {
+                self.0.lock().unwrap_or_else(|e| e.into_inner()).now
+            }
+        }
+
+        let dir = tempfile::tempdir().expect("account root");
+        let start = 1_796_220_000_000_i64;
+        let at = aac_num::ecma::to_iso_string(start).expect("iso");
+        let state = Arc::new(Mutex::new(Fixture {
+            now: start as f64,
+            inventories: HashMap::from([(
+                "antigravity".to_owned(),
+                json!({"version":1,"action":"inventory","candidates":[{
+                    "locator": "1".repeat(64),
+                    "selectors": ["discover"],
+                    "revision": "2".repeat(64),
+                    "identity": {"kind": "antigravity-subject", "key": "a".repeat(64)},
+                    "email": "person@example.test"
+                }]}),
+            )]),
+            collects: HashMap::from([(
+                "antigravity".to_owned(),
+                json!({"version":1,"action":"collect","sample":{
+                    "status": "ok", "email": "person@example.test",
+                    "sampledAt": at, "fetchedAt": at,
+                    "windows": [{
+                        "key": "gemini-5h", "label": "5-Hour Limit Remaining",
+                        "usedPercent": 25.0, "remainingPercent": 75.0,
+                        "resetAt": at, "windowMinutes": 300
+                    }]
+                }}),
+            )]),
+        }));
+        let coordinator = FailoverCoordinator::new(Arc::new(Deps(state)), collection_owners());
+        let source = crate::account_usage::sources::Source {
+            id: "antigravity:usage".into(),
+            provider: "antigravity".into(),
+            platform: "ubuntu".into(),
+            ssh_host: None,
+            label: None,
+            email: None,
+            credential: crate::account_usage::sources::Credential::Discover,
+            created_at: None,
+            created_by: Some("migration".into()),
+            discovered_key: None,
+        };
+        let template =
+            crate::account_usage::rows::additional(&source, "ubuntu", "This computer", None);
+        let target = UsageFailoverTarget {
+            account_id: "antigravity:usage".into(),
+            provider: "antigravity".into(),
+            ccs_dir: dir.path().to_owned(),
+            binding: r#"["antigravity:usage","antigravity","ubuntu",null,{"kind":"discover"}]"#
+                .into(),
+            primary_sources: vec![PrimarySource {
+                host: UsageHost {
+                    host: "ubuntu".into(),
+                    platform: "ubuntu".into(),
+                    ssh_host: None,
+                },
+                selector: "discover".into(),
+                claude_profile: None,
+            }],
+            claude_desktop_cadence: false,
+            expected_email: None,
+            expected_identity: None,
+        };
+
+        let row = coordinator.collect(&target, &template).await;
+
+        assert_eq!(row["status"], "ok", "the row carries what was read");
+        assert_eq!(row["email"], "person@example.test");
+        assert_eq!(row["windows"][0]["remainingPercent"], 75.0);
     }
 
     #[tokio::test]
@@ -5175,6 +5342,247 @@ mod tests {
         assert_eq!(
             row["message"], LOGIN,
             "an older agent after a newer one: {row}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_source_read_without_a_login_leaves_the_row_without_numbers() {
+        #[derive(Default)]
+        struct Fixture {
+            now: f64,
+            inventories: HashMap<String, Value>,
+            collects: HashMap<String, Value>,
+        }
+        struct Deps(Arc<Mutex<Fixture>>);
+        impl FailoverDeps for Deps {
+            fn transport<'a>(
+                &'a self,
+                _host: &'a UsageHost,
+                request: &'a Value,
+            ) -> Pin<Box<dyn Future<Output = Result<Value, ()>> + Send + 'a>> {
+                let state = Arc::clone(&self.0);
+                let request = request.clone();
+                Box::pin(async move {
+                    let s = state.lock().unwrap_or_else(|e| e.into_inner());
+                    let provider = request["provider"].as_str().unwrap_or("").to_owned();
+                    let reply = if request["action"] == "inventory" {
+                        s.inventories.get(&provider).cloned()
+                    } else {
+                        s.collects.get(&provider).cloned()
+                    };
+                    let mut reply = reply.unwrap_or_else(
+                        || json!({"version":1,"action":"inventory","candidates":[]}),
+                    );
+                    if request["action"] == "collect" && reply.get("candidate").is_none() {
+                        reply["candidate"] = request["candidate"].clone();
+                    }
+                    Ok(reply)
+                })
+            }
+            fn hosts<'a>(&'a self) -> Pin<Box<dyn Future<Output = Vec<UsageHost>> + Send + 'a>> {
+                Box::pin(async { Vec::new() })
+            }
+            fn now(&self) -> f64 {
+                self.0.lock().unwrap_or_else(|e| e.into_inner()).now
+            }
+        }
+
+        let dir = tempfile::tempdir().expect("account root");
+        let start = 1_796_220_000_000_i64;
+        let at = aac_num::ecma::to_iso_string(start).expect("iso");
+        let confirmed = json!({"version":1,"action":"inventory","candidates":[{
+            "locator": "1".repeat(64),
+            "selectors": ["discover"],
+            "revision": "2".repeat(64),
+            "identity": {"kind": "antigravity-subject", "key": "a".repeat(64)},
+            "email": "person@example.test"
+        }]});
+        let missing = json!({"version":1,"action":"inventory","candidates":[]});
+        let incomplete = json!({"version":1,"action":"inventory","candidates":[],"incompleteSelectors":["discover"]});
+        let reading = json!({"version":1,"action":"collect","sample":{
+            "status": "ok", "email": "person@example.test", "sampledAt": at, "fetchedAt": at,
+            "windows": [{
+                "key": "gemini-5h", "label": "5-Hour Limit Remaining",
+                "usedPercent": 25.0, "remainingPercent": 75.0,
+                "resetAt": at, "windowMinutes": 300
+            }]
+        }});
+        let other_reading = json!({"version":1,"action":"collect","sample":{
+            "status": "ok", "sampledAt": at, "fetchedAt": at,
+            "windows": [{"key": "five_hour", "label": "5-hour", "usedPercent": 31.0}]
+        }});
+        let state = Arc::new(Mutex::new(Fixture {
+            now: start as f64,
+            inventories: HashMap::from([
+                ("antigravity".to_owned(), confirmed),
+                (
+                    "zai".to_owned(),
+                    json!({"version":1,"action":"inventory","candidates":[{
+                        "locator": "4".repeat(64),
+                        "selectors": ["discover"],
+                        "revision": "2".repeat(64),
+                        "identity": {"kind": "zai-credential", "key": "b".repeat(64)},
+                        "email": null,
+                        "plan": null
+                    }]}),
+                ),
+            ]),
+            collects: HashMap::from([
+                ("antigravity".to_owned(), reading),
+                ("zai".to_owned(), other_reading),
+            ]),
+        }));
+        let coordinator =
+            FailoverCoordinator::new(Arc::new(Deps(state.clone())), collection_owners());
+        let source = crate::account_usage::sources::Source {
+            id: "antigravity:usage".into(),
+            provider: "antigravity".into(),
+            platform: "ubuntu".into(),
+            ssh_host: None,
+            label: None,
+            email: None,
+            credential: crate::account_usage::sources::Credential::Discover,
+            created_at: None,
+            created_by: Some("migration".into()),
+            discovered_key: None,
+        };
+        let template =
+            crate::account_usage::rows::additional(&source, "ubuntu", "This computer", None);
+        let target = UsageFailoverTarget {
+            account_id: "antigravity:usage".into(),
+            provider: "antigravity".into(),
+            ccs_dir: dir.path().to_owned(),
+            binding: r#"["antigravity:usage","antigravity","ubuntu",null,{"kind":"discover"}]"#
+                .into(),
+            primary_sources: vec![PrimarySource {
+                host: UsageHost {
+                    host: "ubuntu".into(),
+                    platform: "ubuntu".into(),
+                    ssh_host: None,
+                },
+                selector: "discover".into(),
+                claude_profile: None,
+            }],
+            claude_desktop_cadence: false,
+            expected_email: None,
+            expected_identity: None,
+        };
+        let other = UsageFailoverTarget {
+            account_id: "zai:usage".into(),
+            provider: "zai".into(),
+            ccs_dir: dir.path().to_owned(),
+            binding: r#"["zai:usage","zai","ubuntu",null,{"kind":"discover"}]"#.into(),
+            primary_sources: vec![PrimarySource {
+                host: UsageHost {
+                    host: "ubuntu".into(),
+                    platform: "ubuntu".into(),
+                    ssh_host: None,
+                },
+                selector: "discover".into(),
+                claude_profile: None,
+            }],
+            claude_desktop_cadence: false,
+            expected_email: None,
+            expected_identity: None,
+        };
+        let other_template = json!({
+            "id": "zai:usage", "provider": "zai", "platform": "ubuntu",
+            "status": "unavailable", "email": null, "windows": []
+        });
+
+        let other_first = coordinator.collect(&other, &other_template).await;
+        assert_eq!(
+            other_first["windows"][0]["usedPercent"], 31.0,
+            "another account's row reads its own numbers: {other_first}"
+        );
+
+        for (field, answer) in [("incomplete", incomplete), ("missing", missing)] {
+            {
+                let mut s = state.lock().unwrap_or_else(|e| e.into_inner());
+                s.now += 15.0 * 60_000.0;
+                s.inventories.insert("antigravity".to_owned(), answer);
+            }
+            let row = coordinator.collect(&target, &template).await;
+            assert!(
+                row["windows"]
+                    .as_array()
+                    .is_none_or(|windows| windows.is_empty()),
+                "{field}: a login the tool did not confirm leaves no numbers in the row: {row}"
+            );
+            assert_ne!(
+                row["status"], "needs_sign_in",
+                "{field}: an unconfirmed login is not a signed-out one: {row}"
+            );
+            assert_eq!(row["status"], "unavailable", "{field}: {row}");
+            let other_row = coordinator.collect(&other, &other_template).await;
+            assert_eq!(
+                other_row["windows"][0]["usedPercent"], 31.0,
+                "{field}: another account's row is untouched: {other_row}"
+            );
+        }
+    }
+
+    async fn discovered_of(answer: Value) -> Option<usize> {
+        struct Deps(Value);
+        impl FailoverDeps for Deps {
+            fn transport<'a>(
+                &'a self,
+                _host: &'a UsageHost,
+                _request: &'a Value,
+            ) -> Pin<Box<dyn Future<Output = Result<Value, ()>> + Send + 'a>> {
+                Box::pin(async move { Ok(self.0.clone()) })
+            }
+            fn hosts<'a>(&'a self) -> Pin<Box<dyn Future<Output = Vec<UsageHost>> + Send + 'a>> {
+                Box::pin(async { Vec::new() })
+            }
+            fn now(&self) -> f64 {
+                1_796_220_000_000.0
+            }
+        }
+        let dir = tempfile::tempdir().expect("account root");
+        let coordinator = FailoverCoordinator::new(Arc::new(Deps(answer)), collection_owners());
+        let target = UsageFailoverTarget {
+            account_id: "antigravity:usage".into(),
+            provider: "antigravity".into(),
+            ccs_dir: dir.path().to_owned(),
+            binding: r#"["antigravity:usage","antigravity","ubuntu",null,{"kind":"discover"}]"#
+                .into(),
+            primary_sources: vec![PrimarySource {
+                host: UsageHost {
+                    host: "ubuntu".into(),
+                    platform: "ubuntu".into(),
+                    ssh_host: None,
+                },
+                selector: "discover".into(),
+                claude_profile: None,
+            }],
+            claude_desktop_cadence: false,
+            expected_email: None,
+            expected_identity: None,
+        };
+        coordinator
+            .discovered_identities(&target, &[])
+            .await
+            .map(|discovered| discovered.found.len())
+    }
+
+    #[tokio::test]
+    async fn discovery_reads_nothing_when_the_tool_did_not_confirm_the_login() {
+        let answer = json!({"version":1,"action":"inventory","candidates":[],"unconfirmedSelectors":["discover"]});
+        assert_eq!(
+            discovered_of(answer).await,
+            None,
+            "a login the tool found but did not confirm is unread, so discovery says nothing"
+        );
+    }
+
+    #[tokio::test]
+    async fn discovery_reads_a_read_of_no_login_as_none() {
+        let answer = json!({"version":1,"action":"inventory","candidates":[]});
+        assert_eq!(
+            discovered_of(answer).await,
+            Some(0),
+            "a read that found no login is a read of none, not an unread one"
         );
     }
 }

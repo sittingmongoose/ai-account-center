@@ -109,7 +109,9 @@ async fn run_with(args: &Value, env: &SpecialEnv<'_>) -> Result<Value, Failure> 
         Action::Prepare => signin.prepare(),
         Action::Install => {
             let answer = signin.install(env).await;
-            let _ = signin.discard();
+            if signin.discard().is_err() {
+                eprintln!("{}", aac_core::signin::LEFT_STAGED_HOME);
+            }
             Ok(answer.unwrap_or_else(refused))
         }
         Action::Discard => {
@@ -224,7 +226,7 @@ impl SignIn {
     }
 
     async fn reading(&self, env: &SpecialEnv<'_>, identity: &str) -> Reading {
-        crate::failover_special::prepare("antigravity", &self.home, env).await;
+        crate::failover_special::prepare("antigravity", &self.home, &self.ccs, env).await;
         let found = inventory_with("antigravity", &self.home, "ubuntu", Some(&self.ccs), env);
         Reading {
             login: antigravity_logins_of(&found.candidates, identity)
@@ -245,10 +247,13 @@ impl SignIn {
     ) -> Result<Option<Remark>, ErrorCode> {
         let unreadable = ErrorCode::AgyLoginsUnreadable;
         let row = reading.login.as_deref();
-        let folder = match row.and_then(|location| location.strip_prefix("t3:")) {
-            Some(folder) => Some(t3::login_folder(&self.home, folder)),
-            None => t3::unconfirmed_folder_of(&self.home, &account.email, &account.identity),
-        };
+        let chosen = row
+            .and_then(|location| location.strip_prefix("t3:"))
+            .map(str::to_owned)
+            .or_else(|| t3::unconfirmed_folder_of(&self.home, &account.email, &account.identity));
+        let folder = chosen
+            .as_deref()
+            .map(|folder| t3::login_folder(&self.home, folder));
         let saved = match row {
             Some(location) => location.starts_with("saved:"),
             None => {
@@ -265,7 +270,9 @@ impl SignIn {
         let mut renewed = None;
         if let Some(folder) = &folder {
             replace_token(folder, &account.email, staged)?;
-            account.remember(&self.home);
+            if let Some(place) = &chosen {
+                account.remember(&self.home, &self.ccs, place);
+            }
             renewed = Some("t3:");
         } else if saved {
             renew_saved(&self.ccs, &account.identity, identity, credential)?;
@@ -274,8 +281,12 @@ impl SignIn {
         let mut agy_left = false;
         if native == Ok(true) {
             match replace_token(&self.home.join(NATIVE_FOLDER), &account.email, staged) {
-                Ok(()) if row == Some("native") => renewed = Some("native"),
-                Ok(()) => {}
+                Ok(()) => {
+                    account.remember(&self.home, &self.ccs, t3::NATIVE_PLACE);
+                    if row == Some("native") {
+                        renewed = Some("native");
+                    }
+                }
                 Err(code) if renewed.is_none() => return Err(code),
                 Err(_) => agy_left = true,
             }
@@ -996,19 +1007,87 @@ mod tests {
         assert_eq!(text(&mine), login("Person@Example.com", "new-access"));
     }
 
-    fn remembered(world: &World, access_of_the_login: &str, access_seen: &str) {
+    fn remembered(world: &World, place: &str, access_of_the_login: &str, access_seen: &str) {
+        remembered_all(world, &[(place, access_of_the_login, access_seen)]);
+    }
+
+    fn remembered_all(world: &World, answers: &[(&str, &str, &str)]) {
+        let mut proofs = serde_json::Map::new();
+        for (place, access_of_the_login, access_seen) in answers {
+            proofs.insert(
+                sha256_hex(format!(
+                    "antigravity-t3:{place}:refresh-of-{access_of_the_login}"
+                )),
+                json!({
+                    "email": "person@example.com",
+                    "subject": "1234",
+                    "access": sha256_hex(format!("antigravity-t3-access:{access_seen}")),
+                    "verifiedAt": "2026-12-20T00:00:00Z",
+                }),
+            );
+        }
         private(
             &world
                 .home
                 .join(".cache/ai-account-center/antigravity-t3-identities.json"),
-            json!({"version": 2, "proofs": {
-                (sha256_hex(format!("antigravity-t3:refresh-of-{access_of_the_login}"))): {
-                    "email": "person@example.com", "subject": "1234",
-                    "access": sha256_hex(format!("antigravity-t3-access:{access_seen}")),
-                    "verifiedAt": "2026-12-20T00:00:00Z"}}})
-            .to_string()
-            .as_bytes(),
+            json!({"version": 2, "proofs": proofs})
+                .to_string()
+                .as_bytes(),
         );
+    }
+
+    fn answers_kept(world: &World) -> Vec<String> {
+        let file = world
+            .home
+            .join(".cache/ai-account-center/antigravity-t3-identities.json");
+        let body: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        let mut kept: Vec<String> = body["proofs"]
+            .as_object()
+            .map(|proofs| proofs.keys().cloned().collect())
+            .unwrap_or_default();
+        kept.sort();
+        kept
+    }
+
+    fn a_sign_in_still_staged(world: &World, name: &str, access: &str) {
+        let home = profile_staging::prepare_signin(
+            &world.ccs,
+            SignInTool::Antigravity,
+            &sha256_hex(name),
+            JOB,
+        )
+        .expect("staged home");
+        private(
+            &home.join(STAGED_TOKEN),
+            login("Person@Example.com", access).as_bytes(),
+        );
+    }
+
+    #[tokio::test]
+    async fn the_answer_of_a_sign_in_still_staged_outlives_another_sign_ins_clean_up() {
+        let world = World::new();
+        world.t3_login("one", "Person@Example.com", "old-access");
+        a_sign_in_still_staged(&world, "first", "first-access");
+        a_sign_in_still_staged(&world, "second", "second-access");
+        let gone = sha256_hex("gone");
+        remembered_all(
+            &world,
+            &[
+                ("native", "first-access", "first-access"),
+                ("native", "second-access", "second-access"),
+                (gone.as_str(), "gone-access", "gone-access"),
+            ],
+        );
+
+        let answer = world.signed_in("new-access", Some(&identity())).await;
+
+        assert_eq!(answer["status"], "ok", "{answer}");
+        let kept = answers_kept(&world);
+        let answer_of =
+            |access: &str| sha256_hex(format!("antigravity-t3:native:refresh-of-{access}"));
+        assert!(kept.contains(&answer_of("first-access")), "{kept:?}");
+        assert!(kept.contains(&answer_of("second-access")), "{kept:?}");
+        assert!(!kept.contains(&answer_of("gone-access")), "{kept:?}");
     }
 
     async fn the_confirmed_folder_is_replaced(access_seen: &str) {
@@ -1016,7 +1095,7 @@ mod tests {
         let (first, second) = two_folders();
         let leftover = world.t3_login(first, "Person@Example.com", "leftover-access");
         let used = world.t3_login(second, "Person@Example.com", "used-access");
-        remembered(&world, "used-access", access_seen);
+        remembered(&world, &sha256_hex(second), "used-access", access_seen);
 
         let answer = world.signed_in("new-access", Some(&identity())).await;
 
@@ -1060,5 +1139,144 @@ mod tests {
         fs::set_permissions(&kept, fs::Permissions::from_mode(0o700)).unwrap();
         assert_eq!(answer["status"], "ok", "{answer}");
         assert_eq!(text(&mine), login("Person@Example.com", "new-access"));
+    }
+
+    struct SilentGoogle;
+
+    impl IdentityTransport for SilentGoogle {
+        fn userinfo<'a>(
+            &'a self,
+            _access_token: &'a str,
+        ) -> Pin<Box<dyn Future<Output = Option<Value>> + Send + 'a>> {
+            Box::pin(async { None })
+        }
+    }
+
+    async fn listed_with(google: &dyn IdentityTransport) -> usize {
+        let world = World::new();
+        world.t3_login("one", "Person@Example.com", "old-access");
+        let answer = world.signed_in("new-access", Some(&identity())).await;
+        assert_eq!(answer["status"], "ok", "{answer}");
+        let env = SpecialEnv {
+            identity: Some(google),
+            ..SpecialEnv::default()
+        };
+        crate::failover_special::prepare("antigravity", &world.home, &world.ccs, &env).await;
+        let found = inventory_with("antigravity", &world.home, "ubuntu", Some(&world.ccs), &env);
+        antigravity_logins_of(&found.candidates, &identity()).len()
+    }
+
+    #[tokio::test]
+    async fn the_answer_a_sign_in_took_lists_the_folder_it_wrote() {
+        assert_eq!(
+            listed_with(&SilentGoogle).await,
+            1,
+            "the account the sign-in just confirmed is listed while Google is silent"
+        );
+    }
+
+    #[tokio::test]
+    async fn that_folder_is_listed_when_google_answers_too() {
+        assert_eq!(listed_with(&Google).await, 1);
+    }
+
+    fn answers_of(world: &World) -> Value {
+        fs::read_to_string(
+            world
+                .home
+                .join(".cache/ai-account-center/antigravity-t3-identities.json"),
+        )
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_else(|| json!({"version": 2, "proofs": {}}))
+    }
+
+    fn answer_for(place: &str, access: &str) -> String {
+        sha256_hex(format!("antigravity-t3:{place}:refresh-of-{access}"))
+    }
+
+    #[tokio::test]
+    async fn both_logins_a_sign_in_writes_keep_its_answer_and_are_one_account() {
+        let world = World::new();
+        let t3 = world.t3_login("one", "Person@Example.com", "old-access");
+        let native = world.native_login("Person@Example.com", "native-access");
+
+        let answer = world.signed_in("new-access", Some(&identity())).await;
+
+        assert_eq!(answer["status"], "ok", "{answer}");
+        assert_eq!(text(&t3), login("Person@Example.com", "new-access"));
+        assert_eq!(text(&native), login("Person@Example.com", "new-access"));
+        let answers = answers_of(&world);
+        for place in [sha256_hex("one"), "native".to_owned()] {
+            let key = answer_for(&place, "new-access");
+            assert!(
+                answers["proofs"].get(&key).is_some(),
+                "the answer of place {place} is kept: {answers}"
+            );
+        }
+        let found = inventory_with(
+            "antigravity",
+            &world.home,
+            "ubuntu",
+            Some(&world.ccs),
+            &SpecialEnv::default(),
+        );
+        assert_eq!(found.candidates.len(), 2, "both files are read: {found:?}");
+        let keys: std::collections::BTreeSet<&str> = found
+            .candidates
+            .iter()
+            .filter_map(|candidate| candidate["identity"]["key"].as_str())
+            .collect();
+        assert_eq!(keys.len(), 1, "two files, one account: {found:?}");
+    }
+
+    async fn signs_in_beside_agys_own_file(text: &str) -> Value {
+        let world = World::new();
+        private(
+            &world.home.join(NATIVE_FOLDER).join(TOKEN_NAME),
+            text.as_bytes(),
+        );
+        world.signed_in("new-access", Some(&identity())).await
+    }
+
+    #[tokio::test]
+    async fn a_login_of_another_kind_refuses_no_sign_in() {
+        let answer = signs_in_beside_agys_own_file(
+            r#"{"auth_method":"gcp","token":{"access_token":"g","refresh_token":"r","token_type":"Bearer","expiry":"2026-12-30T00:00:00Z"}}"#,
+        )
+        .await;
+
+        assert_eq!(answer["status"], "ok", "{answer}");
+    }
+
+    #[tokio::test]
+    async fn a_file_that_cannot_be_read_still_refuses_a_sign_in() {
+        let answer = signs_in_beside_agys_own_file("{").await;
+
+        assert_ne!(answer["status"], "ok", "{answer}");
+    }
+
+    #[tokio::test]
+    async fn a_place_a_sign_in_did_not_write_gets_no_answer() {
+        let world = World::new();
+        let t3 = world.t3_login("one", "Person@Example.com", "old-access");
+
+        let answer = world.signed_in("new-access", Some(&identity())).await;
+
+        assert_eq!(answer["status"], "ok", "{answer}");
+        assert_eq!(text(&t3), login("Person@Example.com", "new-access"));
+        let answers = answers_of(&world);
+        assert!(
+            answers["proofs"]
+                .get(answer_for(&sha256_hex("one"), "new-access"))
+                .is_some(),
+            "the folder it wrote is answered: {answers}"
+        );
+        assert!(
+            answers["proofs"]
+                .get(answer_for("native", "new-access"))
+                .is_none(),
+            "agy's own login was not written, so it gets no answer: {answers}"
+        );
     }
 }

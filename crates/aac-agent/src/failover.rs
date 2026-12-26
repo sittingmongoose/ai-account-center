@@ -1348,7 +1348,9 @@ mod table_tests {
             let cache = home.join(".cache/ai-account-center");
             fs::create_dir_all(&cache).expect("agent cache");
             let answers = cache.join("antigravity-t3-identities.json");
-            let refresh_key = aac_core::sha256_hex("antigravity-t3:refresh-a");
+            let refresh_key = aac_core::sha256_hex(
+                "antigravity-t3:7a892446acca817197bb724e938bc6dac3eed2cacf7be9203eac290f1034d119:refresh-a",
+            );
             fs::write(
                 &answers,
                 json!({"version": 2, "proofs": {refresh_key: {

@@ -178,44 +178,10 @@ impl fmt::Debug for ParsedCredential {
     }
 }
 
-/// Verified Antigravity Google account identity; subject is redacted in `Debug`.
-#[derive(Clone, PartialEq, Eq)]
-pub struct VerifiedIdentity {
-    /// Canonical lower-case email address.
-    pub email: String,
-    /// Authoritative numeric Google account subject.
-    pub subject: String,
-    /// ISO-8601 millisecond UTC timestamp of verification.
-    pub verified_at: String,
-    /// Human-readable verification authority.
-    pub authority: &'static str,
-    /// Machine-readable identity source word.
-    pub source: &'static str,
-}
-
 fn id_token_claims(id_token: &str) -> Option<Map<String, Value>> {
     let payload = id_token.split('.').nth(1)?;
     let bytes = URL_SAFE_NO_PAD.decode(payload).ok()?;
     parse_strict_json_object(&bytes).ok()
-}
-
-impl fmt::Debug for VerifiedIdentity {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("VerifiedIdentity")
-            .field("email", &self.email)
-            .field("verified_at", &self.verified_at)
-            .field("authority", &self.authority)
-            .field("source", &self.source)
-            .finish_non_exhaustive()
-    }
-}
-
-impl VerifiedIdentity {
-    /// Stable identity key: SHA-256 of compact JSON `["antigravity", email.lower(), subject]`.
-    pub fn identity_key(&self) -> String {
-        let payload = json!(["antigravity", self.email.to_lowercase(), self.subject]).to_string();
-        sha256_hex(payload.as_bytes())
-    }
 }
 
 /// Bound snapshot of the Ubuntu fallback credential file inode and bytes.
@@ -502,10 +468,6 @@ fn valid_email(email: &str) -> bool {
     !left.is_empty() && !right.is_empty() && !right.ends_with('.')
 }
 
-fn valid_numeric_subject(subject: &str) -> bool {
-    (1..=128).contains(&subject.len()) && subject.bytes().all(|b| b.is_ascii_digit())
-}
-
 /// Validate an Antigravity consumer OAuth credential payload (`auth_platforms.py:parse_credential`).
 pub fn parse_credential(raw: &[u8]) -> Result<ParsedCredential, AuthError> {
     if raw.is_empty() || raw.len() > MAX_CREDENTIAL_BYTES {
@@ -610,48 +572,6 @@ pub fn parse_credential(raw: &[u8]) -> Result<ParsedCredential, AuthError> {
         expiry_ms,
         id_token,
         raw_object: obj.clone(),
-    })
-}
-
-/// The credential's own identity, from its unexpired local token file alone.
-/// Google is never called; the id_token claims are the only identity source left.
-pub fn local_identity(
-    cred: &PrivateCredential,
-    now_ms: i64,
-) -> Result<VerifiedIdentity, AuthError> {
-    let parsed = parse_credential(cred.raw())?;
-    if parsed.expiry_ms <= now_ms {
-        return Err(AuthError::needs_sign_in(
-            "The saved Antigravity account needs a renewed sign-in.",
-        ));
-    }
-    let mismatch = || {
-        AuthError::identity_mismatch(
-            "The saved Antigravity login did not carry a verified account identity.",
-        )
-    };
-    let id_token = parsed.id_token.as_deref().ok_or_else(mismatch)?;
-    let claims = id_token_claims(id_token).ok_or_else(mismatch)?;
-    let email = claims.get("email").and_then(Value::as_str);
-    let subject = claims.get("sub").and_then(Value::as_str);
-    let (Some(email), Some(subject)) = (email, subject) else {
-        return Err(mismatch());
-    };
-    if claims.get("email_verified") != Some(&Value::Bool(true))
-        || !valid_email(email)
-        || !valid_numeric_subject(subject)
-    {
-        return Err(mismatch());
-    }
-    let stamp = aac_num::py::iso_millis(now_ms).ok_or_else(|| {
-        AuthError::identity_unavailable("The saved Antigravity identity could not be verified.")
-    })?;
-    Ok(VerifiedIdentity {
-        email: email.to_lowercase(),
-        subject: subject.to_owned(),
-        verified_at: stamp,
-        authority: "Antigravity token file",
-        source: "native-runtime",
     })
 }
 
@@ -1691,7 +1611,6 @@ fn parse_snapshot_dto(value: &Value) -> Result<FileSnapshot, AuthError> {
 pub fn execute_native_packet<P>(
     packet: &Value,
     store: &UbuntuFileStore<P>,
-    now_ms: i64,
 ) -> Result<Value, AuthError>
 where
     P: Fn() -> UbuntuBackendProbe,
@@ -1704,7 +1623,6 @@ where
     match op {
         Some("bind-current") if keys.len() == 1 => {
             let before = store.read_current()?;
-            let identity = local_identity(&before.credential, now_ms)?;
             let after = store.read_current()?;
             if (
                 before.device,
@@ -1723,10 +1641,6 @@ where
                 .map(Value::from)
                 .unwrap_or_else(|_| Value::String(after.modified_ns.to_string()));
             Ok(json!({
-                "email": identity.email,
-                "subject": identity.subject,
-                "source": identity.authority,
-                "verifiedAt": identity.verified_at,
                 "credentialFingerprint": after.credential.revision(),
                 "credentialCurrent": true,
                 "nativeSnapshotIdentity": [
@@ -1790,11 +1704,7 @@ where
 }
 
 /// Strict bounded byte-stream entry point for the native credential worker protocol.
-pub fn execute_native_bytes<P>(
-    raw: &[u8],
-    store: &UbuntuFileStore<P>,
-    now_ms: i64,
-) -> Result<Vec<u8>, AuthError>
+pub fn execute_native_bytes<P>(raw: &[u8], store: &UbuntuFileStore<P>) -> Result<Vec<u8>, AuthError>
 where
     P: Fn() -> UbuntuBackendProbe,
 {
@@ -1802,7 +1712,7 @@ where
         return Err(store_unavailable());
     }
     let map = parse_strict_json_object(raw).map_err(|_| store_unavailable())?;
-    let result = execute_native_packet(&Value::Object(map), store, now_ms)?;
+    let result = execute_native_packet(&Value::Object(map), store)?;
     let out = serde_json::to_vec(&result).map_err(|_| store_unavailable())?;
     if out.len() > MAX_PACKET_BYTES {
         return Err(store_unavailable());

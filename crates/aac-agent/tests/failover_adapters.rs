@@ -51,6 +51,38 @@ fn agy_native_json(access: &str, expiry: &str, id_token: &str) -> Value {
     })
 }
 
+fn confirm_agy_own_login(root: &Path, access: &str, refresh: &str, email: &str, subject: &str) {
+    confirm_login(root, "native", access, refresh, email, subject);
+}
+
+fn confirm_login(
+    root: &Path,
+    place: &str,
+    access: &str,
+    refresh: &str,
+    email: &str,
+    subject: &str,
+) {
+    let key = sha256_hex(format!("antigravity-t3:{place}:{refresh}").as_bytes());
+    let access_digest = sha256_hex(format!("antigravity-t3-access:{access}").as_bytes());
+    let mut proofs =
+        fs::read_to_string(root.join(".cache/ai-account-center/antigravity-t3-identities.json"))
+            .ok()
+            .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+            .unwrap_or_else(|| json!({"version": 2, "proofs": {}}));
+    proofs["proofs"][key] = json!({
+        "email": email,
+        "subject": subject,
+        "access": access_digest,
+        "verifiedAt": "2026-01-01T00:00:00Z"
+    });
+    write_private(
+        root,
+        ".cache/ai-account-center/antigravity-t3-identities.json",
+        proofs.to_string().as_bytes(),
+    );
+}
+
 fn write_private(root: &Path, relative: &str, bytes: &[u8]) -> PathBuf {
     let file = root.join(relative);
     if let Some(parent) = file.parent() {
@@ -392,6 +424,13 @@ fn special_native_locator_revision_explicit_scope_and_omp_rows() {
         .to_string()
         .as_bytes(),
     );
+    confirm_agy_own_login(
+        &home,
+        "fixture-private-access",
+        "fixture-private-refresh",
+        EMAIL,
+        SUBJECT,
+    );
     let first =
         special::inventory("antigravity", &home, "windows", Some(&ccs)).candidates[0].clone();
     write_private(
@@ -404,6 +443,13 @@ fn special_native_locator_revision_explicit_scope_and_omp_rows() {
         )
         .to_string()
         .as_bytes(),
+    );
+    confirm_agy_own_login(
+        &home,
+        "replacement-private-access",
+        "fixture-private-refresh",
+        EMAIL,
+        SUBJECT,
     );
     let second =
         special::inventory("antigravity", &home, "windows", Some(&ccs)).candidates[0].clone();
@@ -502,6 +548,7 @@ fn special_private_storage_permissions_and_symlinks_are_refused() {
         .to_string()
         .as_bytes(),
     );
+    confirm_agy_own_login(&home, "access", "fixture-private-refresh", EMAIL, SUBJECT);
     assert_eq!(
         special::inventory("antigravity", &home, "ubuntu", None)
             .candidates
@@ -1354,6 +1401,173 @@ fn jwt_compact(payload: Value) -> String {
 }
 
 #[test]
+fn the_same_account_through_t3_a_saved_copy_and_agy_is_one_account() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().canonicalize().unwrap();
+    let ccs = home.join(".ccs");
+    let (_registry, _record) = write_saved_agy_profile(&ccs, "saved", EMAIL, SUBJECT, 1);
+    let login = agy_native_json(
+        "fixture-private-access",
+        "2099-01-01T00:00:00Z",
+        &fake_jwt(EMAIL, SUBJECT, "signature"),
+    )
+    .to_string();
+    let folder = "a".repeat(64);
+    write_private(
+        &home,
+        &format!(
+            ".t3/userdata/providers/antigravity/{folder}/antigravity-acp/antigravity-oauth-token"
+        ),
+        login.as_bytes(),
+    );
+    write_private(
+        &home,
+        ".gemini/antigravity-cli/antigravity-oauth-token",
+        login.as_bytes(),
+    );
+    confirm_agy_own_login(
+        &home,
+        "fixture-private-access",
+        "fixture-private-refresh",
+        EMAIL,
+        SUBJECT,
+    );
+    confirm_login(
+        &home,
+        &folder,
+        "fixture-private-access",
+        "fixture-private-refresh",
+        EMAIL,
+        SUBJECT,
+    );
+
+    let found = special::inventory("antigravity", &home, "ubuntu", Some(&ccs));
+
+    assert_eq!(
+        found.candidates.len(),
+        3,
+        "through T3, a saved copy and agy itself: {:#?}",
+        found.candidates
+    );
+    let expected = agy_identity_key(EMAIL, SUBJECT);
+    let keys: std::collections::BTreeSet<&str> = found
+        .candidates
+        .iter()
+        .filter_map(|row| row["identity"]["key"].as_str())
+        .collect();
+    assert_eq!(
+        keys.len(),
+        1,
+        "one account, not three: {:#?}",
+        found.candidates
+    );
+    assert_eq!(keys.into_iter().next(), Some(expected.as_str()));
+    assert_eq!(found.read_failures, 0, "{found:?}");
+}
+
+fn a_t3_login_and_two_answers(home: &Path) -> String {
+    let folder = "a".repeat(64);
+    let login = agy_native_json(
+        "old-access",
+        "2099-01-01T00:00:00Z",
+        &fake_jwt(EMAIL, SUBJECT, "signature"),
+    )
+    .to_string();
+    write_private(
+        home,
+        &format!(
+            ".t3/userdata/providers/antigravity/{folder}/antigravity-acp/antigravity-oauth-token"
+        ),
+        login.as_bytes(),
+    );
+    confirm_login(
+        home,
+        &folder,
+        "old-access",
+        "fixture-private-refresh",
+        EMAIL,
+        SUBJECT,
+    );
+    confirm_login(
+        home,
+        "native",
+        "new-access",
+        "fixture-private-refresh",
+        EMAIL,
+        SUBJECT,
+    );
+    folder
+}
+
+fn a_staged_sign_in(ccs: &Path) -> PathBuf {
+    let staged = aac_files::profile_staging::prepare_signin(
+        ccs,
+        aac_files::profile_staging::SignInTool::Antigravity,
+        &"a".repeat(16),
+        &format!("job_{}", "b".repeat(16)),
+    )
+    .unwrap();
+    let credential = agy_native_json(
+        "new-access",
+        "2099-01-01T00:00:00Z",
+        &fake_jwt(EMAIL, SUBJECT, "signature"),
+    )
+    .to_string();
+    write_private(
+        &staged,
+        ".gemini/antigravity-cli/antigravity-oauth-token",
+        credential.as_bytes(),
+    );
+    staged
+}
+
+fn staged_answer(home: &Path) -> Value {
+    let text =
+        fs::read_to_string(home.join(".cache/ai-account-center/antigravity-t3-identities.json"))
+            .unwrap();
+    let proofs: Value = serde_json::from_str(&text).unwrap();
+    let key = sha256_hex(b"antigravity-t3:native:fixture-private-refresh");
+    proofs["proofs"].get(&key).cloned().unwrap_or(Value::Null)
+}
+
+#[tokio::test]
+async fn a_confirm_step_leaves_the_answer_of_a_sign_in_still_staged_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().canonicalize().unwrap();
+    let ccs = home.join(".ccs");
+    a_t3_login_and_two_answers(&home);
+    assert!(a_staged_sign_in(&ccs).exists());
+
+    special::SpecialAdapter::new()
+        .prepare_for("antigravity", &home, &ccs)
+        .await;
+
+    assert_ne!(
+        staged_answer(&home),
+        Value::Null,
+        "the staged sign-in's answer survives the read"
+    );
+}
+
+#[tokio::test]
+async fn a_confirm_step_drops_the_answer_of_a_login_that_is_gone() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().canonicalize().unwrap();
+    let ccs = home.join(".ccs");
+    a_t3_login_and_two_answers(&home);
+
+    special::SpecialAdapter::new()
+        .prepare_for("antigravity", &home, &ccs)
+        .await;
+
+    assert_eq!(
+        staged_answer(&home),
+        Value::Null,
+        "no login carries this answer any more"
+    );
+}
+
+#[test]
 #[cfg_attr(windows, ignore = "the Muse console capsule store is Unix-only")]
 fn provider_golden_digests_all_eight_providers() {
     let dir = tempfile::tempdir().unwrap();
@@ -1423,6 +1637,14 @@ fn provider_golden_digests_all_eight_providers() {
         })
         .to_string()
         .as_bytes(),
+    );
+
+    confirm_agy_own_login(
+        &home,
+        "tok-native",
+        "ref-native",
+        "bob@example.test",
+        "987654321",
     );
 
     let row_agy = json!({
@@ -2588,6 +2810,30 @@ async fn additional_plans_kimi_zai_go_qwen_edge_cases() {
     assert_eq!(qw[0]["usedPercent"], 25.0);
     assert_eq!(qw[1]["key"], "weekly");
     assert_eq!(qw[1]["usedPercent"], 10.0);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_proxy_line_is_no_answer_from_google_about_a_login() {
+    use aac_agent::agy_usage::{AgyUsageOutcome, parse_agy_usage_output};
+
+    assert_eq!(
+        parse_agy_usage_output(Some(1), b"", b"Proxy Authentication Required"),
+        AgyUsageOutcome::Unavailable,
+        "a proxy that wants a password says nothing about the login"
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn the_sentence_agy_writes_when_nobody_is_signed_in_is_a_definite_no() {
+    use aac_agent::agy_usage::{AgyUsageOutcome, parse_agy_usage_output};
+
+    assert_eq!(
+        parse_agy_usage_output(Some(1), b"", b"Error: Authentication required."),
+        AgyUsageOutcome::NotSignedIn,
+        "agy's own sentence about the login is a definite no"
+    );
 }
 
 #[cfg(target_os = "linux")]

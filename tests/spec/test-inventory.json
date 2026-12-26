@@ -387,6 +387,13 @@
       ]
     },
     {
+      "file": "crates/aac-agent/src/signin_session/verb.rs",
+      "kind": "safety",
+      "evidence": [
+        "safety"
+      ]
+    },
+    {
       "file": "crates/aac-agent/src/web_session/muse.rs",
       "kind": "safety",
       "evidence": [
@@ -1615,6 +1622,13 @@
     },
     {
       "file": "crates/aac-http/src/public_auth/native_owners/lifecycle_login.rs",
+      "kind": "safety",
+      "evidence": [
+        "safety"
+      ]
+    },
+    {
+      "file": "crates/aac-http/src/public_auth/native_owners/lifecycle_maintenance.rs",
       "kind": "safety",
       "evidence": [
         "safety"

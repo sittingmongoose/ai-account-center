@@ -896,6 +896,11 @@ jobs:
         run: |
           cargo test --locked -p aac-agent --lib apps:: --no-fail-fast
 
+      - name: Test the agent's sign-in sessions on Windows
+        if: ${{ !cancelled() }}
+        run: |
+          cargo test --locked -p aac-agent --lib signin_session:: --no-fail-fast
+
       - name: Test the whole Update all run on Windows
         if: ${{ !cancelled() }}
         run: cargo test --locked -p aac-agent --test apps_update --features parity-fixtures --no-fail-fast
@@ -1015,6 +1020,10 @@ jobs:
       - name: Test the front door's sign-in jobs on the Mac
         if: ${{ !cancelled() }}
         run: cargo test --locked -p aac-http --lib --no-fail-fast -- lifecycle_jobs signin_callbacks
+
+      - name: Test the mark a Mac keeps of a program it holds
+        if: ${{ !cancelled() }}
+        run: "cargo test --locked -p aac-files --lib profile_writes:: --no-fail-fast"
 
       - name: Test the agent's app updates on the Mac
         if: ${{ !cancelled() }}

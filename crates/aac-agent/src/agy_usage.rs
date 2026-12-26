@@ -405,8 +405,9 @@ fn classify_error_text(exit_code: Option<i32>, text: &str) -> AgyUsageOutcome {
     if lower.contains("please sign in")
         || lower.contains("sign in to view account usage")
         || lower.contains("not signed in")
-        || lower.contains("authentication required")
+        || lower.contains("error: authentication required")
         || lower.contains("unauthenticated")
+        || lower.contains("invalid_grant")
     {
         return AgyUsageOutcome::NotSignedIn;
     }
@@ -691,21 +692,23 @@ where
 }
 
 /// Let `agy` renew a copy of a sign-in in a private staged home by listing models, which reads no
-/// quota, and return that copy as `agy` left it; the original file is never touched. `now` is the
-/// clock that `timeout_ms` is measured on.
+/// quota, and return that copy as `agy` left it together with what `agy` said about the login; the
+/// original file is never touched. `now` is the clock that `timeout_ms` is measured on.
 pub fn refreshed_token(
     binary: &Path,
     home: &Path,
     token_bytes: &[u8],
     timeout_ms: u64,
     now: impl FnMut() -> Instant,
-) -> Option<Vec<u8>> {
+) -> (AgyUsageOutcome, Option<Vec<u8>>) {
     if !validate_agy_binary(binary) {
-        return None;
+        return (AgyUsageOutcome::UnsafeBinary, None);
     }
     let runtime_dir = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from);
-    let staged = StagedAgyHome::create(home, runtime_dir.as_deref(), token_bytes).ok()?;
-    run_staged(
+    let Ok(staged) = StagedAgyHome::create(home, runtime_dir.as_deref(), token_bytes) else {
+        return (AgyUsageOutcome::StagingUnavailable, None);
+    };
+    let outcome = run_staged(
         &staged,
         binary,
         &RENEW_ARGS,
@@ -718,7 +721,7 @@ pub fn refreshed_token(
             observe_drain: None,
         },
     );
-    aac_files::read_bounded(
+    let renewed = aac_files::read_bounded(
         &staged
             .path()
             .join(".gemini")
@@ -726,7 +729,8 @@ pub fn refreshed_token(
             .join("antigravity-oauth-token"),
         MAX_ACCESS_TOKEN_BYTES,
     )
-    .ok()
+    .ok();
+    (outcome, renewed)
 }
 
 const USAGE_ARGS: [&str; 2] = ["usage", "--json"];

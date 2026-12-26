@@ -1,10 +1,10 @@
 use super::{
-    HASH_RE, SUBJECT_RE, SpecialEnv, StrictErr, agy_candidate, agy_identity, agy_native,
-    strict_path, strict_read,
+    AGY_NATIVE, HASH_RE, SUBJECT_RE, SpecialEnv, StrictErr, agy_candidate, agy_identity,
+    agy_native, strict_path, strict_read,
 };
 use crate::failover_additional::desktop::{
-    Credential, ReadTracker, decode_strict_json_object, email as desktop_email, now_unix_secs,
-    utc_now_iso_secs,
+    Credential, ReadTracker, decode_strict_json_object, email as desktop_email, jwt_claims,
+    now_unix_secs, utc_now_iso_secs,
 };
 use aac_core::sha256_hex;
 use serde_json::{Map, Value, json};
@@ -18,9 +18,12 @@ use std::{
 };
 
 const HOMES: &str = ".t3/userdata/providers/antigravity";
+pub(crate) const NATIVE_PLACE: &str = "native";
 const TOKEN: &str = "antigravity-acp/antigravity-oauth-token";
 const PROOFS: &str = "antigravity-t3-identities.json";
 const PROOFS_LOCK: &str = "antigravity-t3-identities.lock";
+const REFUSALS: &str = "antigravity-t3-refusals.json";
+const ASK_AGAIN_MS: f64 = 600_000.0;
 const MAX_LOGINS: usize = 32;
 const MAX_FOLDERS: usize = 1024;
 const MAX_PROOF_BYTES: usize = 65_536;
@@ -70,9 +73,13 @@ impl IdentityTransport for GoogleUserinfo {
 }
 
 struct Login {
-    folder: String,
+    place: String,
     raw: Vec<u8>,
     value: Value,
+}
+
+fn key_for(place: &str, grant: &str) -> String {
+    sha256_hex(format!("antigravity-t3:{place}:{grant}"))
 }
 
 fn access_digest(access: &str) -> String {
@@ -84,16 +91,25 @@ impl Login {
         agy_native(&self.value).filter(|credential| !credential.refresh.is_empty())
     }
 
+    fn t3_folder(&self) -> Option<&str> {
+        (self.place != NATIVE_PLACE).then_some(self.place.as_str())
+    }
+
     fn key(&self) -> Option<String> {
         self.credential()
-            .map(|credential| sha256_hex(format!("antigravity-t3:{}", credential.refresh)))
+            .map(|credential| key_for(&self.place, &credential.refresh))
     }
 
     fn email(&self) -> Option<String> {
-        self.value
-            .get("id_token_email")
-            .and_then(desktop_email)
-            .map(|email| email.to_lowercase())
+        let named = self.value.get("id_token_email").and_then(desktop_email);
+        let claims = self
+            .value
+            .get("id_token")
+            .or_else(|| self.value.get("idToken"))
+            .and_then(Value::as_str)
+            .map(jwt_claims)
+            .and_then(|claims| claims.get("email").and_then(desktop_email));
+        named.or(claims).map(|email| email.to_lowercase())
     }
 
     fn live_access(&self, now_ms: f64) -> Option<String> {
@@ -119,36 +135,40 @@ struct Proof {
 }
 
 fn logins(home: &Path, tracker: &mut ReadTracker) -> Vec<Login> {
-    let directory = match strict_path(home, Path::new(HOMES)) {
-        Ok(directory) => directory,
-        Err(StrictErr::Missing) => return Vec::new(),
+    let mut found = Vec::new();
+    let mut folders = match strict_path(home, Path::new(HOMES)) {
+        Ok(directory) => match fs::read_dir(&directory) {
+            Ok(entries) => {
+                let mut folders = Vec::new();
+                for entry in entries {
+                    let Ok(entry) = entry else {
+                        tracker.record_failure();
+                        return Vec::new();
+                    };
+                    if let Some(name) = entry.file_name().to_str()
+                        && HASH_RE.is_match(name)
+                    {
+                        folders.push(name.to_owned());
+                    }
+                }
+                folders
+            }
+            Err(_) => {
+                tracker.record_failure();
+                return Vec::new();
+            }
+        },
+        Err(StrictErr::Missing) => Vec::new(),
         Err(StrictErr::Failed) => {
             tracker.record_failure();
             return Vec::new();
         }
     };
-    let Ok(entries) = fs::read_dir(&directory) else {
-        tracker.record_failure();
-        return Vec::new();
-    };
-    let mut folders = Vec::new();
-    for entry in entries {
-        let Ok(entry) = entry else {
-            tracker.record_failure();
-            return Vec::new();
-        };
-        if let Some(name) = entry.file_name().to_str()
-            && HASH_RE.is_match(name)
-        {
-            folders.push(name.to_owned());
-        }
-    }
     folders.sort();
     if folders.len() > MAX_FOLDERS {
         tracker.record_failure();
         folders.truncate(MAX_FOLDERS);
     }
-    let mut found = Vec::new();
     for folder in folders {
         let relative = Path::new(HOMES).join(&folder).join(TOKEN);
         match strict_read(home, &relative, 16_384) {
@@ -157,14 +177,92 @@ fn logins(home: &Path, tracker: &mut ReadTracker) -> Vec<Login> {
                 break;
             }
             Ok(raw) => match decode_strict_json_object(&raw) {
-                Some(value) => found.push(Login { folder, raw, value }),
+                Some(value) => found.push(Login {
+                    place: folder,
+                    raw,
+                    value,
+                }),
                 None => tracker.record_failure(),
             },
             Err(StrictErr::Missing) => {}
             Err(StrictErr::Failed) => tracker.record_failure(),
         }
     }
+    if found.len() < MAX_LOGINS
+        && let Ok(raw) = strict_read(home, Path::new(AGY_NATIVE), 16_384)
+        && let Some(value) = decode_strict_json_object(&raw)
+    {
+        found.push(Login {
+            place: NATIVE_PLACE.to_owned(),
+            raw,
+            value,
+        });
+    }
     found
+}
+
+pub(crate) fn native_confirmed(home: &Path, now_ms: f64) -> Option<(String, String, String)> {
+    let raw = strict_read(home, Path::new(AGY_NATIVE), 16_384).ok()?;
+    let login = Login {
+        place: NATIVE_PLACE.to_owned(),
+        value: decode_strict_json_object(&raw)?,
+        raw,
+    };
+    let proofs = read_proofs(home).ok()?;
+    let proof = login.proof(&proofs, now_ms)?;
+    Some((
+        proof.email.clone(),
+        proof.subject.clone(),
+        proof.verified_at.clone(),
+    ))
+}
+
+pub(crate) enum NativeLogin {
+    Absent,
+    NotALogin,
+    Unreadable,
+    Unconfirmed,
+    Confirmed(Box<ConfirmedNative>),
+}
+
+pub(crate) struct ConfirmedNative {
+    pub raw: Vec<u8>,
+    pub credential: Credential,
+    pub email: String,
+    pub subject: String,
+}
+
+pub(crate) fn native_login(home: &Path, env: &SpecialEnv<'_>) -> NativeLogin {
+    let raw = match strict_read(home, Path::new(AGY_NATIVE), 16_384) {
+        Ok(raw) => raw,
+        Err(StrictErr::Missing) => return NativeLogin::Absent,
+        Err(StrictErr::Failed) => return NativeLogin::Unreadable,
+    };
+    let Some(value) = decode_strict_json_object(&raw) else {
+        return NativeLogin::Unreadable;
+    };
+    let Some(credential) = agy_native(&value).filter(|credential| !credential.refresh.is_empty())
+    else {
+        return NativeLogin::NotALogin;
+    };
+    let login = Login {
+        place: NATIVE_PLACE.to_owned(),
+        value,
+        raw: raw.clone(),
+    };
+    let now_ms = now_unix_secs(env.now_secs) * 1000.0;
+    let proof = read_proofs(home)
+        .ok()
+        .and_then(|proofs| login.proof(&proofs, now_ms).cloned());
+    match proof {
+        Some(proof) => NativeLogin::Confirmed(Box::new(ConfirmedNative {
+            raw,
+            credential,
+            email: proof.email,
+            subject: proof.subject,
+        })),
+        None => NativeLogin::Unconfirmed,
+    }
 }
 
 pub(crate) fn agy_token(value: &Value) -> Option<String> {
@@ -231,6 +329,73 @@ fn read_proofs(home: &Path) -> Result<BTreeMap<String, Proof>, ()> {
         .collect())
 }
 
+#[derive(Clone, Debug, PartialEq)]
+struct Refusal {
+    digest: String,
+    at_ms: f64,
+}
+
+fn refusals_file() -> PathBuf {
+    Path::new(".cache").join("ai-account-center").join(REFUSALS)
+}
+
+fn read_refusals(home: &Path) -> Result<BTreeMap<String, Refusal>, ()> {
+    let raw = match strict_read(home, &refusals_file(), MAX_PROOF_BYTES) {
+        Ok(raw) => raw,
+        Err(StrictErr::Missing) => return Ok(BTreeMap::new()),
+        Err(StrictErr::Failed) => return Err(()),
+    };
+    let Some(value) = decode_strict_json_object(&raw) else {
+        return Ok(BTreeMap::new());
+    };
+    let rows = match (value.get("version"), value.get("refused")) {
+        (Some(version), Some(Value::Object(rows))) if version == 1 => rows,
+        _ => return Ok(BTreeMap::new()),
+    };
+    Ok(rows
+        .iter()
+        .take(MAX_LOGINS)
+        .filter(|(key, _)| HASH_RE.is_match(key))
+        .filter_map(|(key, row)| {
+            let digest = row
+                .get("digest")
+                .and_then(Value::as_str)
+                .filter(|digest| HASH_RE.is_match(digest))?
+                .to_owned();
+            let at_ms = row
+                .get("atMs")
+                .and_then(Value::as_f64)
+                .filter(|at| at.is_finite())?;
+            Some((key.clone(), Refusal { digest, at_ms }))
+        })
+        .collect())
+}
+
+fn write_refusals(directory: &Path, refusals: &BTreeMap<String, Refusal>) {
+    let rows: Map<String, Value> = refusals
+        .iter()
+        .map(|(key, refusal)| {
+            (
+                key.clone(),
+                json!({"digest": refusal.digest, "atMs": refusal.at_ms}),
+            )
+        })
+        .collect();
+    let body = json!({"version": 1, "refused": rows}).to_string();
+    let _ = aac_files::share::write_atomically(directory, REFUSALS, &body, 0o600);
+}
+
+fn refused_recently(refusals: &BTreeMap<String, Refusal>, login: &Login, now_ms: f64) -> bool {
+    let Some(key) = login.key() else {
+        return false;
+    };
+    let Some(refusal) = refusals.get(&key) else {
+        return false;
+    };
+    refusal.digest == sha256_hex(&login.raw)
+        && (0.0..ASK_AGAIN_MS).contains(&(now_ms - refusal.at_ms))
+}
+
 fn write_proofs(directory: &Path, proofs: &BTreeMap<String, Proof>) {
     let rows: Map<String, Value> = proofs
         .iter()
@@ -250,7 +415,13 @@ fn write_proofs(directory: &Path, proofs: &BTreeMap<String, Proof>) {
     let _ = aac_files::share::write_atomically(directory, PROOFS, &body, 0o600);
 }
 
-fn merge_proofs(home: &Path, verified: Vec<(String, Proof)>) {
+fn merge_answers(
+    home: &Path,
+    ccs: &Path,
+    verified: Vec<(String, Proof)>,
+    refused: Vec<(String, String)>,
+    at_ms: f64,
+) {
     let Ok(directory) = crate::agy_usage::private_cache_dir(home) else {
         return;
     };
@@ -263,18 +434,27 @@ fn merge_proofs(home: &Path, verified: Vec<(String, Proof)>) {
     let Ok(mut proofs) = read_proofs(home) else {
         return;
     };
-    let before = proofs.clone();
+    let mut refusals = read_refusals(home).unwrap_or_default();
+    let before = (proofs.clone(), refusals.clone());
+    let answered: Vec<String> = verified.iter().map(|(key, _)| key.clone()).collect();
     proofs.extend(verified);
-    let mut tracker = ReadTracker::default();
-    let current: Vec<String> = logins(home, &mut tracker)
-        .iter()
-        .filter_map(Login::key)
-        .collect();
-    if tracker.total_failures() == 0 {
-        proofs.retain(|key, _| current.contains(key));
+    refusals.extend(
+        refused
+            .into_iter()
+            .map(|(key, digest)| (key, Refusal { digest, at_ms })),
+    );
+    let (kept, whole) = kept_keys(home, ccs);
+    if whole {
+        proofs.retain(|key, _| kept.contains(key));
+        refusals.retain(|key, _| kept.contains(key) && !answered.contains(key));
+    } else {
+        refusals.retain(|key, _| !answered.contains(key));
     }
-    if proofs != before {
+    if proofs != before.0 {
         write_proofs(&directory, &proofs);
+    }
+    if refusals != before.1 {
+        write_refusals(&directory, &refusals);
     }
 }
 
@@ -303,34 +483,57 @@ fn unexpired_access(token: &[u8], now_ms: f64) -> Option<String> {
         .then_some(credential.access)
 }
 
+enum Access {
+    Live(String),
+    SignedOut,
+    NotAsked,
+}
+
 async fn current_access(
     home: &Path,
     login: &Login,
     env: &SpecialEnv<'_>,
     now_ms: f64,
     deadline: tokio::time::Instant,
-) -> Option<String> {
+) -> Access {
     if let Some(access) = login.live_access(now_ms) {
-        return Some(access);
+        return Access::Live(access);
     }
-    let binary = crate::agy_usage::agy_binary(home, env.agy_binary.as_deref())?;
-    let token = agy_token(&login.value)?;
+    let Some(token) = agy_token(&login.value) else {
+        return Access::NotAsked;
+    };
+    let Some(binary) = crate::agy_usage::agy_binary(home, env.agy_binary.as_deref()) else {
+        return Access::NotAsked;
+    };
     let home = home.to_path_buf();
     let left = deadline.saturating_duration_since(tokio::time::Instant::now());
     let renew_ms = u64::try_from(left.as_millis())
         .unwrap_or(RENEW_MS)
         .min(RENEW_MS);
     if renew_ms == 0 {
-        return None;
+        return Access::NotAsked;
     }
     let clock = env.renewal_clock.clone();
-    let renewed = tokio::task::spawn_blocking(move || {
+    let (outcome, renewed) = tokio::task::spawn_blocking(move || {
         let now = || clock.as_ref().map_or_else(Instant::now, |clock| clock());
         crate::agy_usage::refreshed_token(&binary, &home, token.as_bytes(), renew_ms, now)
     })
     .await
-    .ok()??;
-    unexpired_access(&renewed, now_ms)
+    .unwrap_or((crate::agy_usage::AgyUsageOutcome::Unavailable, None));
+    if outcome == crate::agy_usage::AgyUsageOutcome::NotSignedIn {
+        return Access::SignedOut;
+    }
+    match renewed.and_then(|renewed| unexpired_access(&renewed, now_ms)) {
+        Some(access) => Access::Live(access),
+        None => Access::NotAsked,
+    }
+}
+
+enum Verdict {
+    Proved(String, Proof),
+    Refused(String),
+    SignedOut(String),
+    Unanswered,
 }
 
 async fn check(
@@ -340,19 +543,61 @@ async fn check(
     login: &Login,
     now_ms: f64,
     deadline: tokio::time::Instant,
-) -> Option<(String, Proof)> {
-    let (key, email) = (login.key()?, login.email()?);
-    let access = current_access(home, login, env, now_ms, deadline).await?;
-    let answer = transport.userinfo(&access).await?;
-    let proof = proven(&answer, &email, &access, utc_now_iso_secs(env.now_secs))?;
-    Some((key, proof))
+) -> Verdict {
+    let Some((key, email)) = login.key().zip(login.email()) else {
+        return Verdict::Unanswered;
+    };
+    let access = match current_access(home, login, env, now_ms, deadline).await {
+        Access::Live(access) => access,
+        Access::SignedOut => return Verdict::SignedOut(key),
+        Access::NotAsked => return Verdict::Unanswered,
+    };
+    let Some(answer) = transport.userinfo(&access).await else {
+        return Verdict::Unanswered;
+    };
+    match proven(&answer, &email, &access, utc_now_iso_secs(env.now_secs)) {
+        Some(proof) => Verdict::Proved(key, proof),
+        None => Verdict::Refused(key),
+    }
 }
 
-pub(super) async fn prove(home: &Path, env: &SpecialEnv<'_>) {
-    prove_within(home, env, PROVE_BUDGET).await;
+pub(super) async fn prove(home: &Path, ccs: &Path, env: &SpecialEnv<'_>) {
+    prove_within(home, ccs, env, PROVE_BUDGET).await;
 }
 
-async fn prove_within(home: &Path, env: &SpecialEnv<'_>, budget: Duration) {
+/// The answers this computer keeps: those of T3's own logins and of the credentials the sign-ins
+/// still staged for it, in one list, and whether every one of them could be read. A staged
+/// credential that is half written or cannot be read says the list is not whole.
+fn kept_keys(home: &Path, ccs: &Path) -> (Vec<String>, bool) {
+    let mut tracker = ReadTracker::default();
+    let mut keys: Vec<String> = logins(home, &mut tracker)
+        .iter()
+        .filter_map(Login::key)
+        .collect();
+    let (staged, unreadable) = aac_files::profile_staging::staged_credentials(
+        ccs,
+        aac_files::profile_staging::SignInTool::Antigravity,
+    );
+    let mut whole = !unreadable;
+    for raw in staged {
+        match decode_strict_json_object(&raw) {
+            Some(value) => {
+                let staged = Login {
+                    place: NATIVE_PLACE.to_owned(),
+                    raw,
+                    value,
+                };
+                if let Some(key) = staged.key() {
+                    keys.push(key);
+                }
+            }
+            None => whole = false,
+        }
+    }
+    (keys, whole && tracker.total_failures() == 0)
+}
+
+async fn prove_within(home: &Path, ccs: &Path, env: &SpecialEnv<'_>, budget: Duration) {
     use futures_util::StreamExt;
     let now_ms = now_unix_secs(env.now_secs) * 1000.0;
     let mut tracker = ReadTracker::default();
@@ -360,25 +605,44 @@ async fn prove_within(home: &Path, env: &SpecialEnv<'_>, budget: Duration) {
     let Ok(proofs) = read_proofs(home) else {
         return;
     };
+    let refusals = read_refusals(home).unwrap_or_default();
     let google = GoogleUserinfo;
     let transport: &dyn IdentityTransport = env.identity.unwrap_or(&google);
-    let pending = found
+    let pending: Vec<&Login> = found
         .iter()
-        .filter(|login| login.email().is_some() && login.proof(&proofs, now_ms).is_none());
+        .filter(|login| login.email().is_some() && login.proof(&proofs, now_ms).is_none())
+        .filter(|login| !refused_recently(&refusals, login, now_ms))
+        .collect();
     let deadline = tokio::time::Instant::now() + budget;
-    let mut checks = futures_util::stream::iter(pending)
+    let mut checks = futures_util::stream::iter(pending.iter().copied())
         .map(|login| check(home, env, transport, login, now_ms, deadline))
         .buffer_unordered(CHECKS_AT_ONCE);
     let mut verified = Vec::new();
-    while let Ok(Some(answer)) = tokio::time::timeout_at(deadline, checks.next()).await {
-        verified.extend(answer);
+    let mut remembered: Vec<String> = Vec::new();
+    while let Ok(Some(verdict)) = tokio::time::timeout_at(deadline, checks.next()).await {
+        match verdict {
+            Verdict::Proved(key, proof) => verified.push((key, proof)),
+            Verdict::Refused(key) | Verdict::SignedOut(key) => remembered.push(key),
+            Verdict::Unanswered => {}
+        }
     }
     drop(checks);
-    let live: Vec<String> = found.iter().filter_map(Login::key).collect();
-    let stale = tracker.total_failures() == 0 && proofs.keys().any(|key| !live.contains(key));
-    if !verified.is_empty() || stale {
+    let refused: Vec<(String, String)> = pending
+        .iter()
+        .filter_map(|login| login.key().map(|key| (key, sha256_hex(&login.raw))))
+        .filter(|(key, _)| {
+            remembered.contains(key) && !verified.iter().any(|(answered, _)| answered == key)
+        })
+        .collect();
+    let (kept, whole) = kept_keys(home, ccs);
+    let stale = whole && proofs.keys().any(|key| !kept.contains(key));
+    if !verified.is_empty() || !refused.is_empty() || stale {
         let home = home.to_path_buf();
-        let _ = tokio::task::spawn_blocking(move || merge_proofs(&home, verified)).await;
+        let ccs = ccs.to_path_buf();
+        let _ = tokio::task::spawn_blocking(move || {
+            merge_answers(&home, &ccs, verified, refused, now_ms)
+        })
+        .await;
     }
 }
 
@@ -387,35 +651,45 @@ pub(crate) struct Account {
     pub(crate) subject: String,
     pub(crate) identity: String,
     pub(crate) verified_at: String,
-    proof: (String, Proof),
+    grant: String,
+    proof: Proof,
 }
 
 impl Account {
-    pub(crate) fn remember(&self, home: &Path) {
-        merge_proofs(home, vec![self.proof.clone()]);
+    /// Keeps the answer this sign-in took for one place its login was written to: T3's folder by
+    /// its name, agy's own login as [`NATIVE_PLACE`].
+    pub(crate) fn remember(&self, home: &Path, ccs: &Path, place: &str) {
+        let at_ms = now_unix_secs(None) * 1000.0;
+        let verified = vec![(key_for(place, &self.grant), self.proof.clone())];
+        merge_answers(home, ccs, verified, Vec::new(), at_ms);
     }
 }
 
 pub(crate) async fn account_of(home: &Path, env: &SpecialEnv<'_>, raw: &[u8]) -> Option<Account> {
     let login = Login {
-        folder: String::new(),
+        place: NATIVE_PLACE.to_owned(),
         raw: raw.to_vec(),
         value: decode_strict_json_object(raw)?,
     };
     let now_ms = now_unix_secs(env.now_secs) * 1000.0;
     let proofs = read_proofs(home).unwrap_or_default();
-    let (key, proof) = match login.proof(&proofs, now_ms) {
-        Some(proof) => (login.key()?, proof.clone()),
+    let grant = login.credential()?.refresh.clone();
+    let proof = match login.proof(&proofs, now_ms) {
+        Some(proof) => proof.clone(),
         None => {
             let google = GoogleUserinfo;
             let transport: &dyn IdentityTransport = env.identity.unwrap_or(&google);
             let deadline = tokio::time::Instant::now() + PROVE_BUDGET;
-            tokio::time::timeout_at(
+            let verdict = tokio::time::timeout_at(
                 deadline,
                 check(home, env, transport, &login, now_ms, deadline),
             )
             .await
-            .ok()??
+            .ok()?;
+            match verdict {
+                Verdict::Proved(_, proof) => proof,
+                _ => return None,
+            }
         }
     };
     let (email, identity) = agy_identity(Some(&json!(proof.email)), Some(&json!(proof.subject)))?;
@@ -424,7 +698,8 @@ pub(crate) async fn account_of(home: &Path, env: &SpecialEnv<'_>, raw: &[u8]) ->
         subject: proof.subject.clone(),
         identity,
         verified_at: proof.verified_at.clone(),
-        proof: (key, proof),
+        grant,
+        proof,
     })
 }
 
@@ -436,11 +711,15 @@ pub(crate) fn login_folder(home: &Path, folder: &str) -> PathBuf {
     home.join(HOMES).join(folder).join("antigravity-acp")
 }
 
-pub(crate) fn unconfirmed_folder_of(home: &Path, email: &str, identity: &str) -> Option<PathBuf> {
+pub(crate) fn unconfirmed_folder_of(home: &Path, email: &str, identity: &str) -> Option<String> {
     let proofs = read_proofs(home).ok()?;
     logins(home, &mut ReadTracker::default())
         .into_iter()
-        .filter(|login| login.credential().is_some() && login.email().as_deref() == Some(email))
+        .filter(|login| {
+            login.t3_folder().is_some()
+                && login.credential().is_some()
+                && login.email().as_deref() == Some(email)
+        })
         .filter_map(|login| {
             let confirmed_as = login
                 .key()
@@ -448,13 +727,14 @@ pub(crate) fn unconfirmed_folder_of(home: &Path, email: &str, identity: &str) ->
                 .and_then(|proof| {
                     agy_identity(Some(&json!(proof.email)), Some(&json!(proof.subject)))
                 });
+            let folder = login.t3_folder()?.to_owned();
             match confirmed_as {
                 Some((_, key)) if key != identity => None,
-                confirmed => Some(((confirmed.is_none(), locator(&login.folder)), login.folder)),
+                confirmed => Some(((confirmed.is_none(), locator(&folder)), folder)),
             }
         })
         .min()
-        .map(|(_, folder)| login_folder(home, &folder))
+        .map(|(_, folder)| folder)
 }
 
 pub(super) fn candidates(
@@ -473,6 +753,9 @@ pub(super) fn candidates(
     let now_ms = now_unix_secs(env.now_secs) * 1000.0;
     let mut out = Vec::new();
     for login in found {
+        let Some(folder) = login.t3_folder().map(str::to_owned) else {
+            continue;
+        };
         let (Some(mut credential), Some(proof)) =
             (login.credential(), login.proof(&proofs, now_ms))
         else {
@@ -487,7 +770,7 @@ pub(super) fn candidates(
         };
         credential.email = Some(identity.0.clone());
         let mut candidate = agy_candidate(
-            &format!("t3:{}", login.folder),
+            &format!("t3:{folder}"),
             vec!["t3".to_owned()],
             identity,
             sha256_hex(&login.raw),
@@ -662,24 +945,545 @@ mod tests {
             .to_rfc3339();
         let (_dir, home) = fixture_home();
         sign_in(&home, "access-soon", "refresh-a", &soon);
-        prove(&home, &env).await;
+        prove_here(&home, &env).await;
         assert_eq!(
             listed(&home, &env).candidates.len(),
             1,
             "the token in the file is the one confirmed"
         );
-        prove(&home, &env).await;
+        prove_here(&home, &env).await;
         assert_eq!(google.asked(), ["access-soon"], "confirmed once");
 
         let (_dir, home) = fixture_home();
         sign_in(&home, "access-expired", "refresh-a", EARLIER);
-        prove(&home, &env).await;
+        prove_here(&home, &env).await;
         assert_eq!(
             listed(&home, &env).candidates.len(),
             1,
             "an expired token is still renewed before Google is asked"
         );
         assert_eq!(google.asked(), ["access-soon", "access-renewed"]);
+    }
+
+    fn agys_own_login(home: &Path, access: &str, refresh: &str, expiry: &str) -> PathBuf {
+        let folder = home.join(".gemini").join("antigravity-cli");
+        fs::create_dir_all(&folder).expect("agy home");
+        let file = folder.join("antigravity-oauth-token");
+        let body = json!({
+            "auth_method": "consumer",
+            "id_token_email": "Person@Example.com",
+            "token": {
+                "access_token": access,
+                "refresh_token": refresh,
+                "token_type": "Bearer",
+                "expiry": expiry,
+                "expires_in": 3599
+            }
+        });
+        fs::write(&file, body.to_string()).expect("agy sign-in");
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).expect("private sign-in");
+        file
+    }
+
+    fn of_the_selectors<'a>(found: &'a InventoryResult, selector: &str) -> Vec<&'a Value> {
+        found
+            .candidates
+            .iter()
+            .filter(|candidate| {
+                candidate["selectors"]
+                    .as_array()
+                    .is_some_and(|selectors| selectors.iter().any(|each| each == selector))
+            })
+            .collect()
+    }
+
+    fn agy_that_ends_with(directory: &Path, words: &str) -> PathBuf {
+        fs::create_dir_all(directory).expect("fake agy directory");
+        fs::set_permissions(directory, fs::Permissions::from_mode(0o755))
+            .expect("fake agy directory mode");
+        let calls = directory.join("calls");
+        let script = format!(
+            "#!/bin/sh\necho \"$*\" >> '{}'\nprintf '%s\\n' '{words}' >&2\nexit 1\n",
+            calls.display()
+        );
+        let binary = directory.join("agy");
+        aac_test_support::write_executable(&binary, script.as_bytes(), 0o700).expect("fake agy");
+        binary
+    }
+
+    async fn prove_here(home: &Path, env: &SpecialEnv<'_>) {
+        let ccs = home.join(".ccs");
+        prove(home, &ccs, env).await;
+    }
+
+    async fn read_once(home: &Path, env: &SpecialEnv<'_>) {
+        read_once_at(home, &home.join(".ccs"), env).await;
+    }
+
+    async fn read_once_at(home: &Path, ccs: &Path, env: &SpecialEnv<'_>) {
+        crate::failover_special::prepare("antigravity", home, ccs, env).await;
+        let _ = listed(home, env);
+    }
+
+    fn agy_starts(directory: &Path) -> usize {
+        fs::read_to_string(directory.join("calls")).map_or(0, |calls| calls.lines().count())
+    }
+
+    fn proof_key(place: &str, refresh: &str) -> String {
+        sha256_hex(format!("antigravity-t3:{place}:{refresh}"))
+    }
+
+    fn refuse(home: &Path, place: &str, refresh: &str, raw: &[u8], at_ms: f64) {
+        let file = home.join(".cache").join("ai-account-center").join(REFUSALS);
+        fs::create_dir_all(file.parent().expect("cache")).expect("cache");
+        let mut rows = Map::new();
+        rows.insert(
+            proof_key(place, refresh),
+            json!({"digest": sha256_hex(raw), "atMs": at_ms}),
+        );
+        fs::write(&file, json!({"version": 1, "refused": rows}).to_string()).expect("refusals");
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).expect("private refusals");
+    }
+
+    async fn reading_here(home: &Path, env: &SpecialEnv<'_>) -> InventoryResult {
+        crate::failover_special::prepare("antigravity", home, &home.join(".ccs"), env).await;
+        listed(home, env)
+    }
+
+    fn another_kind_of_login(home: &Path) {
+        let file = home
+            .join(".gemini")
+            .join("antigravity-cli")
+            .join("antigravity-oauth-token");
+        fs::create_dir_all(file.parent().expect("agy home")).expect("agy home");
+        fs::write(
+            &file,
+            r#"{"auth_method":"gcp","token":{"access_token":"g","refresh_token":"r","token_type":"Bearer","expiry":"2026-12-30T00:00:00Z"}}"#,
+        )
+        .expect("agy file");
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).expect("private");
+    }
+
+    #[tokio::test]
+    async fn a_login_of_another_kind_is_no_gap_and_no_account() {
+        let google = Google::new(vec![(
+            "access-t3",
+            person("1234", "person@example.com", true),
+        )]);
+        let env = SpecialEnv {
+            now_secs: Some(NOW),
+            identity: Some(&google),
+            ..SpecialEnv::default()
+        };
+        let (_dir, home) = fixture_home();
+        sign_in(&home, "access-t3", "refresh-t3", LATER);
+        another_kind_of_login(&home);
+
+        let found = reading_here(&home, &env).await;
+
+        assert_eq!(found.candidates.len(), 1, "the healthy login stays");
+        assert!(
+            found.incomplete_selectors.is_empty(),
+            "a login of another kind is not a gap: {:?}",
+            found.incomplete_selectors
+        );
+        assert_eq!(found.read_failures, 0);
+    }
+
+    #[tokio::test]
+    async fn a_file_that_cannot_be_read_is_a_gap() {
+        let google = Google::new(vec![(
+            "access-t3",
+            person("1234", "person@example.com", true),
+        )]);
+        let env = SpecialEnv {
+            now_secs: Some(NOW),
+            identity: Some(&google),
+            ..SpecialEnv::default()
+        };
+        let (_dir, home) = fixture_home();
+        sign_in(&home, "access-t3", "refresh-t3", LATER);
+        let file = home
+            .join(".gemini")
+            .join("antigravity-cli")
+            .join("antigravity-oauth-token");
+        fs::create_dir_all(file.parent().expect("agy home")).expect("agy home");
+        fs::write(&file, "{").expect("agy file");
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).expect("private");
+
+        let found = reading_here(&home, &env).await;
+
+        assert_eq!(found.candidates.len(), 1);
+        assert_eq!(found.incomplete_selectors, ["discover"]);
+    }
+
+    #[tokio::test]
+    async fn a_staged_sign_ins_answer_stays_while_a_new_login_is_confirmed() {
+        let (_scope, home) = fixture_home();
+        let ccs = home.join(".ccs");
+        sign_in(&home, "access-new", "refresh-old", LATER);
+        let google = Google::new(vec![(
+            "access-new",
+            person("1234", "person@example.com", true),
+        )]);
+        let staged = aac_files::profile_staging::prepare_signin(
+            &ccs,
+            aac_files::profile_staging::SignInTool::Antigravity,
+            &"a".repeat(16),
+            &format!("job_{}", "b".repeat(16)),
+        )
+        .expect("staged home");
+        let credential = json!({
+            "auth_method": "consumer",
+            "id_token_email": "person@example.com",
+            "token": {
+                "access_token": "access-staged",
+                "refresh_token": "refresh-staged",
+                "token_type": "Bearer",
+                "expiry": LATER,
+                "expires_in": 3599
+            }
+        });
+        let file = staged.join(".gemini/antigravity-cli/antigravity-oauth-token");
+        fs::create_dir_all(file.parent().expect("staged folder")).expect("staged folder");
+        fs::write(&file, credential.to_string()).expect("staged credential");
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).expect("private credential");
+        let directory = crate::agy_usage::private_cache_dir(&home).expect("cache");
+        let mut answers = BTreeMap::new();
+        answers.insert(
+            proof_key("native", "refresh-staged"),
+            Proof {
+                email: "person@example.com".to_owned(),
+                subject: "1234".to_owned(),
+                access: access_digest("access-staged"),
+                verified_at: EARLIER.to_owned(),
+            },
+        );
+        write_proofs(&directory, &answers);
+
+        let env = SpecialEnv {
+            now_secs: Some(NOW),
+            identity: Some(&google),
+            ..SpecialEnv::default()
+        };
+        read_once_at(&home, &ccs, &env).await;
+
+        let saved = read_proofs(&home).expect("answers");
+        assert!(
+            saved.contains_key(&proof_key("native", "refresh-staged")),
+            "the staged sign-in's answer stays: {saved:?}"
+        );
+        assert!(
+            saved.contains_key(&proof_key(FOLDER, "refresh-old")),
+            "the new T3 login is confirmed: {saved:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_dead_own_login_is_asked_again_only_after_a_while_or_a_changed_file() {
+        let tools = tempfile::tempdir().expect("tools");
+        let directory = tools.path().join("agy");
+        let google = Google::new(Vec::new());
+        let env = SpecialEnv {
+            now_secs: Some(NOW),
+            agy_binary: Some(agy_that_ends_with(
+                &directory,
+                "Please sign in to continue.",
+            )),
+            identity: Some(&google),
+            ..SpecialEnv::default()
+        };
+        let (_dir, home) = fixture_home();
+        agys_own_login(&home, "dead-access", "dead-refresh", EARLIER);
+
+        read_once(&home, &env).await;
+        assert_eq!(agy_starts(&directory), 1, "a dead login is asked once");
+        read_once(&home, &env).await;
+        assert_eq!(
+            agy_starts(&directory),
+            1,
+            "and not again in the next reading of it"
+        );
+        agys_own_login(&home, "dead-access-2", "dead-refresh", EARLIER);
+        read_once(&home, &env).await;
+        assert_eq!(
+            agy_starts(&directory),
+            2,
+            "a changed file is asked again at once"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_dead_t3_login_is_asked_again_only_after_a_while_or_a_changed_file() {
+        let tools = tempfile::tempdir().expect("tools");
+        let directory = tools.path().join("agy");
+        let google = Google::new(Vec::new());
+        let env = SpecialEnv {
+            now_secs: Some(NOW),
+            agy_binary: Some(agy_that_ends_with(
+                &directory,
+                "Please sign in to continue.",
+            )),
+            identity: Some(&google),
+            ..SpecialEnv::default()
+        };
+        let (_dir, home) = fixture_home();
+        sign_in(&home, "dead-access", "refresh-dead", EARLIER);
+
+        read_once(&home, &env).await;
+        assert_eq!(agy_starts(&directory), 1, "a dead login is asked once");
+        read_once(&home, &env).await;
+        assert_eq!(
+            agy_starts(&directory),
+            1,
+            "and not again in the next reading of it"
+        );
+        sign_in(&home, "dead-access-2", "refresh-dead", EARLIER);
+        read_once(&home, &env).await;
+        assert_eq!(
+            agy_starts(&directory),
+            2,
+            "a changed file is asked again at once"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_login_agy_could_not_ask_google_about_is_asked_again_at_once() {
+        let tools = tempfile::tempdir().expect("tools");
+        let directory = tools.path().join("agy");
+        let google = Google::new(Vec::new());
+        let env = SpecialEnv {
+            now_secs: Some(NOW),
+            agy_binary: Some(agy_that_ends_with(
+                &directory,
+                "Could not reach accounts.google.com. Check your connection.",
+            )),
+            identity: Some(&google),
+            ..SpecialEnv::default()
+        };
+        let (_dir, home) = fixture_home();
+        agys_own_login(&home, "dead-access", "dead-refresh", EARLIER);
+
+        read_once(&home, &env).await;
+        read_once(&home, &env).await;
+
+        assert_eq!(
+            agy_starts(&directory),
+            2,
+            "agy said nothing about the login, so nothing is remembered"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_live_login_google_did_not_answer_for_is_asked_again_at_once() {
+        let (_dir, home) = fixture_home();
+        sign_in(&home, "access-live", "refresh-live", LATER);
+        let silent = Google::new(Vec::new());
+        let quiet = SpecialEnv {
+            now_secs: Some(NOW),
+            identity: Some(&silent),
+            ..SpecialEnv::default()
+        };
+
+        read_once(&home, &quiet).await;
+
+        assert!(
+            read_proofs(&home).expect("answers").is_empty(),
+            "no answer is no confirmation"
+        );
+        let google = Google::new(vec![(
+            "access-live",
+            person("1234", "person@example.com", true),
+        )]);
+        let answering = SpecialEnv {
+            now_secs: Some(NOW),
+            identity: Some(&google),
+            ..SpecialEnv::default()
+        };
+        read_once(&home, &answering).await;
+        assert_eq!(
+            read_proofs(&home).expect("answers").len(),
+            1,
+            "the next reading asks again and confirms the account"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_login_google_names_another_account_for_is_not_asked_again_at_once() {
+        let (_dir, home) = fixture_home();
+        sign_in(&home, "access-live", "refresh-live", LATER);
+        let google = Google::new(vec![(
+            "access-live",
+            person("5678", "other@example.com", true),
+        )]);
+        let env = SpecialEnv {
+            now_secs: Some(NOW),
+            identity: Some(&google),
+            ..SpecialEnv::default()
+        };
+
+        read_once(&home, &env).await;
+        read_once(&home, &env).await;
+
+        assert_eq!(
+            google.asked(),
+            ["access-live"],
+            "a definite no is remembered for a while"
+        );
+        assert!(read_proofs(&home).expect("answers").is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_refusal_stamped_after_now_does_not_keep_a_login_out() {
+        let (_dir, home) = fixture_home();
+        let file = sign_in(&home, "access-live", "refresh-live", LATER);
+        let raw = fs::read(&file).expect("sign-in");
+        refuse(
+            &home,
+            FOLDER,
+            "refresh-live",
+            &raw,
+            (NOW + 3_600.0) * 1000.0,
+        );
+        let google = Google::new(vec![(
+            "access-live",
+            person("1234", "person@example.com", true),
+        )]);
+        let env = SpecialEnv {
+            now_secs: Some(NOW),
+            identity: Some(&google),
+            ..SpecialEnv::default()
+        };
+
+        read_once(&home, &env).await;
+
+        assert_eq!(
+            read_proofs(&home).expect("answers").len(),
+            1,
+            "a stamp in the future is not a moment ago"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_refusals_path_that_cannot_be_read_does_not_stop_a_confirmation() {
+        let (_dir, home) = fixture_home();
+        sign_in(&home, "access-live", "refresh-live", LATER);
+        let unreachable = home.join(".cache").join("ai-account-center").join(REFUSALS);
+        fs::create_dir_all(&unreachable).expect("a refusals path that cannot be read");
+        let google = Google::new(vec![(
+            "access-live",
+            person("1234", "person@example.com", true),
+        )]);
+        let env = SpecialEnv {
+            now_secs: Some(NOW),
+            identity: Some(&google),
+            ..SpecialEnv::default()
+        };
+
+        read_once(&home, &env).await;
+
+        assert_eq!(
+            read_proofs(&home).expect("answers").len(),
+            1,
+            "a file that only saves time does not stop a confirmation"
+        );
+    }
+
+    #[tokio::test]
+    async fn agys_own_login_is_listed_once_google_confirms_its_account() {
+        let (_dir, home) = fixture_home();
+        agys_own_login(&home, "access-own", "refresh-own", LATER);
+        let google = Google::new(vec![(
+            "access-own",
+            person("1234", "person@example.com", true),
+        )]);
+        let env = SpecialEnv {
+            now_secs: Some(NOW),
+            identity: Some(&google),
+            ..SpecialEnv::default()
+        };
+        prove_here(&home, &env).await;
+
+        let found = listed(&home, &env);
+        let discover = of_the_selectors(&found, "discover");
+        assert_eq!(discover.len(), 1, "agy's own login is listed: {found:?}");
+        assert_eq!(discover[0]["identity"], person_identity());
+        assert_eq!(discover[0]["email"], "person@example.com");
+        assert_eq!(found.read_failures, 0, "{found:?}");
+    }
+
+    #[tokio::test]
+    async fn agys_own_login_google_does_not_confirm_is_said_not_guessed() {
+        let (_dir, home) = fixture_home();
+        agys_own_login(&home, "access-own", "refresh-own", LATER);
+        let google = Google::new(vec![(
+            "access-own",
+            person("9999", "another@example.com", true),
+        )]);
+        let env = SpecialEnv {
+            now_secs: Some(NOW),
+            identity: Some(&google),
+            ..SpecialEnv::default()
+        };
+        prove_here(&home, &env).await;
+
+        let found = listed(&home, &env);
+        assert_eq!(
+            found.candidates.len(),
+            0,
+            "an unconfirmed login is never listed: {found:?}"
+        );
+        assert_eq!(
+            found.unconfirmed_selectors,
+            vec!["discover".to_owned()],
+            "and only the discover row says its account is unknown: {found:?}"
+        );
+        assert!(
+            found.incomplete_selectors.is_empty(),
+            "a readable login is no unread store: {found:?}"
+        );
+        assert_eq!(
+            found.read_failures, 0,
+            "a readable login is no unreadable reading: {found:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_t3_login_and_agys_own_of_one_account_are_one_account() {
+        let (_dir, home) = fixture_home();
+        sign_in(&home, "access-t3", "refresh-t3", LATER);
+        agys_own_login(&home, "access-own", "refresh-own", LATER);
+        let google = Google::new(vec![
+            ("access-t3", person("1234", "person@example.com", true)),
+            ("access-own", person("1234", "person@example.com", true)),
+        ]);
+        let env = SpecialEnv {
+            now_secs: Some(NOW),
+            identity: Some(&google),
+            ..SpecialEnv::default()
+        };
+        prove_here(&home, &env).await;
+
+        let found = listed(&home, &env);
+        let identity = person_identity()["key"].as_str().expect("key").to_owned();
+        let logins = crate::failover_special::antigravity_logins_of(&found.candidates, &identity);
+        assert_eq!(logins.len(), 2, "both logins of the one account: {found:?}");
+        assert!(
+            logins
+                .iter()
+                .all(|login| login["identity"] == person_identity()),
+            "one account, not two: {logins:?}"
+        );
+        assert_eq!(
+            logins[0]["selectors"],
+            json!(["t3"]),
+            "the reading takes T3's own login first: {logins:?}"
+        );
+        assert_eq!(
+            logins[1]["selectors"],
+            json!(["discover"]),
+            "and agy's own last: {logins:?}"
+        );
     }
 
     #[tokio::test]
@@ -695,7 +1499,7 @@ mod tests {
             identity: Some(&google),
             ..SpecialEnv::default()
         };
-        prove(&home, &env).await;
+        prove_here(&home, &env).await;
 
         let saved = home.join(proofs_file());
         let mode = fs::metadata(&saved)
@@ -714,7 +1518,7 @@ mod tests {
         assert_eq!(proof.access, access_digest("access-a"));
         assert_eq!(
             proofs.keys().next().map(String::as_str),
-            Some(sha256_hex("antigravity-t3:refresh-a").as_str())
+            Some(proof_key(FOLDER, "refresh-a").as_str())
         );
     }
 
@@ -737,7 +1541,7 @@ mod tests {
         assert!(before.candidates.is_empty());
         assert!(before.incomplete_selectors.is_empty());
 
-        prove(&home, &env).await;
+        prove_here(&home, &env).await;
         let after = listed(&home, &env);
         assert_eq!(after.candidates.len(), 1, "{:?}", after.candidates);
         let candidate = &after.candidates[0];
@@ -751,7 +1555,7 @@ mod tests {
         assert_eq!(parsed.access_token, "access-a");
         assert_eq!(parsed.refresh_token, "refresh-a");
 
-        prove(&home, &env).await;
+        prove_here(&home, &env).await;
         assert_eq!(google.asked(), ["access-a"], "the answer is remembered");
         assert_eq!(fs::read(&file).expect("sign-in"), original);
     }
@@ -794,7 +1598,7 @@ mod tests {
                 identity: Some(&google),
                 ..SpecialEnv::default()
             };
-            prove(&home, &env).await;
+            prove_here(&home, &env).await;
             let inventory = listed(&home, &env);
             assert!(inventory.candidates.is_empty(), "{why}");
             assert!(inventory.incomplete_selectors.is_empty(), "{why}");
@@ -817,7 +1621,7 @@ mod tests {
             identity: Some(&google),
             ..SpecialEnv::default()
         };
-        prove(&home, &env).await;
+        prove_here(&home, &env).await;
         assert_eq!(
             listed(&home, &env).candidates.len(),
             1,
@@ -839,7 +1643,7 @@ mod tests {
             identity: Some(&google),
             ..SpecialEnv::default()
         };
-        prove(&home, &env).await;
+        prove_here(&home, &env).await;
         assert_eq!(listed(&home, &env).candidates.len(), 1);
 
         sign_in(&home, "access-other", "refresh-a", LATER);
@@ -847,11 +1651,11 @@ mod tests {
             listed(&home, &env).candidates.is_empty(),
             "the earlier answer does not cover a different current token"
         );
-        prove(&home, &env).await;
+        prove_here(&home, &env).await;
         assert!(listed(&home, &env).candidates.is_empty());
 
         sign_in(&home, "access-renewed", "refresh-a", LATER);
-        prove(&home, &env).await;
+        prove_here(&home, &env).await;
         assert_eq!(
             listed(&home, &env).candidates[0]["identity"],
             person_identity()
@@ -901,7 +1705,7 @@ mod tests {
             identity: Some(&google),
             ..SpecialEnv::default()
         };
-        prove(&home, &env).await;
+        prove_here(&home, &env).await;
         let inventory = listed(&home, &env);
         assert_eq!(inventory.candidates.len(), 1);
         assert!(inventory.incomplete_selectors.is_empty());
@@ -943,9 +1747,9 @@ mod tests {
         }
     }
 
-    fn other_proof(key_of: &str, sub: &str, access: &str) -> (String, Proof) {
+    fn other_proof(place: &str, key_of: &str, sub: &str, access: &str) -> (String, Proof) {
         (
-            sha256_hex(format!("antigravity-t3:{key_of}")),
+            proof_key(place, key_of),
             Proof {
                 email: "person@example.com".into(),
                 subject: sub.into(),
@@ -971,7 +1775,13 @@ mod tests {
         let transport = Concurrent {
             home: &home,
             during: Box::new(|home| {
-                merge_proofs(home, vec![other_proof("refresh-a", "1234", "access-a")])
+                merge_answers(
+                    home,
+                    &home.join(".ccs"),
+                    vec![other_proof(FOLDER, "refresh-a", "1234", "access-a")],
+                    Vec::new(),
+                    now_unix_secs(None) * 1000.0,
+                )
             }),
             answers: vec![("access-b", person("5678", "person@example.com", true))],
         };
@@ -980,7 +1790,7 @@ mod tests {
             identity: Some(&transport),
             ..SpecialEnv::default()
         };
-        prove(&home, &env).await;
+        prove_here(&home, &env).await;
         let proofs = read_proofs(&home).expect("answers");
         assert_eq!(proofs.len(), 2, "{proofs:?}");
 
@@ -999,7 +1809,18 @@ mod tests {
                     "refresh-c",
                     LATER,
                 );
-                merge_proofs(home, vec![other_proof("refresh-c", "4321", "access-c")]);
+                merge_answers(
+                    home,
+                    &home.join(".ccs"),
+                    vec![other_proof(
+                        &"2".repeat(64),
+                        "refresh-c",
+                        "4321",
+                        "access-c",
+                    )],
+                    Vec::new(),
+                    now_unix_secs(None) * 1000.0,
+                );
             }),
             answers: vec![("access-a", person("1234", "person@example.com", true))],
         };
@@ -1008,11 +1829,11 @@ mod tests {
             identity: Some(&transport),
             ..SpecialEnv::default()
         };
-        prove(&home, &env).await;
+        prove_here(&home, &env).await;
         let proofs = read_proofs(&home).expect("answers");
         assert_eq!(
             proofs.keys().cloned().collect::<Vec<_>>(),
-            [sha256_hex("antigravity-t3:refresh-c")],
+            [proof_key(&"2".repeat(64), "refresh-c")],
             "the replaced sign-in's answer goes and the new one stays"
         );
     }
@@ -1067,7 +1888,7 @@ mod tests {
             ..SpecialEnv::default()
         };
         let started = tokio::time::Instant::now();
-        prove(&home, &env).await;
+        prove_here(&home, &env).await;
         assert!(started.elapsed() <= PROVE_BUDGET, "{:?}", started.elapsed());
         let proofs = read_proofs(&home).expect("answers");
         assert_eq!(proofs.len(), 3, "finished answers are kept: {proofs:?}");
@@ -1086,14 +1907,14 @@ mod tests {
             identity: Some(&google),
             ..SpecialEnv::default()
         };
-        prove(&home, &env).await;
+        prove_here(&home, &env).await;
         sign_in(&home, "access-b", "refresh-b", LATER);
         let unconfirmed = listed(&home, &env);
         assert!(
             unconfirmed.candidates.is_empty(),
             "the old answer is not reused"
         );
-        prove(&home, &env).await;
+        prove_here(&home, &env).await;
         let inventory = listed(&home, &env);
         let packed = json!(["antigravity", "person@example.com", "5678"]).to_string();
         assert_eq!(
@@ -1188,7 +2009,8 @@ mod tests {
             ..SpecialEnv::default()
         };
         paused_runtime().block_on(async {
-            let proving = prove_within(&home, &env, budget);
+            let ccs = home.join(".ccs");
+            let proving = prove_within(&home, &ccs, &env, budget);
             tokio::pin!(proving);
             tokio::select! {
                 () = &mut proving => {}
@@ -1243,7 +2065,8 @@ mod tests {
             renewal_clock: Some(Arc::new(move || now)),
             ..SpecialEnv::default()
         };
-        paused_runtime().block_on(prove_within(&home, &env, Duration::from_secs(1)));
+        let ccs = home.join(".ccs");
+        paused_runtime().block_on(prove_within(&home, &ccs, &env, Duration::from_secs(1)));
         assert_eq!(read_proofs(&home).expect("answers").len(), 1);
     }
 
@@ -1275,7 +2098,8 @@ mod tests {
             renewal_clock: None,
             ..SpecialEnv::default()
         };
-        paused_runtime().block_on(prove_within(&home, &env, Duration::from_secs(1)));
+        let ccs = home.join(".ccs");
+        paused_runtime().block_on(prove_within(&home, &ccs, &env, Duration::from_secs(1)));
         assert!(
             !finished.exists(),
             "a stalled renewal on the product clock outlasted its deadline and let agy finish"
@@ -1298,7 +2122,7 @@ mod tests {
             agy_binary: Some(fake_agy(&tools.path().join("bin"), Some("renewed-access"))),
             ..SpecialEnv::default()
         };
-        prove(&home, &env).await;
+        prove_here(&home, &env).await;
         assert_eq!(google.asked(), ["renewed-access"]);
         assert_eq!(
             fs::read_to_string(tools.path().join("bin").join("calls")).expect("agy calls"),
@@ -1323,7 +2147,7 @@ mod tests {
             agy_binary: Some(fake_agy(&tools.path().join("still"), None)),
             ..SpecialEnv::default()
         };
-        prove(&home, &unrenewed).await;
+        prove_here(&home, &unrenewed).await;
         assert_eq!(
             google.asked(),
             ["renewed-access"],

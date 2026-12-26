@@ -3,6 +3,8 @@ use serde_json::{Value, json};
 
 /// The step a Windows Claude Desktop login needs after its key store changed.
 pub const CLAUDE_DESKTOP_UNREADABLE_STEP: &str = "Open Claude desktop on that computer once";
+/// The one line a sign-in writes when its private staged home could not be removed.
+pub const LEFT_STAGED_HOME: &str = "a sign-in clean-up did not finish here; its private staged home stays until the next sign-in sweeps it";
 
 /// The job error codes (`SignInJobErrorCode`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -47,6 +49,8 @@ pub enum ErrorCode {
     AgyLoginsUnreadable,
     /// The computer's login was renewed but the dashboard's saved copy was not.
     SavedCopyNotUpdated,
+    /// The record could not be told apart from another program, so nothing was ended.
+    EndUnconfirmed,
 }
 
 impl ErrorCode {
@@ -73,6 +77,7 @@ impl ErrorCode {
             Self::AccountUnconfirmed,
             Self::AgyLoginsUnreadable,
             Self::SavedCopyNotUpdated,
+            Self::EndUnconfirmed,
         ]
         .into_iter()
         .find(|kind| kind.word() == word)
@@ -101,6 +106,7 @@ impl ErrorCode {
             ErrorCode::AccountUnconfirmed => "account_unconfirmed",
             ErrorCode::AgyLoginsUnreadable => "agy_logins_unreadable",
             ErrorCode::SavedCopyNotUpdated => "saved_copy_not_updated",
+            ErrorCode::EndUnconfirmed => "end_unconfirmed",
         }
     }
 
@@ -172,6 +178,9 @@ impl ErrorCode {
             ErrorCode::SavedCopyNotUpdated => format!(
                 "The login on {computer} was renewed, but the saved copy here was not. Sign in again."
             ),
+            ErrorCode::EndUnconfirmed => {
+                "AAC can't tell whether it still runs; it was not ended.".into()
+            }
         }
     }
 }

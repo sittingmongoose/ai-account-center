@@ -10,6 +10,7 @@
 #![cfg_attr(not(unix), allow(dead_code))]
 
 use std::collections::BTreeMap;
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use tokio::sync::mpsc;
@@ -494,6 +495,26 @@ pub fn signal_group(pgid: u32, signal: nix::sys::signal::Signal) -> bool {
     }
 }
 
+/// Whether every program left in group `pgid` names, in its own environment or its own command
+/// line, the home this job's sign-in was staged in: a path below `root` whose last part ends with
+/// `-job`. A group is never signalled on its number alone, and a computer that cannot list a
+/// group's programs proves nothing: the answer is then no.
+#[cfg(unix)]
+pub fn group_names_the_job(pgid: u32, root: &Path, job: &str) -> bool {
+    if !group_alive(pgid) {
+        return false;
+    }
+    let Some(members) = aac_files::process::group_members(pgid) else {
+        return false;
+    };
+    if members.is_empty() {
+        return false;
+    }
+    members
+        .iter()
+        .all(|member| aac_files::process::names_home_of(*member, root, job))
+}
+
 /// Whether a process group still exists (`killpg` with no signal).
 #[cfg(unix)]
 pub fn group_alive(pgid: u32) -> bool {
@@ -503,26 +524,11 @@ pub fn group_alive(pgid: u32) -> bool {
     }
 }
 
-/// Whether one process still exists (`kill` with no signal).
-#[cfg(unix)]
-pub fn process_alive(pid: u32) -> bool {
-    match i32::try_from(pid) {
-        Ok(pid) => nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid), None).is_ok(),
-        Err(_) => false,
-    }
-}
-
-/// Sessions never start on this platform (the TS runner's platforms are ubuntu and mac);
-/// a journaled entry is left alone rather than recovered by a guess.
-#[cfg(not(unix))]
-pub fn process_alive(_pid: u32) -> bool {
-    true
-}
-
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+    use aac_files::profile_writes::{ProcessMark, Whereabouts};
 
     #[test]
     fn decoder_buffers_split_code_points() {
@@ -658,8 +664,9 @@ mod tests {
         }
         let sleep_pid = sleep_pid.expect("the shell wrote its sleep pid");
         let mut leftover = CliGroupOnFailure::new(sleep_pid);
-        assert!(
-            process_alive(sleep_pid),
+        assert_eq!(
+            ProcessMark::of(sleep_pid).whereabouts(),
+            Whereabouts::TheProgram,
             "the sleep is running before the kill: {sleep_pid}"
         );
         #[cfg(target_os = "linux")]
@@ -691,13 +698,71 @@ mod tests {
         }
         assert!(exit.is_some(), "relay did not exit after kill");
         let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(30);
-        while process_alive(sleep_pid) && tokio::time::Instant::now() < deadline {
+        while ProcessMark::of(sleep_pid).whereabouts() == Whereabouts::TheProgram
+            && tokio::time::Instant::now() < deadline
+        {
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
         assert!(
-            !process_alive(sleep_pid),
+            ProcessMark::of(sleep_pid).whereabouts() == Whereabouts::NotTheProgram,
             "the sleep outlived the group kill: {sleep_pid} still running"
         );
         leftover.disarm();
+    }
+
+    #[cfg(target_os = "linux")]
+    fn a_group_of_two(child_names_the_job: bool) -> (tempfile::TempDir, u32, std::path::PathBuf) {
+        use std::os::unix::process::CommandExt;
+        let scope = tempfile::tempdir_in(aac_test_support::temp_root_without_links()).unwrap();
+        let root = scope.path().join("ccs");
+        std::fs::create_dir_all(&root).unwrap();
+        let named = root.join("aaaa-job_0000000000000001");
+        let script = if child_names_the_job {
+            "sleep 30 & sleep 30"
+        } else {
+            "env -u AAC_SIGNIN_HOME sleep 30 & sleep 30"
+        };
+        let leader = std::process::Command::new("/bin/sh")
+            .arg("-c")
+            .arg(script)
+            .env("AAC_SIGNIN_HOME", &named)
+            .process_group(0)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("the group");
+        let group = leader.id();
+        std::mem::forget(leader);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while aac_files::process::group_members(group).is_none_or(|members| members.len() < 2)
+            && std::time::Instant::now() < deadline
+        {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        (scope, group, root)
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn a_group_is_the_jobs_only_when_every_member_names_it() {
+        let (_scope, group, root) = a_group_of_two(true);
+        assert!(
+            group_names_the_job(group, &root, "job_0000000000000001"),
+            "a group whose members all name the job is the job's"
+        );
+        let _ = nix::sys::signal::killpg(
+            nix::unistd::Pid::from_raw(i32::try_from(group).unwrap()),
+            nix::sys::signal::Signal::SIGKILL,
+        );
+
+        let (_scope, group, root) = a_group_of_two(false);
+        assert!(
+            !group_names_the_job(group, &root, "job_0000000000000001"),
+            "one member that names another home keeps the whole group out: {group}"
+        );
+        let _ = nix::sys::signal::killpg(
+            nix::unistd::Pid::from_raw(i32::try_from(group).unwrap()),
+            nix::sys::signal::Signal::SIGKILL,
+        );
     }
 }

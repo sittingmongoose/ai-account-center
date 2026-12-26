@@ -763,7 +763,9 @@ async fn antigravity_start(native: &NativeOwners, name: &str, add: bool, secure:
                         "Another change to these saved logins is running. Wait for it to finish.",
                     ));
                 }
-                if lifecycle_maintenance::antigravity_signin_running(&root, &name) {
+                let ours =
+                    aac_files::profile_staging::antigravity_marker_of_this_process(&root, &name);
+                if !ours && lifecycle_maintenance::antigravity_signin_running(&root, &name) {
                     return Err(error(
                         409,
                         "signin_running",

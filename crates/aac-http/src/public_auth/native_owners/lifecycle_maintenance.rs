@@ -191,3 +191,40 @@ pub(crate) fn holder_stale_after(
     }
     Some(now.saturating_sub(mtime.max(started)) > silent_after_ms)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn marker(pid: u32, process_start: Option<&str>) -> Vec<u8> {
+        let started = "2026-12-26T00:00:00.000Z";
+        let mut record = json!({"pid": pid, "startedAt": started});
+        if let Some(start) = process_start {
+            record["processStart"] = json!(start);
+        }
+        if let Some(boot) = boot_id() {
+            record["bootId"] = json!(boot);
+        }
+        serde_json::to_vec(&record).expect("the marker")
+    }
+
+    #[test]
+    fn a_marker_from_before_start_times_holds_the_account_for_half_an_hour_of_silence() {
+        let pid = std::process::id();
+        let mtime = 1_800_000_000_000_u64;
+        let written = marker(pid, None);
+        let boot = boot_id();
+        let half = 30 * 60_000;
+        assert_eq!(
+            holder_stale_after(&written, mtime, mtime + 29 * 60_000, boot.as_deref(), half),
+            Some(false),
+            "a marker with no start time still holds the account while it is writing"
+        );
+        assert_eq!(
+            holder_stale_after(&written, mtime, mtime + 31 * 60_000, boot.as_deref(), half),
+            Some(true),
+            "after half an hour of silence a marker with no start time holds nothing, so a new sign-in can start"
+        );
+    }
+}

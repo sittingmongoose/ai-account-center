@@ -511,12 +511,38 @@ pub fn antigravity_holder_record() -> Option<String> {
 }
 
 /// The start time of process `pid` in clock ticks since boot, where `/proc` tells it.
+#[cfg(not(target_os = "macos"))]
 pub fn process_start_ticks(pid: u32) -> Option<String> {
     let bytes = read_bounded(Path::new(&format!("/proc/{pid}/stat")), 8192).ok()?;
     let stat = std::str::from_utf8(&bytes).ok()?;
     let start = stat.rsplit_once(')')?.1.split_whitespace().nth(19)?;
     ((1..=20).contains(&start.len()) && start.bytes().all(|byte| byte.is_ascii_digit()))
         .then(|| start.to_owned())
+}
+
+/// The start time of the program that has number `pid` on the Mac, from its own process
+/// information: whole microseconds since the epoch as one number, which this boot keeps apart for
+/// two programs that held one number, and which every reader of a mark takes as digits.
+#[cfg(target_os = "macos")]
+#[allow(unsafe_code)]
+pub fn process_start_ticks(pid: u32) -> Option<String> {
+    let mut info = std::mem::MaybeUninit::<libc::proc_bsdinfo>::zeroed();
+    let size = std::mem::size_of::<libc::proc_bsdinfo>() as i32;
+    let received = unsafe {
+        libc::proc_pidinfo(
+            i32::try_from(pid).ok()?,
+            libc::PROC_PIDTBSDINFO,
+            0,
+            info.as_mut_ptr().cast(),
+            size,
+        )
+    };
+    if received != size {
+        return None;
+    }
+    let info = unsafe { info.assume_init() };
+    (info.pbi_start_tvsec != 0)
+        .then(|| (info.pbi_start_tvsec * 1_000_000 + info.pbi_start_tvusec).to_string())
 }
 
 /// One program of this computer: its number, its start time where the system tells it, and the
@@ -526,10 +552,23 @@ pub fn process_start_ticks(pid: u32) -> Option<String> {
 pub struct ProcessMark {
     /// The process number.
     pub pid: u32,
-    /// The start time in clock ticks since boot, where `/proc` tells it.
+    /// The start time as this computer tells it: clock ticks since boot where `/proc` tells it,
+    /// whole microseconds since the epoch on a Mac.
     pub process_start: Option<String>,
     /// The boot the program ran in, where the system tells it.
     pub boot_id: Option<String>,
+}
+
+/// What this computer can say about the program a mark was taken of.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Whereabouts {
+    /// The recorded program, surely: its number, its start time and the boot it ran in.
+    TheProgram,
+    /// Not that program: it has ended, or another one holds its number now.
+    NotTheProgram,
+    /// This computer cannot tell: the number has a program, and the record is too old or too
+    /// unreadable to name it.
+    CannotTell,
 }
 
 impl ProcessMark {
@@ -542,11 +581,29 @@ impl ProcessMark {
         }
     }
 
-    /// Whether the program this mark was taken of still runs.
-    pub fn still_runs(&self) -> bool {
-        i32::try_from(self.pid).is_ok_and(|pid| pid > 0)
-            && !crate::process::is_dead(self.pid)
-            && *self == Self::of(self.pid)
+    /// Which program holds this mark's number now, as far as this computer can say. A record that
+    /// carries neither a start time nor a boot names nothing; on a computer that tells them, that
+    /// record comes from an earlier version, so it is never the program and never holds a job. On
+    /// a computer that tells neither, every record looks like that, and the answer is `CannotTell`.
+    /// Ending a group is decided on `TheProgram` alone.
+    pub fn whereabouts(&self) -> Whereabouts {
+        if !i32::try_from(self.pid).is_ok_and(|pid| pid > 0) || crate::process::is_dead(self.pid) {
+            return Whereabouts::NotTheProgram;
+        }
+        let now = Self::of(self.pid);
+        if let (Some(recorded), Some(current)) = (&self.boot_id, &now.boot_id)
+            && recorded != current
+        {
+            return Whereabouts::NotTheProgram;
+        }
+        let names_something = self.process_start.is_some() || self.boot_id.is_some();
+        match (&self.process_start, &now.process_start) {
+            (Some(recorded), Some(current)) if recorded == current => Whereabouts::TheProgram,
+            (Some(_), Some(_)) => Whereabouts::NotTheProgram,
+            _ if names_something => Whereabouts::CannotTell,
+            _ if now.process_start.is_none() && now.boot_id.is_none() => Whereabouts::CannotTell,
+            _ => Whereabouts::NotTheProgram,
+        }
     }
 }
 
@@ -1866,6 +1923,53 @@ mod tests {
         let dir = tempfile::tempdir()?;
         let root = dir.path().canonicalize()?;
         Ok((dir, root))
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn a_mark_whose_start_time_differs_is_not_the_program_holding_its_number() {
+        let mut child = std::process::Command::new("sleep")
+            .arg("30")
+            .spawn()
+            .expect("a program");
+        let mark = ProcessMark::of(child.id());
+        let start = mark
+            .process_start
+            .as_deref()
+            .expect("the mark of a Mac program carries its start time");
+        assert!(
+            (1..=20).contains(&start.len()) && start.bytes().all(|byte| byte.is_ascii_digit()),
+            "the start time is one whole number of microseconds, which every reader takes: {start}"
+        );
+        assert_eq!(
+            mark.whereabouts(),
+            Whereabouts::TheProgram,
+            "the mark of a running program is that program"
+        );
+        let mut moved = mark.clone();
+        moved.process_start = Some("1.000001".to_owned());
+        assert_eq!(
+            moved.whereabouts(),
+            Whereabouts::NotTheProgram,
+            "a start time that differs is another program in this number"
+        );
+        let mut older = mark.clone();
+        older.process_start = None;
+        older.boot_id = None;
+        assert_eq!(
+            older.whereabouts(),
+            Whereabouts::NotTheProgram,
+            "a record from before marks carried start times names nothing, so it ends nothing"
+        );
+        let mut unread = mark.clone();
+        unread.process_start = None;
+        assert_eq!(
+            unread.whereabouts(),
+            Whereabouts::CannotTell,
+            "a mark of this version whose start time could not be read may still be the program"
+        );
+        let _ = child.kill();
+        let _ = child.wait();
     }
 
     #[test]

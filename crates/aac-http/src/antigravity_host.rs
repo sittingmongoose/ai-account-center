@@ -117,8 +117,14 @@ impl Host {
                 return Some(cached.identity.clone());
             }
         }
-        let (credential, _) = self.read_native_credential()?;
-        let identity = self.validate_credential(&credential)?;
+        let confirmed =
+            aac_agent::failover_special::confirmed_native_login(&self.home, now as f64)?;
+        let identity = LiveIdentity::from_value(&serde_json::json!({
+            "email": confirmed.email,
+            "subject": confirmed.subject,
+            "verifiedAt": confirmed.verified_at,
+            "source": "provider-userinfo",
+        }))?;
         if file_identity(&self.home)? != key {
             return None;
         }
@@ -144,15 +150,12 @@ impl Host {
     }
 
     pub(crate) fn validate_credential(&self, credential: &[u8]) -> Option<LiveIdentity> {
-        let cred =
-            aac_files::antigravity_store::PrivateCredential::new(credential.to_vec()).ok()?;
-        let now_ms = i64::try_from(aac_core::UtcMs::now().ok()?.get()).ok()?;
-        let verified = aac_files::antigravity_store::local_identity(&cred, now_ms).ok()?;
+        let confirmed = confirm_on_a_runtime(&self.home, credential)?;
         LiveIdentity::from_value(&serde_json::json!({
-            "email": verified.email,
-            "subject": verified.subject,
-            "verifiedAt": verified.verified_at,
-            "source": verified.source,
+            "email": confirmed.email,
+            "subject": confirmed.subject,
+            "verifiedAt": confirmed.verified_at,
+            "source": "provider-userinfo",
         }))
     }
 
@@ -237,6 +240,21 @@ impl Host {
                 .get_accounts(&read, &mut collect, &mut guard.cooldowns, refresh),
         )
     }
+}
+
+fn confirm_on_a_runtime(
+    home: &Path,
+    credential: &[u8],
+) -> Option<aac_agent::failover_special::ConfirmedAccount> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .ok()?;
+    runtime.block_on(aac_agent::failover_special::confirm_login_account(
+        home,
+        credential,
+        &aac_agent::failover_special::SpecialEnv::default(),
+    ))
 }
 
 fn read_credential_bytes(
@@ -505,5 +523,50 @@ mod tests {
             json!({"ubuntu": {"label": "Ubuntu", "os": "linux"}}),
         );
         assert!(!agy_read_attempted(&fixture));
+    }
+
+    fn private(path: &Path, text: &str) {
+        let parent = path.parent().expect("parent");
+        std::fs::create_dir_all(parent).expect("folder");
+        std::fs::set_permissions(parent, std::os::unix::fs::PermissionsExt::from_mode(0o700))
+            .expect("mode");
+        std::fs::write(path, text).expect("file");
+        std::fs::set_permissions(path, std::os::unix::fs::PermissionsExt::from_mode(0o600))
+            .expect("mode");
+    }
+
+    fn confirmed_by_the_terminal(email: Option<&str>) -> bool {
+        let dir = tempfile::tempdir().expect("home");
+        let home = dir.path().canonicalize().expect("home");
+        std::fs::set_permissions(&home, std::os::unix::fs::PermissionsExt::from_mode(0o700))
+            .expect("mode");
+        let mut login = json!({"auth_method": "consumer", "token": {
+            "access_token": "a", "refresh_token": "r", "token_type": "Bearer",
+            "expiry": "2030-01-01T00:00:00Z", "expires_in": 3599}});
+        if let Some(email) = email {
+            login["id_token_email"] = json!(email);
+        }
+        let proof = json!({"version": 2, "proofs": {
+            (sha256_hex(b"antigravity-t3:native:r")): {
+                "email": "person@example.com", "subject": "1234",
+                "access": sha256_hex(b"antigravity-t3-access:a"),
+                "verifiedAt": "2026-12-26T00:00:00Z"}}});
+        private(
+            &home.join(".cache/ai-account-center/antigravity-t3-identities.json"),
+            &proof.to_string(),
+        );
+        Host::native(&home.join(".ccs"), &home)
+            .validate_credential(login.to_string().as_bytes())
+            .is_some()
+    }
+
+    #[test]
+    fn the_terminal_confirms_a_login_agy_writes() {
+        assert!(confirmed_by_the_terminal(Some("person@example.com")));
+    }
+
+    #[test]
+    fn the_terminal_refuses_a_login_that_names_nobody() {
+        assert!(!confirmed_by_the_terminal(None));
     }
 }

@@ -62,6 +62,7 @@ pub(crate) struct ReadTracker {
     total_failures: usize,
     attributed_failures: usize,
     incomplete_selectors: BTreeSet<String>,
+    unconfirmed_selectors: BTreeSet<String>,
     explained_stack: Vec<usize>,
 }
 
@@ -72,6 +73,28 @@ impl ReadTracker {
 
     pub(crate) fn total_failures(&self) -> usize {
         self.total_failures
+    }
+
+    pub(crate) fn note_unconfirmed(&mut self, selector: &str) {
+        self.unconfirmed_selectors.insert(selector.to_owned());
+    }
+
+    pub(crate) fn unconfirmed_selectors(&self) -> Vec<String> {
+        Self::sorted_selectors(self.unconfirmed_selectors.iter().cloned())
+    }
+
+    fn sorted_selectors(selectors: impl IntoIterator<Item = String>) -> Vec<String> {
+        let mut valid: Vec<String> = selectors
+            .into_iter()
+            .filter(|s| s == "*" || SELECTOR_FAMILY_RE.is_match(s) || SELECTOR_EXACT_RE.is_match(s))
+            .collect();
+        valid.sort_unstable();
+        valid.dedup();
+        if valid.len() > 128 {
+            vec!["*".to_owned()]
+        } else {
+            valid
+        }
     }
 
     pub(crate) fn attribute<R>(
@@ -98,19 +121,11 @@ impl ReadTracker {
     }
 
     pub(crate) fn incomplete_selectors(&self) -> Vec<String> {
-        let mut selectors = self.incomplete_selectors.clone();
+        let mut selectors: Vec<String> = self.incomplete_selectors.iter().cloned().collect();
         if self.total_failures > self.attributed_failures {
-            selectors.insert("*".to_owned());
+            selectors.push("*".to_owned());
         }
-        let valid: Vec<String> = selectors
-            .into_iter()
-            .filter(|s| s == "*" || SELECTOR_FAMILY_RE.is_match(s) || SELECTOR_EXACT_RE.is_match(s))
-            .collect();
-        if valid.len() > 128 {
-            vec!["*".to_owned()]
-        } else {
-            valid
-        }
+        Self::sorted_selectors(selectors)
     }
 }
 
