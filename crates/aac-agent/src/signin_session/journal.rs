@@ -925,6 +925,33 @@ mod tests {
     }
 
     #[test]
+    fn rev2_how_often_a_cancel_beside_job_writes_is_dropped() {
+        let dir = private_dir();
+        let journal = Journal::open(dir.path()).unwrap();
+        let (mut none, mut busy, mut lost) = (0, 0, 0);
+        for round in 0..200u32 {
+            let id = format!("job_{round:016x}");
+            let running = entry(&id, "waiting", std::process::id(), None);
+            journal.record(&running).unwrap();
+            let root = dir.path().to_path_buf();
+            let other = id.clone();
+            let canceller = std::thread::spawn(move || Journal { root }.request_cancel(&other));
+            for _ in 0..20 {
+                let _ = journal.record(&running);
+            }
+            match canceller.join().unwrap() {
+                Ok(None) => none += 1,
+                Err(_) => busy += 1,
+                Ok(Some(_)) => {
+                    let _ = journal.record(&running);
+                    lost += u32::from(!journal.read(&id).unwrap().cancel_requested);
+                }
+            }
+        }
+        println!("REV2 of 200 cancels beside job writes: answered none {none}, busy {busy}, recorded and then lost {lost}");
+    }
+
+    #[test]
     fn cancel_flag_is_recorded() {
         isolated(
             "signin_session::journal::tests::cancel_flag_is_recorded",
