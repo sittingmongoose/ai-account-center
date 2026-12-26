@@ -764,7 +764,7 @@ where
         .env("HOME", staged.path())
         .env("USERPROFILE", staged.path())
         .env("SSH_CONNECTION", &ssh_connection)
-        .env(AGY_FILE_TOKEN_STORAGE_ENV, "1")
+        .env(AGY_FILE_TOKEN_STORAGE_ENV, "true")
         .env("DBUS_SESSION_BUS_ADDRESS", &dbus_addr)
         .env("XDG_RUNTIME_DIR", &staged_tmp)
         .env("XDG_CONFIG_HOME", staged.path().join(".config"))
