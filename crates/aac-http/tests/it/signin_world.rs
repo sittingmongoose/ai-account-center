@@ -184,6 +184,48 @@ struct Dashboard {
     client: Client,
     base: String,
     cookie: String,
+    printed: Arc<Printed>,
+}
+
+struct Printed {
+    lines: std::sync::Mutex<Vec<String>>,
+    count: tokio::sync::watch::Sender<usize>,
+}
+
+impl Default for Printed {
+    fn default() -> Self {
+        Self {
+            lines: std::sync::Mutex::default(),
+            count: tokio::sync::watch::channel(0).0,
+        }
+    }
+}
+
+impl Printed {
+    fn note(&self, line: &str) {
+        let mut lines = self.lines.lock().unwrap_or_else(|error| error.into_inner());
+        lines.push(line.to_owned());
+        let count = lines.len();
+        self.count.send_replace(count);
+    }
+
+    async fn awaited(&self, wanted: &str) {
+        let mut count = self.count.subscribe();
+        loop {
+            let seen = self
+                .lines
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .iter()
+                .any(|line| line.contains(wanted));
+            if seen {
+                return;
+            }
+            if count.changed().await.is_err() {
+                return;
+            }
+        }
+    }
 }
 
 impl Launch {
@@ -235,10 +277,13 @@ impl Launch {
         let mut dashboard = command.spawn().unwrap();
         let mut lines = BufReader::new(dashboard.stdout.take().unwrap()).lines();
         let mut errors = dashboard.stderr.take();
+        let printed = Arc::new(Printed::default());
+        let recording = Arc::clone(&printed);
         within("the listener and the first maintenance pass", async {
             let mut awaited = vec!["public listening on", "account maintenance pass done"];
             let mut spoken: Vec<String> = Vec::new();
             while let Some(line) = lines.next_line().await.unwrap() {
+                recording.note(&line);
                 awaited.retain(|wanted| !line.contains(wanted));
                 if awaited.is_empty() {
                     return;
@@ -260,7 +305,11 @@ impl Launch {
             );
         })
         .await;
-        tokio::spawn(async move { while let Ok(Some(_)) = lines.next_line().await {} });
+        tokio::spawn(async move {
+            while let Ok(Some(line)) = lines.next_line().await {
+                recording.note(&line);
+            }
+        });
         tokio::spawn(async move {
             if let Some(pipe) = &mut errors {
                 let mut said = String::new();
@@ -303,6 +352,7 @@ impl Launch {
             client,
             base,
             cookie,
+            printed,
         }
     }
 }
@@ -630,6 +680,10 @@ impl World {
 
     pub(crate) async fn start_the_dashboard(&mut self) {
         self.dashboard = self.launch.start().await;
+    }
+
+    pub(crate) async fn until_printed(&self, wanted: &str) {
+        self.dashboard.printed.awaited(wanted).await;
     }
 
     pub(crate) fn stop_before_sending(&self, request: &str) -> HeldAnswer {

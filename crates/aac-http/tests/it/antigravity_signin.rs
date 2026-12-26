@@ -447,18 +447,16 @@ async fn antigravity_clean_up_that_cannot_finish_is_logged_once_without_a_path()
     let logged = |entry: &Value| {
         entry["level"] == "warn" && entry["message"] == aac_core::signin::LEFT_STAGED_HOME
     };
-    let mut found = Vec::new();
-    for _ in 0..120 {
-        found = fs::read_to_string(&current)
-            .unwrap_or_default()
-            .lines()
-            .map(|line| serde_json::from_str(line).expect("every log line is one JSON entry"))
-            .collect();
-        if found.iter().any(logged) {
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
-    }
+    within(
+        "the clean-up of the left-behind home",
+        world.until_printed("aac-http ended sign-ins settled"),
+    )
+    .await;
+    let found: Vec<Value> = fs::read_to_string(&current)
+        .unwrap_or_default()
+        .lines()
+        .map(|line| serde_json::from_str(line).expect("every log line is one JSON entry"))
+        .collect();
     let said: Vec<&Value> = found.iter().filter(|entry| logged(entry)).collect();
     assert_eq!(said.len(), 1, "one line about the clean-up in {found:#?}");
     let line = said[0].to_string();

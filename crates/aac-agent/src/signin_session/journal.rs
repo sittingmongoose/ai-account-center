@@ -1370,29 +1370,23 @@ mod tests {
     }
 
     #[cfg(target_os = "linux")]
-    fn a_bystander_with_a_child_of_its_own(root: &Path) -> (u32, u32, std::process::Child) {
+    fn a_bystander_with_a_child_of_its_own(_root: &Path) -> (u32, u32, std::process::Child) {
         use std::os::unix::process::CommandExt;
-        let file = root.join("child");
-        let program = std::process::Command::new("/bin/bash")
+        let mut program = std::process::Command::new("/bin/bash")
             .arg("-c")
-            .arg("set -m; sleep 60 & echo $! > \"$1.part\"; mv \"$1.part\" \"$1\"; wait")
-            .arg("bash")
-            .arg(&file)
+            .arg("set -m; sleep 60 & echo $!; wait")
             .process_group(0)
+            .stdout(std::process::Stdio::piped())
             .spawn()
             .expect("a program of another tool");
         let relay = program.id();
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        let mut child = None;
-        while child.is_none() && std::time::Instant::now() < deadline {
-            child = std::fs::read_to_string(&file)
-                .ok()
-                .and_then(|text| text.trim().parse::<u32>().ok());
-            if child.is_none() {
-                std::thread::sleep(std::time::Duration::from_millis(20));
-            }
-        }
-        let child = child.expect("the bystander's child");
+        let mut spoken = String::new();
+        std::io::BufRead::read_line(
+            &mut std::io::BufReader::new(program.stdout.take().expect("the bystander's child")),
+            &mut spoken,
+        )
+        .expect("the bystander's child");
+        let child = spoken.trim().parse::<u32>().expect("the bystander's child");
         (relay, child, program)
     }
 
