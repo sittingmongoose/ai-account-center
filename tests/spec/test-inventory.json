@@ -3368,6 +3368,12 @@
       "behaviourTest": "uncovered"
     },
     {
+      "file": "crates/aac-views/src/pricing/table.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
       "file": "crates/aac-views/src/registry.rs",
       "kind": "internal",
       "evidence": [],

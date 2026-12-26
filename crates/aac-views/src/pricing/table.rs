@@ -43,7 +43,7 @@ pub fn holds_at(segments: &[(Option<i64>, Rates)], at_ms: i64) -> Rates {
 /// output are that price is it, and it holds from its moment; before it the earlier price holds.
 /// A models.dev row with other numbers is a reseller's own price and is left alone.
 pub fn dated_price_of(row: &Pricing, dev: Rates, at_ms: i64) -> Option<Rates> {
-    let newest = (*row.segments.last()?).1;
+    let newest = row.segments.last()?.1;
     (row.segments.len() > 1
         && newest.input_per_million == dev.input_per_million
         && newest.output_per_million == dev.output_per_million)
