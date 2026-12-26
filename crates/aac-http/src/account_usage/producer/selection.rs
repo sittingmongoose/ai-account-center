@@ -272,7 +272,7 @@ fn pinned_sources(
         return vec![(source.clone(), None)];
     };
     if found.is_empty() {
-        return if tool_listed {
+        return if tool_listed && !copies.is_empty() {
             Vec::new()
         } else {
             vec![(source.clone(), None)]

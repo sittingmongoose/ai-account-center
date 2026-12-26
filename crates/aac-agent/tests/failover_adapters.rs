@@ -8,7 +8,7 @@ use aac_agent::{
         self as additional, AdditionalEnv, CollectionError, PlanHttpBody, PlanTransport,
         PortalError, PortalTransport,
     },
-    failover_special::{self as special, SpecialAdapter, SpecialEnv, WalletError, WalletTransport},
+    failover_special::{self as special, SpecialEnv, WalletError, WalletTransport},
 };
 use aac_core::sha256_hex;
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
