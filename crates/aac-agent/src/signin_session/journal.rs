@@ -1248,4 +1248,131 @@ mod tests {
         let member = member.expect("the recorded program's group still holds a program");
         (group, member, running)
     }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn a_strangers_child_lives_when_the_relays_record_cannot_be_told_apart() {
+        isolated(
+            "signin_session::journal::tests::a_strangers_child_lives_when_the_relays_record_cannot_be_told_apart",
+            a_strangers_child_lives_when_the_relays_record_cannot_be_told_apart_cases,
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    fn a_strangers_child_lives_when_the_relays_record_cannot_be_told_apart_cases() {
+        let dir = private_dir();
+        let journal = Journal::open(dir.path()).unwrap();
+        let (stranger, child, mut program) = a_bystander_with_a_child_of_its_own(dir.path());
+        let mut left = entry("job_0000000000000001", "waiting", std::process::id(), None);
+        left.relay = Some(a_mark_with_no_start_time(stranger));
+        journal.record(&left).unwrap();
+        crate::signin_session::verb::one_shot(crate::signin_session::verb::Action::Cancel {
+            job_id: "job_0000000000000001".into(),
+            ccs: dir.path().to_path_buf(),
+        })
+        .unwrap();
+
+        let lives = alive_after(child, std::time::Duration::from_secs(1));
+        end_the_test_programs(child, stranger, &mut program);
+        assert!(
+            lives,
+            "the child of a stranger whose number an old record names lives: {child} was ended"
+        );
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn the_child_of_a_relay_that_is_surely_ours_is_ended() {
+        isolated(
+            "signin_session::journal::tests::the_child_of_a_relay_that_is_surely_ours_is_ended",
+            the_child_of_a_relay_that_is_surely_ours_is_ended_cases,
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    fn the_child_of_a_relay_that_is_surely_ours_is_ended_cases() {
+        let dir = private_dir();
+        let journal = Journal::open(dir.path()).unwrap();
+        let (relay, child, mut program) = a_bystander_with_a_child_of_its_own(dir.path());
+        let mut left = entry("job_0000000000000001", "waiting", std::process::id(), None);
+        left.relay = Some(ProcessMark::of(relay));
+        journal.record(&left).unwrap();
+        crate::signin_session::verb::one_shot(crate::signin_session::verb::Action::Cancel {
+            job_id: "job_0000000000000001".into(),
+            ccs: dir.path().to_path_buf(),
+        })
+        .unwrap();
+
+        let lives = alive_after(child, std::time::Duration::from_secs(1));
+        end_the_test_programs(child, relay, &mut program);
+        assert!(
+            !lives,
+            "the child of the relay this record names is ended: {child} still runs"
+        );
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn the_child_of_a_relay_with_another_start_time_lives() {
+        isolated(
+            "signin_session::journal::tests::the_child_of_a_relay_with_another_start_time_lives",
+            the_child_of_a_relay_with_another_start_time_lives_cases,
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    fn the_child_of_a_relay_with_another_start_time_lives_cases() {
+        let dir = private_dir();
+        let journal = Journal::open(dir.path()).unwrap();
+        let (stranger, child, mut program) = a_bystander_with_a_child_of_its_own(dir.path());
+        let mut left = entry("job_0000000000000001", "waiting", std::process::id(), None);
+        left.relay = Some(an_earlier_program_with_the_number_of(stranger));
+        journal.record(&left).unwrap();
+        crate::signin_session::verb::one_shot(crate::signin_session::verb::Action::Cancel {
+            job_id: "job_0000000000000001".into(),
+            ccs: dir.path().to_path_buf(),
+        })
+        .unwrap();
+
+        let lives = alive_after(child, std::time::Duration::from_secs(1));
+        end_the_test_programs(child, stranger, &mut program);
+        assert!(
+            lives,
+            "the child of a program that took another record's number lives: {child} was ended"
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    fn a_bystander_with_a_child_of_its_own(root: &Path) -> (u32, u32, std::process::Child) {
+        use std::os::unix::process::CommandExt;
+        let file = root.join("child");
+        let program = std::process::Command::new("/bin/bash")
+            .arg("-c")
+            .arg("set -m; sleep 60 & echo $! > \"$1.part\"; mv \"$1.part\" \"$1\"; wait")
+            .arg("bash")
+            .arg(&file)
+            .process_group(0)
+            .spawn()
+            .expect("a program of another tool");
+        let relay = program.id();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let mut child = None;
+        while child.is_none() && std::time::Instant::now() < deadline {
+            child = std::fs::read_to_string(&file)
+                .ok()
+                .and_then(|text| text.trim().parse::<u32>().ok());
+            if child.is_none() {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+        }
+        let child = child.expect("the bystander's child");
+        (relay, child, program)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn end_the_test_programs(child: u32, relay: u32, program: &mut std::process::Child) {
+        crate::signin_session::process::signal_group(child, nix::sys::signal::Signal::SIGKILL);
+        crate::signin_session::process::signal_group(relay, nix::sys::signal::Signal::SIGKILL);
+        let _ = program.wait();
+    }
 }
