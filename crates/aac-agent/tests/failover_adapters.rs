@@ -8,7 +8,7 @@ use aac_agent::{
         self as additional, AdditionalEnv, CollectionError, PlanHttpBody, PlanTransport,
         PortalError, PortalTransport,
     },
-    failover_special::{self as special, SpecialEnv, WalletError, WalletTransport},
+    failover_special::{self as special, SpecialAdapter, SpecialEnv, WalletError, WalletTransport},
 };
 use aac_core::sha256_hex;
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
@@ -1463,6 +1463,88 @@ fn the_same_account_through_t3_a_saved_copy_and_agy_is_one_account() {
     );
     assert_eq!(keys.into_iter().next(), Some(expected.as_str()));
     assert_eq!(found.read_failures, 0, "{found:?}");
+}
+
+fn a_t3_login_and_two_answers(home: &Path) -> String {
+    let folder = "a".repeat(64);
+    let login = agy_native_json(
+        "old-access",
+        "2099-01-01T00:00:00Z",
+        &fake_jwt(EMAIL, SUBJECT, "signature"),
+    )
+    .to_string();
+    write_private(
+        home,
+        &format!(
+            ".t3/userdata/providers/antigravity/{folder}/antigravity-acp/antigravity-oauth-token"
+        ),
+        login.as_bytes(),
+    );
+    confirm_login(
+        home,
+        &folder,
+        "old-access",
+        "fixture-private-refresh",
+        EMAIL,
+        SUBJECT,
+    );
+    confirm_login(home, "native", "new-access", "new-refresh", EMAIL, SUBJECT);
+    folder
+}
+
+fn staged_answer(home: &Path) -> Value {
+    let text =
+        fs::read_to_string(home.join(".cache/ai-account-center/antigravity-t3-identities.json"))
+            .unwrap();
+    let proofs: Value = serde_json::from_str(&text).unwrap();
+    let key = sha256_hex(b"antigravity-t3:native:new-refresh");
+    proofs["proofs"].get(&key).cloned().unwrap_or(Value::Null)
+}
+
+#[tokio::test]
+async fn a_confirm_step_leaves_the_answer_of_a_sign_in_still_staged_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().canonicalize().unwrap();
+    let ccs = home.join(".ccs");
+    a_t3_login_and_two_answers(&home);
+    let account = "a".repeat(16);
+    let job = format!("job_{}", "b".repeat(16));
+    let staged = aac_files::profile_staging::prepare_signin(
+        &ccs,
+        aac_files::profile_staging::SignInTool::Antigravity,
+        &account,
+        &job,
+    )
+    .unwrap();
+    assert!(staged.exists());
+
+    special::SpecialAdapter::new()
+        .prepare_for("antigravity", &home)
+        .await;
+
+    assert_ne!(
+        staged_answer(&home),
+        Value::Null,
+        "the staged sign-in's answer survives the read"
+    );
+}
+
+#[tokio::test]
+async fn a_confirm_step_drops_the_answer_of_a_login_that_is_gone() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().canonicalize().unwrap();
+    let ccs = home.join(".ccs");
+    a_t3_login_and_two_answers(&home);
+
+    special::SpecialAdapter::new()
+        .prepare_for("antigravity", &home)
+        .await;
+
+    assert_eq!(
+        staged_answer(&home),
+        Value::Null,
+        "no login carries this answer any more"
+    );
 }
 
 #[test]
