@@ -3196,6 +3196,33 @@ for line in sys.stdin:
     }
 
     #[tokio::test]
+    async fn no_agy_login_and_nothing_else_keeps_the_bare_row() {
+        let (page, _kept) = AgyPage::new(&[], Vec::new(), &[], AGY_EMAIL);
+        let rows = page.rows().await;
+
+        assert_eq!(
+            antigravity_ids(&rows),
+            ["antigravity:usage"],
+            "it is the only Antigravity row there, so the page still says a sign-in is missing"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_copy_beside_no_agy_login_is_the_row_the_page_keeps() {
+        let (page, _kept) = AgyPage::new(
+            &[(AGY_COPY, AGY_EMAIL, AGY_SUBJECT)],
+            Vec::new(),
+            &[],
+            AGY_EMAIL,
+        );
+
+        assert_eq!(
+            antigravity_ids(&page.rows().await),
+            [format!("antigravity:profile:{AGY_COPY}")]
+        );
+    }
+
+    #[tokio::test]
     async fn a_copy_that_holds_the_only_account_leaves_no_bare_row_behind() {
         let (page, _kept) = AgyPage::new(
             &[(AGY_COPY, AGY_EMAIL, AGY_SUBJECT)],

@@ -59,6 +59,10 @@ impl Copies {
     fn keys(&self) -> impl Iterator<Item = &String> {
         self.identities.iter()
     }
+
+    fn is_empty(&self) -> bool {
+        self.profiles.is_empty()
+    }
 }
 
 /// The selector an entry the person saved is listed under, or None when the entry is not
@@ -248,6 +252,7 @@ fn pinned_sources(
     source: &Source,
     kind: &str,
     found: Option<Vec<FoundAccount>>,
+    copies: &Copies,
     hosts: &[UsageHost],
     entries: &[Source],
 ) -> Vec<(Source, Option<FoundAccount>)> {
@@ -256,7 +261,7 @@ fn pinned_sources(
         return vec![(source.clone(), None)];
     };
     if found.is_empty() {
-        return if tool_listed {
+        return if tool_listed && !copies.is_empty() {
             Vec::new()
         } else {
             vec![(source.clone(), None)]
@@ -527,7 +532,7 @@ impl Producer {
                 }
             };
             let Some((found, hosts)) = found else {
-                out.extend(pinned_sources(source, kind, None, &[], &sources));
+                out.extend(pinned_sources(source, kind, None, copies, &[], &sources));
                 continue;
             };
             let found: Vec<FoundAccount> = found
@@ -537,7 +542,14 @@ impl Producer {
                     ..account
                 })
                 .collect();
-            out.extend(pinned_sources(source, kind, Some(found), &hosts, &sources));
+            out.extend(pinned_sources(
+                source,
+                kind,
+                Some(found),
+                copies,
+                &hosts,
+                &sources,
+            ));
         }
         out
     }
@@ -844,6 +856,7 @@ mod tests {
             &sources[0],
             "opencode-go-credential",
             Some(vec![found("a", true), found("b", true), found("c", false)]),
+            &Copies::default(),
             &[],
             &sources,
         );
@@ -890,6 +903,7 @@ mod tests {
                 found("b", false),
                 found("c", false),
             ]),
+            &Copies::default(),
             &[],
             std::slice::from_ref(&alone),
         );
@@ -912,6 +926,7 @@ mod tests {
                 &entry,
                 "opencode-go-credential",
                 Some(vec![found("a", true)]),
+                &Copies::default(),
                 &[],
                 std::slice::from_ref(&entry)
             )
@@ -922,6 +937,7 @@ mod tests {
                 &entry,
                 "opencode-go-credential",
                 remembered,
+                &Copies::default(),
                 &[],
                 std::slice::from_ref(&entry),
             );
@@ -996,6 +1012,7 @@ mod tests {
             &entry,
             "opencode-go-credential",
             Some(settled),
+            &Copies::default(),
             &[],
             std::slice::from_ref(&entry),
         )
@@ -1024,6 +1041,7 @@ mod tests {
                 found("b", false),
                 found("c", false),
             ]),
+            &Copies::default(),
             &[],
             &entries,
         );
@@ -1043,6 +1061,7 @@ mod tests {
             &parent,
             "opencode-go-credential",
             Some(vec![found("a", false), found("b", false)]),
+            &Copies::default(),
             &[],
             &entries,
         );
