@@ -3117,8 +3117,6 @@ fn upgrade_from_sealed_462_folders_backfills_every_record_and_stays_ok_after_del
             _ => unreachable!(),
         };
 
-        let settle = std::time::Duration::from_millis(60);
-        std::thread::sleep(settle);
         let seed = lab.scan(false);
         assert_no_read_failures(&seed, kind, "462-seed");
         assert_eq!(store_columns(&lab), (exp_in, exp_out, 0, 0, exp_ev));

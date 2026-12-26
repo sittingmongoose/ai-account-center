@@ -1012,8 +1012,6 @@ fn live_shaped_codex_checkpoint_memory(legacy: bool) {
     let settled_path_key = aac_usage::util::filekey("codex", &settled_file);
     let settled_key = aac_usage::read::codex::file_key_for("settled-sess");
     let settled_fp = aac_usage::util::fingerprint(&settled_file).unwrap();
-    let settle = Duration::from_millis(60);
-    std::thread::sleep(settle);
 
     struct SettledJsonGen {
         first: String,
@@ -1101,10 +1099,6 @@ fn live_shaped_codex_checkpoint_memory(legacy: bool) {
         "tail": settled_fp.tail,
         "pathKey": settled_path_key,
         "fileIdentity":format!("{:x}:{:x}", meta.dev(), meta.ino()),
-        "changeStamp": aac_usage::fsx::identity_and_change_stamp(&settled_file, &meta)
-            .expect("settled change stamp")
-            .1
-            .to_string(),
         "settledCheckedSlot":2_991_000,
         "appendState":{
             "head": settled_fp.head,

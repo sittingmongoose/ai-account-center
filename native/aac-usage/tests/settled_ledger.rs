@@ -295,8 +295,6 @@ fn ledger_dir(home: &Path, kind: &str) -> PathBuf {
 fn settled_tool(tool: &Tool, count: usize) -> (tempfile::TempDir, Vec<PathBuf>, Central) {
     let home = tempfile::tempdir().unwrap();
     let files = (0..count).map(|index| (tool.write)(home.path(), index)).collect();
-    let settle = Duration::from_millis(60);
-    std::thread::sleep(settle);
     let mut central = Central::new(tool.kind, true);
     let (first, _, _) = central.scan(home.path());
     assert_eq!(

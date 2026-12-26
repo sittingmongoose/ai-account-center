@@ -2289,7 +2289,7 @@ impl Lab {
     fn r84_settled_rollouts(&self, count: u32) -> Vec<PathBuf> {
         let day = self.home.path().join(".codex/sessions/2026/11/19");
         std::fs::create_dir_all(&day).expect("settled day");
-        (0..count)
+        let paths: Vec<PathBuf> = (0..count)
             .map(|index| {
                 let tag = 0x3000_0000 + index;
                 let path = day.join(format!(
@@ -2309,7 +2309,9 @@ impl Lab {
                     .expect("settled mtime");
                 path
             })
-            .collect()
+            .collect();
+        let_the_prints_settle();
+        paths
     }
 
     fn r84_pass(&mut self, now: i64, agent_ledger: bool) -> R84Pass {
@@ -2546,7 +2548,9 @@ fn r84_tombstones(answer: &Value) -> usize {
         })
 }
 
-const CHANGE_TIME_WAIT: std::time::Duration = std::time::Duration::from_millis(60);
+fn let_the_prints_settle() {
+    std::thread::sleep(std::time::Duration::from_millis(60));
+}
 
 fn change_time_rollout(day: &Path, clock: &str, tag: u32, hour: &str) -> PathBuf {
     std::fs::create_dir_all(day).expect("settled day");
@@ -2558,8 +2562,28 @@ fn change_time_rollout(day: &Path, clock: &str, tag: u32, hour: &str) -> PathBuf
     path
 }
 
+fn change_time_packed(day: &Path, clock: &str, tag: u32, hour: &str, input: u64) -> PathBuf {
+    std::fs::create_dir_all(day).expect("settled day");
+    let path = day.join(format!(
+        "rollout-2026-11-19T{clock}-{}.jsonl.zst",
+        session_id(tag)
+    ));
+    change_time_pack(&path, tag, hour, input);
+    path
+}
+
 fn change_time_write(path: &Path, tag: u32, hour: &str) {
     std::fs::write(path, rollout_body(tag, hour, 10)).expect("rollout");
+    change_time_old_mtime(path, hour);
+}
+
+fn change_time_pack(path: &Path, tag: u32, hour: &str, input: u64) {
+    let body = zstd::bulk::compress(rollout_body(tag, hour, input).as_bytes(), 3).expect("compress");
+    std::fs::write(path, body).expect("packed rollout");
+    change_time_old_mtime(path, hour);
+}
+
+fn change_time_old_mtime(path: &Path, hour: &str) {
     std::fs::File::options()
         .write(true)
         .open(path)
@@ -2569,109 +2593,123 @@ fn change_time_write(path: &Path, tag: u32, hour: &str) {
 }
 
 fn change_time_peeks(path: &Path, peeks: &std::sync::Arc<std::sync::atomic::AtomicUsize>) {
-    let target = path.to_path_buf();
-    let again = target.clone();
+    let seen = path.to_path_buf();
+    let again = seen.clone();
     let tally = std::sync::Arc::clone(peeks);
-    aac_usage::read::codex::seam::after_next_peek(&target, move || {
+    aac_usage::read::codex::seam::after_next_peek(&seen, move || {
         tally.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         change_time_peeks(&again, &tally);
     });
 }
 
+fn change_time_opens(path: &Path, opens: &std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+    let seen = path.to_path_buf();
+    let again = seen.clone();
+    let tally = std::sync::Arc::clone(opens);
+    aac_usage::read::codex::seam::before_next_body_open(&seen, move || {
+        tally.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        change_time_opens(&again, &tally);
+    });
+}
+
+struct ChangeTimeWatch {
+    peeks: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    opens: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl ChangeTimeWatch {
+    fn of(path: &Path) -> Self {
+        let watch = ChangeTimeWatch {
+            peeks: std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            opens: std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+        };
+        change_time_peeks(path, &watch.peeks);
+        change_time_opens(path, &watch.opens);
+        watch
+    }
+
+    fn counted(&self) -> (usize, usize) {
+        (
+            self.peeks.load(std::sync::atomic::Ordering::SeqCst),
+            self.opens.load(std::sync::atomic::Ordering::SeqCst),
+        )
+    }
+}
+
 #[test]
-fn r84_a_rollout_saved_without_a_change_time_is_taken_up_by_the_next_pass() {
+fn r84_a_settled_ledger_keeps_prints_without_a_change_time_unread() {
     let mut lab = Lab::new();
     lab.messages = false;
     let day = lab.home.path().join(".codex/sessions/2026/11/19");
-    let young = change_time_rollout(&day, "10-00-00", 0x6000_0001, R84_SETTLED_HOUR);
-    let kept = change_time_rollout(&day, "10-01-00", 0x6000_0002, R84_SETTLED_HOUR);
-    let listed = day_rollout(&lab, "10-02-00", 0x6000_0003);
-    change_time_write(&listed, 0x6000_0003, QUIET_HOUR);
-    std::thread::sleep(CHANGE_TIME_WAIT);
-    let (young_again, listed_again) = (young.clone(), listed.clone());
-    aac_usage::read::codex::seam::after_next_peek(&young, move || {
-        change_time_write(&young_again, 0x6000_0001, R84_SETTLED_HOUR);
-    });
-    aac_usage::read::codex::seam::after_next_peek(&listed, move || {
-        change_time_write(&listed_again, 0x6000_0003, QUIET_HOUR);
-    });
-
+    let plain = change_time_rollout(&day, "10-00-00", 0x6000_0011, R84_SETTLED_HOUR);
+    let packed = change_time_packed(&day, "10-01-00", 0x6000_0012, R84_SETTLED_HOUR, 10);
+    let grown = change_time_packed(&day, "10-02-00", 0x6000_0013, R84_SETTLED_HOUR, 10);
     let start = at(R84_NOW);
     assert!(lab.pass(start).complete, "the first pass completes");
     let first = r84_prints(&lab.r84_cache());
-    let young_key = file_key(0x6000_0001);
-    let kept_key = file_key(0x6000_0002);
-    let listed_key = file_key(0x6000_0003);
-    assert!(
-        first[&young_key].get("changeStamp").is_none(),
-        "a rollout read too young is saved without its change time: {:?}",
-        first[&young_key]
+    let plain_key = file_key(0x6000_0011);
+    let packed_key = file_key(0x6000_0012);
+    let grown_key = file_key(0x6000_0013);
+    for (key, saved) in [
+        (&plain_key, &first[&plain_key]),
+        (&packed_key, &first[&packed_key]),
+        (&grown_key, &first[&grown_key]),
+    ] {
+        assert!(
+            saved.get("changeStamp").is_none(),
+            "{key}: a log read too young is saved without its change time: {saved:?}"
+        );
+    }
+    assert_eq!(
+        lab.hour_input(R84_SETTLED_HOUR),
+        30,
+        "every rollout is counted once"
     );
-    assert!(
-        first[&listed_key].get("changeStamp").is_none(),
-        "the listed rollout is read too young as well: {:?}",
-        first[&listed_key]
-    );
-    assert!(
-        first[&kept_key]["changeStamp"].is_string(),
-        "a rollout whose change is old keeps its change time: {:?}",
-        first[&kept_key]
-    );
-    let kept_print = first[&kept_key].clone();
-    assert_eq!(lab.hour_input(R84_SETTLED_HOUR), 20);
-    assert_eq!(lab.hour_input(QUIET_HOUR), 10);
 
-    let young_peeks = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let kept_peeks = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let listed_peeks = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    std::thread::sleep(CHANGE_TIME_WAIT);
-    change_time_peeks(&young, &young_peeks);
-    change_time_peeks(&kept, &kept_peeks);
-    change_time_peeks(&listed, &listed_peeks);
+    let plain_watch = ChangeTimeWatch::of(&plain);
+    let packed_watch = ChangeTimeWatch::of(&packed);
+    let grown_watch = ChangeTimeWatch::of(&grown);
+    let_the_prints_settle();
+    change_time_pack(&grown, 0x6000_0013, R84_SETTLED_HOUR, 275);
     assert!(
         lab.pass(start + 10 * MINUTE).complete,
         "the second pass completes"
     );
     let second = r84_prints(&lab.r84_cache());
-    assert!(
-        young_peeks.load(std::sync::atomic::Ordering::SeqCst) >= 1,
-        "the settled rollout saved without its change time is taken up again: {:?}",
-        second.get(&young_key)
-    );
-    assert!(
-        second[&young_key]["changeStamp"].is_string(),
-        "and it has its change time once the pass has taken it up: {:?}",
-        second[&young_key]
+    assert_eq!(
+        plain_watch.counted(),
+        (0, 0),
+        "a settled log without a change time is not looked at again, header or body: {:?}",
+        second[&plain_key]
     );
     assert_eq!(
-        second[&young_key]["mtimeMs"], first[&young_key]["mtimeMs"],
-        "only the change time of the print changes"
+        second[&plain_key], first[&plain_key],
+        "its print stays as it was"
     );
     assert_eq!(
-        second[&young_key]["size"], first[&young_key]["size"],
-        "the printed size stays"
+        packed_watch.counted(),
+        (0, 0),
+        "the packed log neither: {:?}",
+        second[&packed_key]
     );
     assert_eq!(
-        kept_peeks.load(std::sync::atomic::Ordering::SeqCst),
-        0,
-        "a settled rollout that has its change time is not looked at again"
+        second[&packed_key], first[&packed_key],
+        "the packed print stays as it was"
     );
-    assert_eq!(second[&kept_key], kept_print, "its print stays as it was");
-    assert!(
-        listed_peeks.load(std::sync::atomic::Ordering::SeqCst) >= 1,
-        "a listed rollout without a change time is taken up again"
+    assert_ne!(
+        grown_watch.counted(),
+        (0, 0),
+        "the changed neighbour shows what a read of a packed log looks like"
     );
-    assert!(
-        second[&listed_key]["changeStamp"].is_string(),
-        "and it has its change time then: {:?}",
-        second[&listed_key]
+    assert_ne!(
+        second[&grown_key]["size"], first[&grown_key]["size"],
+        "the changed neighbour is settled again by its new size"
     );
     assert_eq!(
         lab.hour_input(R84_SETTLED_HOUR),
-        20,
-        "the second read counts nothing twice"
+        295,
+        "the changed neighbour is counted again, the others once"
     );
-    assert_eq!(lab.hour_input(QUIET_HOUR), 10);
 }
 
 #[test]
