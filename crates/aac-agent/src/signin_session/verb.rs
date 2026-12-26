@@ -892,10 +892,12 @@ mod tests {
     use super::*;
     use std::collections::BTreeMap;
 
+    #[cfg(unix)]
     fn private_dir() -> tempfile::TempDir {
         tempfile::tempdir_in(aac_test_support::temp_root_without_links()).unwrap()
     }
 
+    #[cfg(unix)]
     fn record(journal: &Journal, id: &str, owner: aac_files::profile_writes::ProcessMark) {
         let entry = Entry {
             job: json!({
@@ -925,6 +927,7 @@ mod tests {
         journal.record(&entry).unwrap();
     }
 
+    #[cfg(unix)]
     fn spec() -> Spec {
         Spec {
             provider: "codex".into(),
@@ -946,6 +949,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn an_old_record_before_a_running_one_does_not_hide_it() {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -995,6 +999,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn an_old_record_alone_holds_no_sign_in() {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
