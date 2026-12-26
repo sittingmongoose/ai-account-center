@@ -1622,15 +1622,23 @@ mod card_tests {
         }
     }
 
+    fn facts_on_the_stand_in() -> ::serde_json::Value {
+        let mut table = facts();
+        if let Some(base) = table
+            .as_object_mut()
+            .expect("table")
+            .get_mut("gemini-4-argon")
+            && let Some(source) = base.as_object_mut().and_then(|row| row.get_mut("source"))
+        {
+            *source = json!("fallback");
+        }
+        table
+    }
+
     #[test]
     fn a_model_on_the_stand_in_alone_keeps_its_stand_in_price() {
         let rows = [row_of(at("2026-12-10T12:00:00Z"), 0, None, TOKENS, None)];
-        let (card, text) = card_of(
-            &["antigravity"],
-            &[],
-            &rows,
-            facts_of(&[("vivgrid", 1.0, "fallback")]),
-        );
+        let (card, text) = card_of(&["antigravity"], &[], &rows, facts_on_the_stand_in());
         assert!(card.rate.is_none(), "{text}");
         assert!(
             text.contains("CCS lists no rate for this model"),
@@ -1664,23 +1672,64 @@ mod card_tests {
         assert!(!text.contains("no logged cost"), "{text}");
     }
 
+    fn saved_model(
+        provider: &str,
+        rates: ::serde_json::Value,
+        cost: Option<f64>,
+    ) -> ::serde_json::Value {
+        json!({
+            "model": "gemini-4-argon",
+            "provider": provider,
+            "tools": [provider],
+            "inputTokens": TOKENS[0],
+            "outputTokens": TOKENS[1],
+            "cacheCreationTokens": TOKENS[2],
+            "cacheReadTokens": TOKENS[3],
+            "estimatedCostUsd": cost,
+            "fallbackCostUsd": null,
+            "costByType": null,
+            "costByTypeReconciled": false,
+            "rates": rates,
+        })
+    }
+
+    fn saved_rates() -> ::serde_json::Value {
+        json!({
+            "inputPerMillion": 4.0,
+            "outputPerMillion": 20.0,
+            "cacheCreationPerMillion": 0.0,
+            "cacheReadPerMillion": 0.2,
+            "source": "builtin",
+        })
+    }
+
+    fn card_of_saved(models: Vec<::serde_json::Value>) -> (PageModel, String) {
+        let now = at("2026-12-26T00:00:00Z");
+        let payload = json!({
+            "range": {
+                "from": aac_num::ecma::to_iso_string(now - 30 * 24 * HOUR),
+                "to": aac_num::ecma::to_iso_string(now),
+                "tz": "UTC",
+            },
+            "activity": {"models": models},
+        });
+        let data = activity_data(&payload, now).expect("activity");
+        let zone = intl::Zone::proven(0, aac_num::ecma::MAX_TIME, &[[0, 0]]).expect("UTC zone");
+        let card = models_shown(&data, &page())
+            .into_iter()
+            .find(|m| m.model == "gemini-4-argon")
+            .expect("one card");
+        let text = rate_text(&card, &zone);
+        (card, text)
+    }
+
     #[test]
     fn a_part_with_no_listed_price_and_no_logged_cost_says_it_is_not_logged() {
-        let rows = [
-            row_of(at("2026-12-10T12:00:00Z"), 0, Some(0), TOKENS, None),
-            row_of(at("2026-12-11T12:00:00Z"), 0, Some(1), TOKENS, None),
-        ];
-        let (card, text) = card_of(
-            &["omp"],
-            &["google", "vivgrid"],
-            &rows,
-            facts_with_no_listing("vivgrid"),
-        );
-        assert_eq!(
-            card.rate.as_ref().expect("the listed price").input,
-            4.0,
-            "{text}"
-        );
+        let (card, text) = card_of_saved(vec![
+            saved_model("antigravity", saved_rates(), Some(8.0)),
+            saved_model("omp", ::serde_json::Value::Null, None),
+        ]);
+        assert_eq!(card.rate.as_ref().expect("the listed price").input, 4.0);
         assert!(
             text.contains(
                 "Some of its usage has no listed price and no logged cost, so it is not logged. It is never counted as $0."
@@ -1691,22 +1740,13 @@ mod card_tests {
     }
 
     #[test]
-    fn a_tool_with_no_listed_price_and_no_logged_cost_says_it_is_not_logged() {
-        let rows = [
-            row_of(at("2026-12-10T12:00:00Z"), 0, None, TOKENS, None),
-            row_of(at("2026-12-11T12:00:00Z"), 1, Some(0), TOKENS, None),
-        ];
-        let (card, text) = card_of(
-            &["antigravity", "omp"],
-            &["vivgrid"],
-            &rows,
-            facts_with_no_listing("vivgrid"),
-        );
-        assert_eq!(
-            card.rate.as_ref().expect("the listed price").input,
-            4.0,
-            "{text}"
-        );
+    fn a_second_hour_with_no_listed_price_and_no_logged_cost_says_it_is_not_logged() {
+        let (card, text) = card_of_saved(vec![
+            saved_model("antigravity", saved_rates(), Some(8.0)),
+            saved_model("antigravity", ::serde_json::Value::Null, None),
+            saved_model("omp", saved_rates(), Some(8.0)),
+        ]);
+        assert_eq!(card.rate.as_ref().expect("the listed price").input, 4.0);
         assert!(
             text.contains(
                 "Some of its usage has no listed price and no logged cost, so it is not logged."
