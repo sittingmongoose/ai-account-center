@@ -898,10 +898,20 @@ mod tests {
 
     #[cfg(unix)]
     fn record(journal: &Journal, id: &str, owner: aac_files::profile_writes::ProcessMark) {
+        record_as(journal, id, "codex", owner);
+    }
+
+    #[cfg(unix)]
+    fn record_as(
+        journal: &Journal,
+        id: &str,
+        provider: &str,
+        owner: aac_files::profile_writes::ProcessMark,
+    ) {
         let entry = Entry {
             job: json!({
                 "id": id,
-                "provider": "codex",
+                "provider": provider,
                 "kind": "device-code",
                 "mode": "add",
                 "accountId": Value::Null,
@@ -1015,12 +1025,12 @@ mod tests {
         runtime.block_on(async {
             let dir = private_dir();
             let journal = Journal::open(dir.path()).unwrap();
-            for id in [
-                "job_0000000000000001",
-                "job_0000000000000002",
-                "job_0000000000000003",
+            for (id, provider) in [
+                ("job_0000000000000001", "codex"),
+                ("job_0000000000000002", "muse"),
+                ("job_0000000000000003", "antigravity"),
             ] {
-                record(&journal, id, a_record_that_names_no_start_time());
+                record_as(&journal, id, provider, a_record_that_names_no_start_time());
             }
             assert_eq!(
                 journal.running(now_ms()).len(),
@@ -1063,12 +1073,12 @@ mod tests {
             let dir = private_dir();
             let journal = Journal::open(dir.path()).unwrap();
             let running = aac_files::profile_writes::ProcessMark::of(std::process::id());
-            for id in [
-                "job_0000000000000001",
-                "job_0000000000000002",
-                "job_0000000000000003",
+            for (id, provider) in [
+                ("job_0000000000000001", "codex"),
+                ("job_0000000000000002", "muse"),
+                ("job_0000000000000003", "antigravity"),
             ] {
-                record(&journal, id, running.clone());
+                record_as(&journal, id, provider, running.clone());
             }
             assert_eq!(
                 journal.running(now_ms()).len(),

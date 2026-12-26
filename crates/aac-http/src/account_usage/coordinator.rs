@@ -5415,7 +5415,7 @@ mod tests {
         let state = Arc::new(Mutex::new(Fixture {
             now: start as f64,
             inventories: HashMap::from([
-                ("antigravity".to_owned(), confirmed),
+                ("antigravity".to_owned(), confirmed.clone()),
                 (
                     "zai".to_owned(),
                     json!({"version":1,"action":"inventory","candidates":[{
