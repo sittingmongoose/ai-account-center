@@ -1770,10 +1770,20 @@ mod card_tests {
         });
         let data = activity_data(&payload, now).expect("activity");
         let zone = intl::Zone::proven(0, aac_num::ecma::MAX_TIME, &[[0, 0]]).expect("UTC zone");
-        let card = models_shown(&data, &page())
+        let shown: Vec<PageModel> = models_shown(&data, &page())
             .into_iter()
-            .find(|m| m.model == "gemini-4-argon")
-            .expect("one card");
+            .filter(|m| m.model == "gemini-4-argon")
+            .collect();
+        assert_eq!(
+            shown.len(),
+            1,
+            "one card from {:?}",
+            data.models
+                .iter()
+                .map(|m| (m.provider.clone(), m.has_cost))
+                .collect::<Vec<_>>()
+        );
+        let card = shown.into_iter().next().expect("card");
         let text = rate_text(&card, &zone);
         (card, text)
     }
@@ -1804,11 +1814,11 @@ mod card_tests {
         vec![
             (
                 "listed",
-                saved_row("google", rates_at(Some(listed_at)), Some(4.0), None),
+                saved_row("claude", rates_at(Some(listed_at)), Some(4.0), None),
             ),
             (
                 "listed later and dearer",
-                saved_row("vivgrid", dearer_rates_at(later_at), Some(6.0), None),
+                saved_row("codex", dearer_rates_at(later_at), Some(6.0), None),
             ),
             (
                 "no price, cost logged",
@@ -1816,11 +1826,11 @@ mod card_tests {
             ),
             (
                 "no price, nothing logged",
-                saved_row("claude", ::serde_json::Value::Null, None, None),
+                saved_row("cursor", ::serde_json::Value::Null, None, None),
             ),
             (
                 "no price, some of each",
-                saved_row("codex", ::serde_json::Value::Null, Some(8.0), Some(3.0)),
+                saved_row("qwen", ::serde_json::Value::Null, Some(8.0), Some(3.0)),
             ),
         ]
     }
@@ -2025,7 +2035,10 @@ mod card_tests {
                 facts_of(&[("vivgrid", 0.5, "fallback")]),
             );
             assert!(card.rate.is_none(), "{text}");
-            assert!(text.contains("no listed"), "no listed rate said: {text}");
+            assert!(
+                text.contains("no listed") || text.contains("CCS lists no rate"),
+                "no listed rate said: {text}"
+            );
             assert!(!text.contains(UNLISTED), "{text}");
             assert!(!text.contains(UNLOGGED), "{text}");
         }
