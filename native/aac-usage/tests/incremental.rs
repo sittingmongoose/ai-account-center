@@ -194,6 +194,8 @@ fn check_settled(home: &Path, path: &Path) {
         .unwrap()
         .set_modified(UNIX_EPOCH + Duration::from_millis(AT as u64))
         .unwrap();
+    let settle = Duration::from_millis(60);
+    std::thread::sleep(settle);
     let first = scan(home, None, 0);
     assert_eq!(first["rows"][0]["i"], 100);
     let cutoff = AT + 3_600_000;
@@ -281,6 +283,8 @@ fn settled_packed_parses_into_typed_prior_without_value_map_and_keeps_scan_parit
         .set_modified(UNIX_EPOCH + Duration::from_millis((AT - 10_000) as u64))
         .unwrap();
 
+    let settle = Duration::from_millis(60);
+    std::thread::sleep(settle);
     let first = scan(home.path(), None, AT + 10_000);
     let first_prints = first["kinds"]["codex"]["fingerprints"].as_object().unwrap();
     let packed = protocol::pack_settled(first_prints).expect("pack settled");
