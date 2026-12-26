@@ -443,18 +443,18 @@ fn kill_and_verify(journal: &Journal, entry: &Entry) {
     let Some(relay) = current.relay.clone() else {
         return;
     };
-    let running = relay.whereabouts() != Whereabouts::NotTheProgram;
-    let cli = current.cli.clone().or_else(|| {
-        running
-            .then(|| linux_children(relay.pid).into_iter().next())
-            .flatten()
-            .map(ProcessMark::of)
-    });
     let ours = |pid: u32| {
         super::journal::job_of(&current)
             .is_some_and(|job| group_names_the_job(pid, journal.root(), &job))
     };
-    if ours(relay.pid) || relay.whereabouts() == Whereabouts::TheProgram {
+    let ours_relay = ours(relay.pid) || relay.whereabouts() == Whereabouts::TheProgram;
+    let cli = current.cli.clone().or_else(|| {
+        ours_relay
+            .then(|| linux_children(relay.pid).into_iter().next())
+            .flatten()
+            .map(ProcessMark::of)
+    });
+    if ours_relay {
         signal_group(relay.pid, nix::sys::signal::Signal::SIGTERM);
         let deadline = std::time::Instant::now() + STOP_ANSWER;
         while group_alive(relay.pid) && std::time::Instant::now() < deadline {
@@ -526,11 +526,9 @@ pub async fn run_session(
     journal.prune(now);
 
     let running = journal.running(now);
-    if let Some(same) = running
-        .iter()
-        .find(|entry| entry.job["provider"].as_str() == Some(spec.provider.as_str()))
-        && holds_the_provider(same)
-    {
+    if let Some(same) = running.iter().find(|entry| {
+        entry.job["provider"].as_str() == Some(spec.provider.as_str()) && holds_the_provider(entry)
+    }) {
         return Ok((
             json!({"conflict": {"code": "job_running", "jobId": same.job["id"]}}),
             false,

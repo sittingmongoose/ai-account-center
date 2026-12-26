@@ -581,15 +581,12 @@ impl ProcessMark {
     }
 
     /// Which program holds this mark's number now, as far as this computer can say. A record that
-    /// carries neither a start time nor a boot is one an earlier version wrote about a program
-    /// that has since gone: it names nothing, so it is never the program and never holds a job.
-    /// A record of this version whose start time could not be read is `CannotTell`: it may be the
-    /// program, and ending a group is decided on `TheProgram` alone.
+    /// carries neither a start time nor a boot names nothing; on a computer that tells them, that
+    /// record comes from an earlier version, so it is never the program and never holds a job. On
+    /// a computer that tells neither, every record looks like that, and the answer is `CannotTell`.
+    /// Ending a group is decided on `TheProgram` alone.
     pub fn whereabouts(&self) -> Whereabouts {
-        if !i32::try_from(self.pid).is_ok_and(|pid| pid > 0)
-            || crate::process::is_dead(self.pid)
-            || (self.process_start.is_none() && self.boot_id.is_none())
-        {
+        if !i32::try_from(self.pid).is_ok_and(|pid| pid > 0) || crate::process::is_dead(self.pid) {
             return Whereabouts::NotTheProgram;
         }
         let now = Self::of(self.pid);
@@ -598,10 +595,13 @@ impl ProcessMark {
         {
             return Whereabouts::NotTheProgram;
         }
+        let names_something = self.process_start.is_some() || self.boot_id.is_some();
         match (&self.process_start, &now.process_start) {
             (Some(recorded), Some(current)) if recorded == current => Whereabouts::TheProgram,
             (Some(_), Some(_)) => Whereabouts::NotTheProgram,
-            _ => Whereabouts::CannotTell,
+            _ if names_something => Whereabouts::CannotTell,
+            _ if now.process_start.is_none() && now.boot_id.is_none() => Whereabouts::CannotTell,
+            _ => Whereabouts::NotTheProgram,
         }
     }
 }

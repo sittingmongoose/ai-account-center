@@ -896,6 +896,11 @@ jobs:
         run: |
           cargo test --locked -p aac-agent --lib apps:: --no-fail-fast
 
+      - name: Test the agent's sign-in sessions on Windows
+        if: ${{ !cancelled() }}
+        run: |
+          cargo test --locked -p aac-agent --lib signin_session:: --no-fail-fast
+
       - name: Test the whole Update all run on Windows
         if: ${{ !cancelled() }}
         run: cargo test --locked -p aac-agent --test apps_update --features parity-fixtures --no-fail-fast
