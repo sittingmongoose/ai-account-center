@@ -530,7 +530,7 @@ fn answer(owned: Owned, store: &mut dyn AnalyticsStore) -> R<Value> {
             let starts_ms = starts.into_iter().map(ms_u64).collect::<R<Vec<_>>>()?;
             let dense: Vec<u64> = starts
                 .windows(2)
-                .filter(|pair| pricing.changes_within(pair[0], pair[1] - 1))
+                .filter(|pair| pricing.changes_within(pair[0] as i64, pair[1] as i64 - 1))
                 .map(|pair| ms_u64(pair[0]))
                 .collect::<R<Vec<_>>>()?;
             range_query
