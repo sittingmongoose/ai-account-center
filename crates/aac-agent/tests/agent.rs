@@ -1012,6 +1012,8 @@ fn live_shaped_codex_checkpoint_memory(legacy: bool) {
     let settled_path_key = aac_usage::util::filekey("codex", &settled_file);
     let settled_key = aac_usage::read::codex::file_key_for("settled-sess");
     let settled_fp = aac_usage::util::fingerprint(&settled_file).unwrap();
+    let settle = Duration::from_millis(60);
+    std::thread::sleep(settle);
 
     struct SettledJsonGen {
         first: String,
