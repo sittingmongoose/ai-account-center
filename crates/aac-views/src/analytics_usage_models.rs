@@ -1053,7 +1053,7 @@ mod card_tests {
         )
         .expect("the activity answer");
         json!({
-            "range": {"from": aac_num::ecma::to_iso_string(from as f64), "to": aac_num::ecma::to_iso_string(to as f64), "tz": "UTC"},
+            "range": {"from": aac_num::ecma::to_iso_string(from), "to": aac_num::ecma::to_iso_string(to), "tz": "UTC"},
             "activity": answer.activity
         })
     }
