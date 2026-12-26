@@ -348,7 +348,7 @@ impl Producer {
             disk.legacy,
             selection::Lists {
                 problem: disk.source_problem,
-                antigravity_unread: companions.antigravity_problem.is_some(),
+                copies_stand_in: companions.antigravity.is_some(),
             },
             &copies,
             now,

@@ -66,11 +66,11 @@ impl Copies {
 }
 
 /// Why a provider's list may not be the current one: an entry's own problem, and whether the
-/// saved copies could be read.
+/// saved copies' rows stand for the provider.
 #[derive(Default)]
 pub(super) struct Lists {
     pub(super) problem: Option<(&'static str, &'static str)>,
-    pub(super) antigravity_unread: bool,
+    pub(super) copies_stand_in: bool,
 }
 
 /// The selector an entry the person saved is listed under, or None when the entry is not
@@ -381,7 +381,7 @@ impl Producer {
     ) -> Vec<Value> {
         let Lists {
             problem,
-            antigravity_unread,
+            copies_stand_in,
         } = lists;
         use futures_util::{StreamExt, stream};
         let order: Vec<&str> = aac_providers::additional_providers()
@@ -400,7 +400,9 @@ impl Producer {
         };
         let read: Vec<(Source, Option<FoundAccount>, Value)> = stream::iter(sources)
             .filter(|(source, _)| {
-                std::future::ready(!(antigravity_unread && source.provider == "antigravity"))
+                std::future::ready(
+                    !(problem.is_some() && copies_stand_in && source.provider == "antigravity"),
+                )
             })
             .map(|(source, account)| async move {
                 let row = if let Some((status, message)) = problem {
@@ -1403,7 +1405,7 @@ mod tests {
                 false,
                 Lists {
                     problem: None,
-                    antigravity_unread: false,
+                    copies_stand_in: false,
                 },
                 &Copies::default(),
                 deps.now.load(Ordering::Relaxed),
@@ -1455,7 +1457,7 @@ mod tests {
                 false,
                 Lists {
                     problem: None,
-                    antigravity_unread: true,
+                    copies_stand_in: true,
                 },
                 &Copies::default(),
                 deps.now.load(Ordering::Relaxed),
@@ -1472,7 +1474,7 @@ mod tests {
                 false,
                 Lists {
                     problem: None,
-                    antigravity_unread: true,
+                    copies_stand_in: true,
                 },
                 &Copies::default(),
                 deps.now.load(Ordering::Relaxed),

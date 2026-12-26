@@ -850,7 +850,7 @@ mod tests {
                     disk.legacy,
                     super::super::selection::Lists {
                         problem: disk.source_problem,
-                        antigravity_unread: false,
+                        copies_stand_in: false,
                     },
                     &super::super::selection::Copies::default(),
                     1_795_280_400_000,
@@ -1029,7 +1029,7 @@ mod tests {
                     disk.legacy,
                     super::super::selection::Lists {
                         problem: disk.source_problem,
-                        antigravity_unread: false,
+                        copies_stand_in: false,
                     },
                     &super::super::selection::Copies::default(),
                     1_795_280_400_000,
@@ -1125,7 +1125,7 @@ mod tests {
                     fallback_disk.legacy,
                     super::super::selection::Lists {
                         problem: fallback_disk.source_problem,
-                        antigravity_unread: false,
+                        copies_stand_in: false,
                     },
                     &super::super::selection::Copies::default(),
                     deps.now.load(std::sync::atomic::Ordering::Relaxed),
@@ -1187,7 +1187,7 @@ mod tests {
                     unseen_disk.legacy,
                     super::super::selection::Lists {
                         problem: unseen_disk.source_problem,
-                        antigravity_unread: false,
+                        copies_stand_in: false,
                     },
                     &super::super::selection::Copies::default(),
                     deps.now.load(std::sync::atomic::Ordering::Relaxed),
@@ -1239,7 +1239,7 @@ mod tests {
                 disk.legacy,
                 super::super::selection::Lists {
                     problem: disk.source_problem,
-                    antigravity_unread: false,
+                    copies_stand_in: false,
                 },
                 &super::super::selection::Copies::default(),
                 1_795_280_400_000,
