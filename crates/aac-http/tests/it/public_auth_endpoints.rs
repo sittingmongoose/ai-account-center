@@ -2924,11 +2924,28 @@ async fn a_damaged_state_file_leaves_the_page_check_and_sign_in_working() {
         "the browser must not be told it was signed out"
     );
 
-    let fresh = srv.login(USERNAME, PASSWORD, Some(true)).await;
+    let fresh = srv
+        .req(Method::POST, "/api/auth/login")
+        .header(header::COOKIE, &kept)
+        .header(header::ORIGIN, srv.origin())
+        .json(&json!({
+            "username": USERNAME,
+            "password": PASSWORD,
+            "rememberMe": true
+        }))
+        .send()
+        .await
+        .unwrap();
     assert_eq!(
-        status_of(&srv, "/api/auth/session", Some(&fresh)).await,
+        fresh.status(),
         StatusCode::OK,
-        "the sign-in works and its browser is served"
+        "the browser that was locked out signs in again and repairs the file"
+    );
+    let renewed = extract_cookie(&fresh).expect("the sign-in answers with a session");
+    assert_eq!(
+        status_of(&srv, "/api/auth/session", Some(&renewed)).await,
+        StatusCode::OK,
+        "the browser the sign-in answered is served"
     );
     let repaired: Value =
         serde_json::from_str(&fs::read_to_string(state_file(&srv)).unwrap()).unwrap();
@@ -3076,17 +3093,86 @@ async fn a_config_that_says_the_sign_in_changed_closes_the_page() {
     let cookie = srv.login(USERNAME, PASSWORD, Some(true)).await;
     let mut page = open_page(&srv, &cookie).await;
 
-    write_state(&srv, read_epoch(&srv) + 1);
+    let mut doc = configured_auth_doc(None);
+    doc["dashboard_auth"]["password_hash"] =
+        json!(bcrypt::hash("fixture-dashboard-password-2-Longer!", 4).unwrap());
+    write_config(&srv.root, &doc);
+
     srv.auth.events().publish(DashboardEvent::StatusChanged {});
     match tokio::time::timeout(Duration::from_secs(20), page.next()).await {
         Ok(Some(Ok(Message::Close(Some(frame))))) => {
             assert_eq!(
                 u16::from(frame.code),
                 4001,
-                "the page is closed as signed out when the epoch is another one"
+                "the page is closed as signed out when the config says the sign-in changed"
             )
         }
         Ok(other) => panic!("the page answered {other:?}, not the signed-out close"),
-        Err(_) => panic!("the page was not closed within 20 s after the epoch changed"),
+        Err(_) => panic!("the page was not closed within 20 s after the config changed"),
     }
+}
+
+#[tokio::test]
+async fn a_page_stays_open_while_the_epoch_cannot_be_read() {
+    let srv = InProcessServer::start_with_doc(configured_auth_doc(None)).await;
+    write_state(&srv, 1);
+    let cookie = srv.login(USERNAME, PASSWORD, Some(true)).await;
+    let mut page = open_page(&srv, &cookie).await;
+
+    let saved = fs::read(state_file(&srv)).unwrap();
+    fs::write(state_file(&srv), b"not a state").unwrap();
+    srv.auth.events().publish(DashboardEvent::StatusChanged {});
+    match tokio::time::timeout(Duration::from_millis(900), page.next()).await {
+        Err(_) => {}
+        Ok(other) => {
+            panic!("the page was closed or answered while the epoch could not be read: {other:?}")
+        }
+    }
+
+    fs::write(state_file(&srv), &saved).unwrap();
+    page_is_open(
+        &srv,
+        &mut page,
+        "the same page is served again once the epoch reads",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn another_epoch_still_ends_the_browser_for_good() {
+    let srv = InProcessServer::start_with_doc(configured_auth_doc(None)).await;
+    write_state(&srv, 1);
+    let first = srv.login(USERNAME, PASSWORD, Some(true)).await;
+    let second = srv.login(USERNAME, PASSWORD, Some(true)).await;
+
+    let reply = srv
+        .req(Method::POST, "/api/auth/sessions/revoke-others")
+        .header(header::COOKIE, &second)
+        .header(header::ORIGIN, srv.origin())
+        .json(&json!({}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(reply.status(), StatusCode::OK);
+    let renewed = extract_cookie(&reply).expect("the browser that asked keeps a session");
+    assert_eq!(
+        status_of(&srv, "/api/auth/session", Some(&first)).await,
+        StatusCode::UNAUTHORIZED,
+        "sign out other browsers still signs the other browser out"
+    );
+    assert_eq!(
+        status_of(&srv, "/api/auth/session", Some(&renewed)).await,
+        StatusCode::OK
+    );
+
+    write_state(&srv, read_epoch(&srv) + 1);
+    assert_eq!(
+        status_of(&srv, "/api/auth/session", Some(&renewed)).await,
+        StatusCode::UNAUTHORIZED,
+        "a readable epoch that is another one still ends the browser for good"
+    );
+    assert_eq!(
+        status_of(&srv, "/api/auth/session", Some(&renewed)).await,
+        StatusCode::UNAUTHORIZED
+    );
 }
