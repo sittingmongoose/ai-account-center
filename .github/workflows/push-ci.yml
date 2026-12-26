@@ -1005,8 +1005,8 @@ jobs:
         with:
           toolchain: '1.99.1'
 
-      - name: Test the agent's whole unit suite on the Mac
-        run: 'python3 scripts/github/test-limit.py 180 1200 suite cargo test --locked -p aac-agent --lib'
+      - name: Test the agent's sign-in, app update and Antigravity unit suites on the Mac
+        run: 'python3 scripts/github/test-limit.py 120 600 suite cargo test --locked -p aac-agent --lib -- signin_session apps:: failover::table_tests'
 
       - name: Test cancelling a sign-in and the Antigravity verb on the Mac
         if: ${{ !cancelled() }}

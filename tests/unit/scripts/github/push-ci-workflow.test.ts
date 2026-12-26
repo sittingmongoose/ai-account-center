@@ -279,7 +279,7 @@ const appUpdates = [
   'cargo test --locked -p aac-agent --test apps_update --features parity-fixtures --no-fail-fast',
 ];
 const macLimited = [
-  'python3 scripts/github/test-limit.py 180 1200 suite cargo test --locked -p aac-agent --lib',
+  "python3 scripts/github/test-limit.py 120 600 suite cargo test --locked -p aac-agent --lib -- signin_session apps:: failover::table_tests",
   'python3 scripts/github/test-limit.py 120 240 cancel cargo test --locked -p aac-agent --test signin_cancel --test antigravity_verb',
   'python3 scripts/github/test-limit.py 240 480 update cargo test --locked -p aac-agent --test apps_update --features parity-fixtures',
   'python3 scripts/github/test-limit.py 120 240 jobs cargo test --locked -p aac-http --lib -- lifecycle_jobs signin_callbacks',
