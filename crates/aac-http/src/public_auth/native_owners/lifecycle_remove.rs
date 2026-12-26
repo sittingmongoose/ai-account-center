@@ -1180,6 +1180,56 @@ mod tests {
         jobs.stop().await;
     }
 
+    #[tokio::test]
+    async fn a_removal_the_account_list_refuses_names_the_step_and_the_cause() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let (native, jobs) = start_native(&root).await;
+        ready_root(&root, &native).await;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o500)).unwrap();
+        }
+
+        let (_own, log) = removal_log();
+        let answer = remove(&native, &named_key("ubuntu", None)).await;
+        let text = logged_here(&log);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        assert!(matches!(answer, Err(Refusal::Failed)), "{answer:?}");
+        let of_the_removal: Vec<&str> = text
+            .lines()
+            .filter(|line| line.contains("the removal failed"))
+            .collect();
+        assert_eq!(
+            of_the_removal.len(),
+            1,
+            "exactly one line of the removal, in its own window: {text:?}"
+        );
+        assert!(
+            of_the_removal[0].contains("step="),
+            "the line names the step it stopped at: {text:?}"
+        );
+        assert!(
+            of_the_removal[0].contains("cause="),
+            "and what stopped it, not a word for not knowing: {text:?}"
+        );
+        assert!(
+            !of_the_removal[0].contains("unnamed"),
+            "no unnamed left: {text:?}"
+        );
+        jobs.stop().await;
+    }
+
     fn source(provider: &str, credential: Credential) -> Source {
         Source {
             id: format!("{provider}:usage"),
