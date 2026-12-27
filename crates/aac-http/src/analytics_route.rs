@@ -1157,22 +1157,22 @@ mod tests {
 
         fn mixed() -> Vec<Used> {
             let mut cells = vec![
-                used("2026-11-20T10:00:00Z", AGY, "gemini-4-argon"),
-                used("2026-11-30T21:00:00Z", OMP, "gemini-4-argon"),
-                used("2026-12-01T06:00:00Z", AGY, "gemini-4-argon"),
-                used("2026-12-01T07:00:00Z", OMP, "gemini-4-argon"),
-                used("2026-12-01T08:00:00Z", AGY, "gemini-4-argon"),
-                used("2026-12-01T09:00:00Z", OMP, "gemini-4-argon"),
-                used("2026-12-10T10:00:00Z", AGY, "gemini-4-argon"),
-                used("2026-12-20T10:00:00Z", DEVIN, "swe-9-9-max"),
-                used("2026-12-28T10:00:00Z", AGY, "gemini-3.8-flash"),
-                used("2027-01-01T07:00:00Z", OMP, "gemini-3.8-flash"),
-                used("2027-01-01T08:00:00Z", AGY, "gemini-3.8-flash"),
-                used("2027-01-15T08:00:00Z", OMP, "gemini-3.8-flash"),
-                used("2027-01-31T07:00:00Z", DEVIN, "swe-2-1"),
-                used("2027-01-31T08:00:00Z", DEVIN, "swe-2-1"),
-                used("2027-02-05T08:00:00Z", DEVIN, "swe-2-1"),
-                used("2027-02-05T09:00:00Z", DEVIN, "claude-sonnet-4-6"),
+                used("2026-09-11T10:00:00Z", AGY, "gemini-4-argon"),
+                used("2026-09-21T21:00:00Z", OMP, "gemini-4-argon"),
+                used("2026-09-22T06:00:00Z", AGY, "gemini-4-argon"),
+                used("2026-09-22T07:00:00Z", OMP, "gemini-4-argon"),
+                used("2026-09-22T08:00:00Z", AGY, "gemini-4-argon"),
+                used("2026-09-22T09:00:00Z", OMP, "gemini-4-argon"),
+                used("2026-10-01T10:00:00Z", AGY, "gemini-4-argon"),
+                used("2026-10-11T10:00:00Z", DEVIN, "swe-9-9-max"),
+                used("2026-10-19T10:00:00Z", AGY, "gemini-3.8-flash"),
+                used("2026-10-23T07:00:00Z", OMP, "gemini-3.8-flash"),
+                used("2026-10-23T08:00:00Z", AGY, "gemini-3.8-flash"),
+                used("2026-11-06T08:00:00Z", OMP, "gemini-3.8-flash"),
+                used("2026-11-22T07:00:00Z", DEVIN, "swe-2-1"),
+                used("2026-11-22T08:00:00Z", DEVIN, "swe-2-1"),
+                used("2026-11-27T08:00:00Z", DEVIN, "swe-2-1"),
+                used("2026-11-27T09:00:00Z", DEVIN, "claude-sonnet-4-6"),
             ];
             for index in [0, 4, 9, 13] {
                 cells[index].saved = Some(own_price(&cells[index]).iter().sum::<f64>() * 2.0);
@@ -1180,10 +1180,9 @@ mod tests {
             cells
         }
 
-        #[cfg(not(windows))]
         #[test]
         fn every_place_that_sums_money_agrees_to_the_cent() {
-            let now = instant("2027-02-10T00:00:00Z");
+            let now = instant("2026-12-02T00:00:00Z");
             let mut cells = mixed();
             cells.push(long_ago(now));
             let (root, engine) = stocked(&cells, now);
@@ -1195,10 +1194,10 @@ mod tests {
                     "range=30d",
                     "range=90d",
                     "range=all",
-                    "range=custom&from=2026-11-19&to=2026-12-05",
-                    "range=custom&from=2026-11-10&to=2026-12-01",
-                    "range=custom&from=2026-09-01&to=2027-02-05",
-                    "range=custom&from=2026-12-15&to=2027-01-20",
+                    "range=custom&from=2026-09-10&to=2026-09-26",
+                    "range=custom&from=2026-09-01&to=2026-09-21",
+                    "range=custom&from=2026-06-23&to=2026-11-27",
+                    "range=custom&from=2026-10-06&to=2026-11-11",
                 ] {
                     let query = format!("{range}&tz={tz}");
                     let answer = view(&engine, root.path(), &query, now);
@@ -1351,11 +1350,11 @@ mod tests {
             let mut views = 0;
             for (tz, clocks) in [
                 ("America/New_York", "2026-11-01T06:00:00Z"),
-                ("America/New_York", "2027-03-14T07:00:00Z"),
-                ("America/Havana", "2027-03-14T05:00:00Z"),
+                ("America/New_York", "2026-03-08T07:00:00Z"),
+                ("America/Havana", "2026-03-08T05:00:00Z"),
                 ("America/Havana", "2026-11-01T05:00:00Z"),
                 ("Australia/Lord_Howe", "2026-10-03T15:00:00Z"),
-                ("Europe/Berlin", "2027-03-28T01:00:00Z"),
+                ("Europe/Berlin", "2026-03-29T01:00:00Z"),
             ] {
                 let clocks = instant(clocks);
                 let now = clocks + 20 * ARGON_DAY;
@@ -1534,13 +1533,12 @@ mod tests {
             assert_eq!(two_lists(hours.0, hours.1, "30d"), json!(2.0));
         }
 
-        #[cfg(not(windows))]
         #[test]
         fn a_view_kept_open_over_the_change_prices_the_next_hours_anew() {
-            let change = instant("2027-01-01T08:00:00Z");
+            let change = instant("2026-12-01T08:00:00Z");
             let cells = [
-                used("2027-01-01T07:00:00Z", AGY, "gemini-3.8-flash"),
-                used("2027-01-01T08:00:00Z", AGY, "gemini-3.8-flash"),
+                used("2026-12-01T07:00:00Z", AGY, "gemini-3.8-flash"),
+                used("2026-12-01T08:00:00Z", AGY, "gemini-3.8-flash"),
             ];
             let (root, engine) = stocked(&cells, change + HOUR);
             let before = view(&engine, root.path(), "range=7d&tz=UTC", change - 60_000);
