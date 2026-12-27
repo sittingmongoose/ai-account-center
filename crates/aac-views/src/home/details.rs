@@ -119,7 +119,7 @@ fn refill_words_by_key(w: &Win, windows: &[Win]) -> R<String> {
         windows
             .iter()
             .find(|other| other.key() == Some(id))
-            .map(|other| text(other.get("label")))
+            .map(|other| text(other.get("label")).to_owned())
             .filter(|label| !label.is_empty())
     })?;
     finish_refill_words(&words)
