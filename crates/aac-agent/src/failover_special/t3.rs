@@ -2246,6 +2246,31 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn r3_l1_fault_an_unreadable_agy_login_keeps_the_answer_of_t3s_login() {
+        let (_dir, home) = fixture_home();
+        sign_in(&home, "access-a", "refresh-a", LATER);
+        let answered = Google::new(vec![(
+            "access-a",
+            person("1234", "person@example.com", true),
+        )]);
+        assert_eq!(
+            reading_here(&home, &r3_env(&answered))
+                .await
+                .candidates
+                .len(),
+            1
+        );
+        let native = agys_own_login(&home, "access-own", "refresh-own", LATER);
+        fs::set_permissions(&native, fs::Permissions::from_mode(0o000)).expect("unreadable");
+        let found = reading_here(&home, &r3_env(&Google::new(Vec::new()))).await;
+        assert_eq!(
+            found.candidates.len(),
+            1,
+            "R3 L1: an agy login that cannot be read drops the answer of T3's login: {found:?}"
+        );
+    }
+
+    #[tokio::test]
     async fn r3_s2_neighbour_a_refused_login_is_no_gap() {
         let (_dir, home) = fixture_home();
         let file = sign_in(&home, "access-a", "refresh-a", LATER);
