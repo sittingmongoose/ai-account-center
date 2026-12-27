@@ -1346,7 +1346,7 @@ mod card_tests {
             let rate = card.rate.as_ref().expect("a rate");
             assert_eq!(rate.input, 4.0, "{first} composed before {second}");
             assert_eq!(
-                rate.changed,
+                rate.days(),
                 vec![at("2026-12-01T08:00:00Z")],
                 "{first} first"
             );
