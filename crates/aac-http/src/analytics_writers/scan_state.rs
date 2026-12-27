@@ -3639,88 +3639,55 @@ impl Window {
             .collect();
         let kept_sessions = srows.len();
         srows.extend(incoming_srows.into_iter().filter(|row| self.session(row)));
-        let mut inside_rows: Vec<bool> = Vec::with_capacity(rows.len());
-        let mut kinds: HashSet<Arc<str>> = HashSet::new();
-        let mut files: HashSet<Arc<str>> = HashSet::new();
-        let mut leaving = 0;
+        let mut lists: Option<(HashMap<&str, HashSet<&str>>, HashMap<&str, Option<&str>>)> = None;
         let mut nameless = false;
-        for row in &rows {
-            let inside = self.inside(row);
-            inside_rows.push(inside);
-            if inside {
-                continue;
+        let mut keeps = |window: &mut Window, row: &ScanRow| {
+            if window.inside(row) {
+                return true;
             }
-            leaving += 1;
-            kinds.insert(Arc::clone(&row.kind));
-            if row
-                .session
-                .as_deref()
-                .is_none_or(|session| session.is_empty())
+            if lists.is_none() {
+                let mut staying: HashMap<&str, HashSet<&str>> = HashMap::new();
+                for held in &srows {
+                    if let Some(session) = held
+                        .session
+                        .as_deref()
+                        .filter(|session| !session.is_empty())
+                    {
+                        staying.entry(&held.kind).or_default().insert(session);
+                    }
+                }
+                lists = Some((staying, HashMap::new()));
+            }
+            if !nameless
+                && row
+                    .session
+                    .as_deref()
+                    .is_none_or(|session| session.is_empty())
             {
                 nameless = true;
-                files.insert(Arc::clone(&row.file));
+                let only = aac_store::scan_row::only_session_of_file(srows.iter());
+                if let Some((_, held)) = lists.as_mut() {
+                    *held = only;
+                }
             }
-        }
-        let mut inside_incoming: Vec<bool> = Vec::with_capacity(incoming_rows.len());
-        for row in &incoming_rows {
-            let inside = self.inside(row);
-            inside_incoming.push(inside);
-            if inside {
-                continue;
-            }
-            leaving += 1;
-            kinds.insert(Arc::clone(&row.kind));
-            if row
-                .session
-                .as_deref()
-                .is_none_or(|session| session.is_empty())
-            {
-                nameless = true;
-                files.insert(Arc::clone(&row.file));
-            }
-        }
-        if leaving == 0 {
-            let mut rows: Vec<ScanRow> = rows.into_iter().filter(|row| retain(row)).collect();
-            let kept_hours = rows.len();
-            rows.extend(incoming_rows);
-            let dropped = kept_sessions != held.1 || kept_hours != held.0;
-            return (rows, srows, dropped);
-        }
-        let mut staying: HashMap<&str, HashSet<&str>> = HashMap::new();
-        for row in &srows {
-            if !kinds.contains(&row.kind) {
-                continue;
-            }
-            if let Some(session) = row.session.as_deref().filter(|session| !session.is_empty()) {
-                staying.entry(&row.kind).or_default().insert(session);
-            }
-        }
-        let only: HashMap<&str, Option<&str>> = if nameless {
-            aac_store::scan_row::only_session_of_file(
-                srows.iter().filter(|row| files.contains(&row.file)),
-            )
-        } else {
-            HashMap::new()
-        };
-        let knows = |row: &ScanRow| {
-            aac_store::scan_row::session_of_hour(row, &only).is_some_and(|session| {
+            let Some((staying, only)) = lists.as_ref() else {
+                return false;
+            };
+            aac_store::scan_row::session_of_hour(row, only).is_some_and(|session| {
                 staying
                     .get(&*row.kind)
                     .is_some_and(|held| held.contains(session))
             })
         };
         let mut kept: Vec<ScanRow> = Vec::with_capacity(rows.len());
-        for (row, inside) in rows.into_iter().zip(inside_rows) {
-            if !retain(&row) {
-                continue;
-            }
-            if inside || knows(&row) {
+        for row in rows {
+            if retain(&row) && keeps(self, &row) {
                 kept.push(row);
             }
         }
         let kept_hours = kept.len();
-        for (row, inside) in incoming_rows.into_iter().zip(inside_incoming) {
-            if inside || knows(&row) {
+        for row in incoming_rows {
+            if keeps(self, &row) {
                 kept.push(row);
             }
         }
