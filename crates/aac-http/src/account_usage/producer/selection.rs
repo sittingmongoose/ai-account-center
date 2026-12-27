@@ -865,8 +865,8 @@ impl Producer {
 #[cfg(test)]
 mod tests {
     use super::{
-        Copies, FoundAccount, Keyed, Lists, UsageIdentity, bound_selectors, one_row_per_identity,
-        pinned_sources, rebind, settle_unread,
+        Copies, FoundAccount, Keyed, Lists, UsageHost, UsageIdentity, bound_selectors,
+        one_row_per_identity, pinned_sources, rebind, settle_unread, the_list,
     };
     use crate::account_usage::coordinator::{Discovered, Gap};
     use crate::account_usage::sources::{Credential, Source};
@@ -1039,6 +1039,57 @@ mod tests {
             }),
             row: json!({ "id": id }),
         }
+    }
+
+    fn computer(name: &str) -> UsageHost {
+        UsageHost {
+            host: name.to_owned(),
+            platform: "ubuntu".to_owned(),
+            ssh_host: None,
+        }
+    }
+
+    #[test]
+    fn a_named_key_that_cannot_be_read_here_still_binds_the_account_that_holds_it() {
+        let unread = [Gap {
+            host: "b".to_owned(),
+            selector: "aac-key:2e034ec2".to_owned(),
+            named_only: true,
+        }];
+        let settled = settle_unread(
+            vec![found("a", false), found("b", false)],
+            &unread,
+            |selector| (selector == "aac-key:2e034ec2").then(|| identity("a")),
+        );
+        assert_eq!(
+            settled,
+            [found("a", true), found("b", false)],
+            "the key is saved by name on that computer, so its account is not read a second time"
+        );
+    }
+
+    #[test]
+    fn a_named_only_gap_never_keeps_a_remembered_account() {
+        let here = computer("a");
+        let mut remembered = found("a", false);
+        remembered.selector = "aac-key:2e034ec2".to_owned();
+        let gaps = [Gap {
+            host: here.key(),
+            selector: "aac-key:2e034ec2".to_owned(),
+            named_only: true,
+        }];
+        let (list, _) = the_list(
+            Vec::new(),
+            Vec::new(),
+            vec![remembered],
+            vec![here],
+            &gaps,
+            "opencode-go:usage",
+        );
+        assert!(
+            list.is_empty(),
+            "a computer asked only for a named key lists nothing for this entry"
+        );
     }
 
     fn ids(rows: Vec<serde_json::Value>) -> Vec<String> {
