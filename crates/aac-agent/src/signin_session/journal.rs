@@ -791,8 +791,8 @@ mod tests {
             "a job held for {held:?} still recorded the cancel: {answer:?}"
         );
         assert!(
-            waited >= CANCEL_WITHIN,
-            "the cancel gave up after {waited:?}, before its own limit of {CANCEL_WITHIN:?}"
+            waited >= std::time::Duration::from_millis(5000),
+            "the cancel gave up after {waited:?}, before its own limit of five seconds"
         );
     }
 
