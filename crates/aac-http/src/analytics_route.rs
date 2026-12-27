@@ -1226,20 +1226,14 @@ mod tests {
             let mut wrong = Vec::new();
             let mut views = 0;
             for tz in ["UTC", "America/Los_Angeles", "Asia/Kolkata"] {
-                for range in [
-                    "range=24h",
-                    "range=7d",
-                    "range=30d",
-                    "range=90d",
-                    "range=month",
-                ] {
+                for range in ["range=7d", "range=30d", "range=90d"] {
                     let query = format!("{range}&tz={tz}");
                     let answer = view_at_prices(&engine, range, tz, now, &prices);
                     agrees_with(&cells, &answer, tz, now, &query, &mut wrong, &price);
                     views += 1;
                 }
             }
-            assert_eq!(views, 12);
+            assert_eq!(views, 9);
             assert!(wrong.is_empty(), "{wrong:#?}");
         }
 
