@@ -1219,7 +1219,14 @@ mod tests {
             let unit = [1.0, 5.0, 0.0, 0.05];
             let mut prices = Map::new();
             for cell in &cells {
-                for held in [cell.by.1, cell.by.0] {
+                for held in [
+                    cell.by.1,
+                    cell.by.0,
+                    "",
+                    "antigravity",
+                    "google",
+                    "google-antigravity",
+                ] {
                     prices.insert(
                         format!("{}\0{held}", cell.model),
                         json!({
