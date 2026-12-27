@@ -43,14 +43,18 @@ fn partial_hosts_note(f: &Value) -> String {
     }
 }
 
-pub fn job_error_text(job: &Value) -> String {
-    let code = job
-        .get("error")
+pub fn job_error_code(job: &Value) -> String {
+    job.get("error")
         .map(|error| text(error, "code"))
-        .unwrap_or_default();
+        .unwrap_or_default()
+        .to_owned()
+}
+
+pub fn job_error_text(job: &Value) -> String {
+    let code = job_error_code(job);
     let provider = text(job, "provider");
     let label = provider_label(provider);
-    match code {
+    match code.as_str() {
         "tool_missing" => format!(
             "The {label} command-line tool is not installed on the dashboard computer."
         ),
@@ -65,7 +69,8 @@ pub fn job_error_text(job: &Value) -> String {
         "computer_unreachable" | "codex_missing" | "instance_missing" | "logins_unreadable"
         | "agent_outdated" | "install_unconfirmed" | "agy_missing" | "account_unconfirmed"
         | "agy_logins_unreadable" | "saved_copy_not_updated" | "live_login_not_updated"
-        | "end_unconfirmed" | "sign_in_unconfirmed" => job
+        | "end_unconfirmed"
+        | "sign_in_unconfirmed" => job
             .get("error")
             .map(|error| text(error, "message"))
             .unwrap_or_default()
@@ -392,15 +397,18 @@ pub fn flow_view(
             }
             if matches!(state, "failed" | "expired" | "cancelled") {
                 v.cur = if again { 0 } else { 1 };
-                v.title = if state == "cancelled" {
-                    "Sign-in cancelled".into()
-                } else {
-                    "The sign-in did not finish".into()
+                v.title = match (state, job.map(job_error_code).as_deref()) {
+                    ("cancelled", Some("end_unconfirmed")) => "The sign-in was closed here".into(),
+                    ("cancelled", _) => "Sign-in cancelled".into(),
+                    _ => "The sign-in did not finish".into(),
                 };
-                v.error = if state == "cancelled" {
+                let said = job.map(job_error_text).unwrap_or_default();
+                v.error = if !said.is_empty() {
+                    said
+                } else if state == "cancelled" {
                     "Nothing was saved.".into()
                 } else {
-                    job.map(job_error_text).unwrap_or_default()
+                    String::new()
                 };
                 v.actions = vec![
                     styled(btn("flow-retry", provider, "Start again"), "primary"),
@@ -1873,6 +1881,36 @@ mod tests {
             body(json!({"state":"succeeded"})),
             "fresh@example.test refreshes on the next cycle."
         );
+    }
+
+    fn r3_what_the_panel_says(state: &str) -> String {
+        let shown = json!({"type":"job-add","step":"job","serial":3,"job":{
+            "id":"j1","kind":"device-code","state":state,"provider":"codex",
+            "error":{"code":"end_unconfirmed",
+                "message":"AAC can't tell whether it still runs; it was not ended."}}});
+        flow_view(
+            "codex",
+            Some(&shown),
+            &ctx(),
+            &clock(1_763_121_600_000.0),
+            "",
+            &Value::Null,
+        )
+        .error
+    }
+
+    #[test]
+    fn r3_s4_fault_the_panel_says_a_record_was_closed_and_not_ended() {
+        let said = r3_what_the_panel_says("cancelled");
+        assert!(
+            said.contains("it was not ended"),
+            "R3 S4: the agent closes such a record as cancelled, and the panel says {said:?}"
+        );
+    }
+
+    #[test]
+    fn r3_s4_neighbour_the_same_words_on_a_failed_sign_in_are_shown() {
+        assert!(r3_what_the_panel_says("failed").contains("it was not ended"));
     }
 
     #[test]

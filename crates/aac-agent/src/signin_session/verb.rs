@@ -504,10 +504,6 @@ fn linux_children(_pid: u32) -> Vec<u32> {
     Vec::new()
 }
 
-fn holds_the_provider(entry: &Entry) -> bool {
-    entry.holder() == Whereabouts::TheProgram
-}
-
 /// Run one interactive session, journaling every state change and forwarding each job
 /// snapshot on `progress`. Returns the terminal value and whether a cancel/transport stop
 /// ended it (the protocol then emits `cancelled`).
@@ -526,7 +522,8 @@ pub async fn run_session(
 
     let running = journal.running(now);
     if let Some(same) = running.iter().find(|entry| {
-        entry.job["provider"].as_str() == Some(spec.provider.as_str()) && holds_the_provider(entry)
+        entry.job["provider"].as_str() == Some(spec.provider.as_str())
+            && entry.holder() == Whereabouts::TheProgram
     }) {
         return Ok((
             json!({"conflict": {"code": "job_running", "jobId": same.job["id"]}}),

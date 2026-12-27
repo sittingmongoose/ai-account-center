@@ -908,6 +908,22 @@ pub(super) mod tests {
     }
 
     #[tokio::test]
+    async fn a_row_that_says_sign_in_again_is_not_read_from_the_computer_a_second_time() {
+        let (_dir, root) = fixture_root();
+        let computers = Computers::new(
+            &root,
+            signed_in(identity_key(EMAIL, SUBJECT), now_ms(), 37.0),
+        );
+        let first = computers.shown(quota_row("needs_sign_in", None, 0.0)).await;
+        let second = computers.shown(first.clone()).await;
+        assert_eq!(second["status"], "needs_sign_in", "{second}");
+        assert!(
+            computers.calls().is_empty(),
+            "the second reading starts agy nowhere: {second}"
+        );
+    }
+
+    #[tokio::test]
     async fn a_t3_sign_in_for_another_google_account_is_never_read() {
         let (_dir, root) = fixture_root();
         let computers = Computers::new(

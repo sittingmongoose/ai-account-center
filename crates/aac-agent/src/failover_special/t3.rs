@@ -135,6 +135,14 @@ struct Proof {
 }
 
 fn logins(home: &Path, tracker: &mut ReadTracker) -> Vec<Login> {
+    logins_noting_agys_login(home, tracker, false)
+}
+
+fn logins_noting_agys_login(
+    home: &Path,
+    tracker: &mut ReadTracker,
+    note_agys_login: bool,
+) -> Vec<Login> {
     let mut found = Vec::new();
     let mut folders = match strict_path(home, Path::new(HOMES)) {
         Ok(directory) => match fs::read_dir(&directory) {
@@ -188,15 +196,21 @@ fn logins(home: &Path, tracker: &mut ReadTracker) -> Vec<Login> {
             Err(StrictErr::Failed) => tracker.record_failure(),
         }
     }
-    if found.len() < MAX_LOGINS
-        && let Ok(raw) = strict_read(home, Path::new(AGY_NATIVE), 16_384)
-        && let Some(value) = decode_strict_json_object(&raw)
-    {
-        found.push(Login {
-            place: NATIVE_PLACE.to_owned(),
-            raw,
-            value,
-        });
+    if found.len() < MAX_LOGINS {
+        match strict_read(home, Path::new(AGY_NATIVE), 16_384) {
+            Ok(raw) => match decode_strict_json_object(&raw) {
+                Some(value) => found.push(Login {
+                    place: NATIVE_PLACE.to_owned(),
+                    raw,
+                    value,
+                }),
+                None if note_agys_login => tracker.record_failure(),
+                None => {}
+            },
+            Err(StrictErr::Missing) => {}
+            Err(StrictErr::Failed) if note_agys_login => tracker.record_failure(),
+            Err(StrictErr::Failed) => {}
+        }
     }
     found
 }
@@ -565,12 +579,9 @@ pub(super) async fn prove(home: &Path, ccs: &Path, env: &SpecialEnv<'_>) {
     prove_within(home, ccs, env, PROVE_BUDGET).await;
 }
 
-/// The answers this computer keeps: those of T3's own logins and of the credentials the sign-ins
-/// still staged for it, in one list, and whether every one of them could be read. A staged
-/// credential that is half written or cannot be read says the list is not whole.
 fn kept_keys(home: &Path, ccs: &Path) -> (Vec<String>, bool) {
     let mut tracker = ReadTracker::default();
-    let mut keys: Vec<String> = logins(home, &mut tracker)
+    let mut keys: Vec<String> = logins_noting_agys_login(home, &mut tracker, true)
         .iter()
         .filter_map(Login::key)
         .collect();
@@ -751,14 +762,19 @@ pub(super) fn candidates(
         return Vec::new();
     };
     let now_ms = now_unix_secs(env.now_secs) * 1000.0;
+    let refusals = read_refusals(home).unwrap_or_default();
     let mut out = Vec::new();
     for login in found {
         let Some(folder) = login.t3_folder().map(str::to_owned) else {
             continue;
         };
-        let (Some(mut credential), Some(proof)) =
-            (login.credential(), login.proof(&proofs, now_ms))
-        else {
+        let Some(mut credential) = login.credential() else {
+            continue;
+        };
+        let Some(proof) = login.proof(&proofs, now_ms) else {
+            if !refused_recently(&refusals, &login, now_ms) {
+                tracker.note_unconfirmed("t3");
+            }
             continue;
         };
         let (Some(token), Some(identity)) = (
@@ -2154,5 +2170,135 @@ mod tests {
             "an expired token is never sent"
         );
         assert!(listed(&home, &unrenewed).candidates.is_empty());
+    }
+
+    fn r3_env<'a>(google: &'a Google) -> SpecialEnv<'a> {
+        SpecialEnv {
+            now_secs: Some(NOW),
+            identity: Some(google),
+            ..SpecialEnv::default()
+        }
+    }
+
+    async fn r3_a_renewed_token_google_is_silent_about(own: bool) -> InventoryResult {
+        let (_dir, home) = fixture_home();
+        let write = |access: &str| {
+            if own {
+                agys_own_login(&home, access, "refresh-a", LATER)
+            } else {
+                sign_in(&home, access, "refresh-a", LATER)
+            }
+        };
+        write("access-a");
+        let google = Google::new(vec![(
+            "access-a",
+            person("1234", "person@example.com", true),
+        )]);
+        assert_eq!(
+            reading_here(&home, &r3_env(&google)).await.candidates.len(),
+            1
+        );
+        write("access-b");
+        let silent = Google::new(Vec::new());
+        reading_here(&home, &r3_env(&silent)).await
+    }
+
+    #[tokio::test]
+    async fn r3_s2_fault_a_t3_login_google_is_silent_about_is_said_to_be_unknown() {
+        let found = r3_a_renewed_token_google_is_silent_about(false).await;
+        assert!(found.candidates.is_empty());
+        assert_eq!(
+            found.unconfirmed_selectors,
+            ["t3"],
+            "R3 S2: T3 renewed its token, Google was silent, and the agent says nothing about the login: {found:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn r3_s2_neighbour_agys_own_login_google_is_silent_about_is_said() {
+        let found = r3_a_renewed_token_google_is_silent_about(true).await;
+        assert!(found.candidates.is_empty());
+        assert_eq!(found.unconfirmed_selectors, ["discover"]);
+    }
+    #[tokio::test]
+    async fn r3_s2_fault_of_two_t3_logins_one_is_silent_and_said_to_be_unknown() {
+        let (_dir, home) = fixture_home();
+        sign_in(&home, "access-a", "refresh-a", LATER);
+        let answered = Google::new(vec![(
+            "access-a",
+            person("1234", "person@example.com", true),
+        )]);
+        assert_eq!(
+            reading_here(&home, &r3_env(&answered))
+                .await
+                .candidates
+                .len(),
+            1
+        );
+        sign_in_at(
+            &home,
+            "5b0a4c1e5b0a4c1e5b0a4c1e5b0a4c1e5b0a4c1e5b0a4c1e5b0a4c1e5b0a4c1e",
+            Some("other@example.com"),
+            "access-b",
+            "refresh-b",
+            LATER,
+        );
+        let found = reading_here(&home, &r3_env(&Google::new(Vec::new()))).await;
+        assert_eq!(
+            found.candidates.len(),
+            1,
+            "the login Google answered about keeps its answer: {found:?}"
+        );
+        assert_eq!(
+            found.unconfirmed_selectors,
+            ["t3"],
+            "R3 S2: Google was silent about the second login and the agent says nothing about it: {found:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn r3_l1_fault_a_login_that_comes_back_keeps_its_answer() {
+        let (_dir, home) = fixture_home();
+        let native = agys_own_login(&home, "access-own", "refresh-own", LATER);
+        let answered = Google::new(vec![(
+            "access-own",
+            person("1234", "person@example.com", true),
+        )]);
+        assert_eq!(
+            reading_here(&home, &r3_env(&answered))
+                .await
+                .candidates
+                .len(),
+            1
+        );
+        fs::set_permissions(&native, fs::Permissions::from_mode(0o000)).expect("unreadable");
+        assert!(
+            reading_here(&home, &r3_env(&Google::new(Vec::new())))
+                .await
+                .candidates
+                .is_empty(),
+            "a login that cannot be read is no account"
+        );
+        fs::set_permissions(&native, fs::Permissions::from_mode(0o600)).expect("readable");
+        let back = reading_here(&home, &r3_env(&Google::new(Vec::new()))).await;
+        assert_eq!(
+            back.candidates.len(),
+            1,
+            "R3 L1: a login that comes back is asked about again, its answer was thrown away: {back:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn r3_s2_neighbour_a_refused_login_is_no_gap() {
+        let (_dir, home) = fixture_home();
+        let file = sign_in(&home, "access-a", "refresh-a", LATER);
+        let raw = fs::read(&file).expect("sign-in");
+        refuse(&home, FOLDER, "refresh-a", &raw, (NOW - 60.0) * 1000.0);
+        let found = reading_here(&home, &r3_env(&Google::new(Vec::new()))).await;
+        assert!(found.candidates.is_empty());
+        assert!(
+            found.unconfirmed_selectors.is_empty(),
+            "a refused login is a definite no, not a gap: {found:?}"
+        );
     }
 }

@@ -225,61 +225,110 @@ impl Jobs {
     }
 
     async fn cancel(&self, native: &NativeOwners, id: String, secure: bool) -> Reply {
-        let ended_before_starting = {
-            let Ok(mut jobs) = self.0.lock() else {
-                return unknown();
-            };
-            let Some(record) = jobs.get_mut(&id).and_then(Option::as_mut) else {
-                return unknown();
-            };
-            if finished(&record.job.state) {
-                return answer(record.job.clone(), secure);
-            }
-            if !record.started {
-                record.stop_requested = true;
-                record.job = cancelled(record.job.clone());
-                record.finished_at = Some(now());
-                Some(record.job.clone())
-            } else {
-                None
-            }
-        };
-        if let Some(job) = ended_before_starting {
-            self.2.notify_waiters();
-            native.events.publish(DashboardEvent::SigninJob {
-                job: Box::new(job.clone()),
-            });
-            return answer(job, secure);
+        enum Road {
+            Answer(Reply),
+            EndedBeforeStarting(Box<DashboardSignInJob>),
+            StopThenWait(bool),
+            NotHere,
         }
-        let first = {
+        let road = {
             let Ok(mut jobs) = self.0.lock() else {
                 return unknown();
             };
-            let Some(record) = jobs.get_mut(&id).and_then(Option::as_mut) else {
-                return unknown();
-            };
-            if finished(&record.job.state) {
-                return answer(record.job.clone(), secure);
-            }
-            let first = !std::mem::replace(&mut record.stop_requested, true);
-            if record.installing || record.committed {
-                return answer(record.job.clone(), secure);
-            }
-            first
-        };
-        if first {
-            let agents = native.agents.clone();
-            let id = id.clone();
-            tokio::spawn(async move {
-                if !control(&agents, &id, json!({"cancel":true}), "cancelled").await {
-                    let _ = journal(&agents, json!({"action":"cancel","jobId":id})).await;
+            match jobs.get_mut(&id).and_then(Option::as_mut) {
+                None => Road::NotHere,
+                Some(record) if finished(&record.job.state) => {
+                    Road::Answer(answer(record.job.clone(), secure))
                 }
-            });
+                Some(record) if !record.started => {
+                    record.stop_requested = true;
+                    record.job = cancelled(record.job.clone());
+                    record.finished_at = Some(now());
+                    Road::EndedBeforeStarting(Box::new(record.job.clone()))
+                }
+                Some(record) => {
+                    let first = !std::mem::replace(&mut record.stop_requested, true);
+                    if record.installing || record.committed {
+                        Road::Answer(answer(record.job.clone(), secure))
+                    } else {
+                        Road::StopThenWait(first)
+                    }
+                }
+            }
+        };
+        match road {
+            Road::Answer(reply) => reply,
+            Road::NotHere => self.cancel_elsewhere(native, &id, secure).await,
+            Road::EndedBeforeStarting(job) => {
+                let job = *job;
+                self.2.notify_waiters();
+                native.events.publish(DashboardEvent::SigninJob {
+                    job: Box::new(job.clone()),
+                });
+                answer(job, secure)
+            }
+            Road::StopThenWait(first) => {
+                if first {
+                    let agents = native.agents.clone();
+                    let id = id.clone();
+                    tokio::spawn(async move {
+                        if !control(&agents, &id, json!({"cancel":true}), "cancelled").await {
+                            let _ = journal(&agents, json!({"action":"cancel","jobId":id})).await;
+                        }
+                    });
+                }
+                let ended = tokio::time::timeout(STOP_ANSWER, self.end_of(&id)).await;
+                match ended.unwrap_or_else(|_| self.unconfirmed(native, &id)) {
+                    Some(job) => answer(job, secure),
+                    None => unknown(),
+                }
+            }
         }
-        let ended = tokio::time::timeout(STOP_ANSWER, self.end_of(&id)).await;
-        match ended.unwrap_or_else(|_| self.unconfirmed(native, &id)) {
-            Some(job) => answer(job, secure),
-            None => unknown(),
+    }
+
+    async fn cancel_elsewhere(&self, native: &NativeOwners, id: &str, secure: bool) -> Reply {
+        let known = journal(&native.agents, json!({"action":"get","jobId":id}))
+            .await
+            .as_ref()
+            .and_then(|reply| reply.get("job"))
+            .is_some_and(|job| !job.is_null());
+        if !known {
+            return unknown();
+        }
+        let stopped = control_reply(&native.agents, id, json!({"cancel":true}))
+            .await
+            .filter(|reply| reply["cancelled"] == true)
+            .and_then(|reply| reply.get("job").cloned())
+            .and_then(|job| recovered_job(&job, id));
+        let job = match stopped {
+            Some(job) => Some(job),
+            None => {
+                let ask = journal(&native.agents, json!({"action":"cancel","jobId":id})).await;
+                let closed = ask
+                    .as_ref()
+                    .and_then(|reply| reply.get("job"))
+                    .and_then(|job| recovered_job(job, id));
+                match closed {
+                    Some(job) => Some(job),
+                    None => journal(&native.agents, json!({"action":"get","jobId":id}))
+                        .await
+                        .as_ref()
+                        .and_then(|reply| reply.get("job"))
+                        .and_then(|job| recovered_job(job, id)),
+                }
+            }
+        };
+        match job {
+            Some(job) => {
+                native.events.publish(DashboardEvent::SigninJob {
+                    job: Box::new(job.clone()),
+                });
+                answer(job, secure)
+            }
+            None => super::no_store(response(
+                200,
+                restarted_placeholder(id, storage::iso(now())),
+            )),
         }
     }
 
@@ -403,12 +452,16 @@ async fn journal(agents: &Agents, mut args: Value) -> Option<Value> {
         .await
 }
 
-async fn control(agents: &Agents, id: &str, input: Value, field: &str) -> bool {
+async fn control_reply(agents: &Agents, id: &str, input: Value) -> Option<Value> {
     let reply = agents.control(id, input.to_string().as_bytes()).await;
-    let Ok(bytes) = axum::body::to_bytes(reply.into_body(), 4096).await else {
-        return false;
-    };
-    serde_json::from_slice::<Value>(&bytes).is_ok_and(|reply| reply[field] == true)
+    let bytes = axum::body::to_bytes(reply.into_body(), 4096).await.ok()?;
+    serde_json::from_slice::<Value>(&bytes).ok()
+}
+
+async fn control(agents: &Agents, id: &str, input: Value, field: &str) -> bool {
+    control_reply(agents, id, input)
+        .await
+        .is_some_and(|reply| reply[field] == true)
 }
 
 fn recovered_job(value: &Value, id: &str) -> Option<DashboardSignInJob> {
@@ -895,6 +948,18 @@ case $request in
   printf '{"type":"result","protocol":1,"id":"%s","value":%s}\n' "$call" "$(cat "$answer")"
   exit
   ;;
+*'"verb":"signin-session"'*'"action":"get"'*|*'"verb":"signin-session"'*'"action":"cancel"'*)
+  call=$(printf '%s' "$request" | sed -n 's/.*"id":"\([^"]*\)","deadlineMs".*/\1/p')
+  action=$(printf '%s' "$request" | sed -n 's/.*"action":"\([a-z]*\)".*/\1/p')
+  printf 'signin-session %s\n' "$action" >> "$here/journal-calls"
+  answer="$here/journal-$action"
+  if [ -f "$answer" ]; then
+    printf '{"type":"result","protocol":1,"id":"%s","value":%s}\n' "$call" "$(cat "$answer")"
+  else
+    printf '{"type":"result","protocol":1,"id":"%s","value":{"action":"%s","job":null}}\n' "$call" "$action"
+  fi
+  exit
+  ;;
 *'"action":"start"'*) ;;
 *) exit 1 ;;
 esac
@@ -1082,6 +1147,31 @@ exit 1
                     .unwrap();
                 let job: DashboardSignInJob = serde_json::from_slice(&bytes).unwrap();
                 (job.state, job.error.map(|error| error.code))
+            }
+
+            fn journal_answers(&self, action: &str, value: Value) {
+                std::fs::write(
+                    self.package.path().join(format!("journal-{action}")),
+                    value.to_string(),
+                )
+                .unwrap();
+            }
+
+            fn journal_calls(&self) -> Vec<String> {
+                std::fs::read_to_string(self.package.path().join("journal-calls"))
+                    .unwrap_or_default()
+                    .lines()
+                    .map(str::to_owned)
+                    .collect()
+            }
+
+            async fn cancel_reply(&self, id: &str) -> (u16, Value) {
+                let reply = self.jobs.cancel(&self.native, id.to_owned(), true).await;
+                let status = reply.status().as_u16();
+                let bytes = axum::body::to_bytes(reply.into_body(), 65_536)
+                    .await
+                    .unwrap();
+                (status, serde_json::from_slice(&bytes).unwrap())
             }
 
             async fn cancel_and_words(&self, id: &str) -> (String, String, String) {
@@ -1278,6 +1368,84 @@ exit 1
                 assert_eq!(state(&two), expected, "{tool}, a second cancel");
                 assert_eq!(state(&door.next(&id).await), expected, "{tool}, the event");
             }
+        }
+
+        fn journal_job(id: &str, state: &str) -> Value {
+            json!({
+                "id": id, "provider": "antigravity", "kind": "supervised-cli",
+                "mode": "signin-again", "accountId": null, "profileName": "fixture",
+                "platform": "ubuntu", "state": state, "verification": null, "result": null,
+                "error": null, "startedAt": "2026-12-23T00:00:00.000Z",
+                "updatedAt": "2026-12-23T00:00:00.000Z", "expiresAt": "2026-12-23T00:15:00.000Z"
+            })
+        }
+
+        #[tokio::test(flavor = "multi_thread")]
+        async fn a_cancel_of_a_sign_in_this_dashboard_does_not_hold_is_asked_of_the_journal() {
+            let door = FrontDoor::open();
+            let id = "job_0000000000000001";
+            door.journal_answers(
+                "get",
+                json!({"action":"get","job":journal_job(id, "waiting")}),
+            );
+            door.journal_answers(
+                "cancel",
+                json!({"action":"cancel","job":journal_job(id, "cancelled")}),
+            );
+
+            let (status, job) = door.cancel_reply(id).await;
+
+            assert_eq!(status, 200, "{job}");
+            assert_eq!(job["state"], "cancelled", "{job}");
+            assert_eq!(job["id"], id, "{job}");
+            assert_eq!(
+                door.journal_calls(),
+                ["signin-session get", "signin-session cancel"],
+                "the cancel's own answer is used, so no third read is needed"
+            );
+        }
+
+        #[tokio::test(flavor = "multi_thread")]
+        async fn a_cancel_of_a_sign_in_the_journal_does_not_know_is_unknown() {
+            let door = FrontDoor::open();
+
+            let (status, body) = door.cancel_reply("job_0000000000000002").await;
+
+            assert_eq!(status, 404, "{body}");
+            assert_eq!(body["code"], "unknown_job", "{body}");
+            assert_eq!(door.journal_calls(), ["signin-session get"], "{body}");
+        }
+
+        #[tokio::test(flavor = "multi_thread")]
+        async fn a_cancel_of_a_sign_in_this_dashboard_holds_never_asks_the_journal() {
+            let mut door = FrontDoor::open();
+            std::fs::write(door.package.path().join("confirmed"), "").unwrap();
+            let id = door.start().await;
+            assert_eq!(door.next(&id).await, ("waiting".into(), None));
+
+            assert_eq!(state(&door.cancel(&id).await), CANCELLED);
+            assert!(
+                door.journal_calls().is_empty(),
+                "a sign-in held here is stopped here"
+            );
+        }
+
+        #[tokio::test(flavor = "multi_thread")]
+        async fn a_cancel_of_a_sign_in_that_has_ended_answers_its_end() {
+            let door = FrontDoor::open();
+            let id = "job_0000000000000003";
+            let mut ended = door
+                .codex_instance_flow()
+                .initial(id.to_owned())
+                .expect("a starting job");
+            ended.state = "cancelled".into();
+            door.jobs.observe(ended);
+
+            assert_eq!(state(&door.cancel(id).await), CANCELLED);
+            assert!(
+                door.journal_calls().is_empty(),
+                "an ended sign-in has nothing to ask"
+            );
         }
 
         const PREPARED: &str = r#"{"status":"ok","argv":["/bin/sh","-c","true"]}"#;

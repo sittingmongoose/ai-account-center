@@ -691,7 +691,14 @@ async fn discovered_identities_list_each_stored_key_once() {
         )
         .await
         .expect("readable stores");
-    assert_eq!(partial.unread, ["aac-key:2e034ec2"]);
+    assert_eq!(
+        partial
+            .unread
+            .iter()
+            .map(|gap| gap.selector.as_str())
+            .collect::<Vec<_>>(),
+        ["aac-key:2e034ec2"]
+    );
     {
         let mut fixture = state.lock().expect("fixture state");
         fixture.now += 31_000.0;
@@ -699,7 +706,24 @@ async fn discovered_identities_list_each_stored_key_once() {
             .incomplete
             .insert("ubuntu".to_owned(), vec!["*".to_owned()]);
     }
-    assert_eq!(coordinator.discovered_identities(&target, &[]).await, None);
+    let gap = coordinator
+        .discovered_identities(&target, &[])
+        .await
+        .expect("a gap is an answer of its own, never no answer");
+    assert_eq!(
+        gap.unread
+            .iter()
+            .map(|gap| gap.selector.as_str())
+            .collect::<Vec<_>>(),
+        ["*"],
+        "the whole store is the gap"
+    );
+    assert_eq!(
+        gap.found.len(),
+        3,
+        "what this read found stays, bound or not: {:?}",
+        gap.found
+    );
     assert!(
         state
             .lock()
