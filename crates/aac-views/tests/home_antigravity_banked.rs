@@ -95,3 +95,36 @@ fn a_banked_row_lands_in_the_account_that_holds_it_and_leaves_the_bars_alone() -
     );
     Ok(())
 }
+
+#[test]
+fn the_accounts_own_row_says_how_many_resets_it_holds() -> Result<(), String> {
+    let case = case(CASE);
+    let mut dashboard = case["dashboard"].clone();
+    let account = dashboard["accounts"]
+        .as_array_mut()
+        .ok_or("dashboard.accounts")?
+        .iter_mut()
+        .find(|account| account["id"] == ACCOUNT)
+        .ok_or("the account the fixture keeps")?;
+    account["windows"]
+        .as_array_mut()
+        .ok_or("account windows")?
+        .push(json!({
+            "key": "banked_resets", "kind": "balance", "remaining": 2, "unit": "resets",
+            "claimable": true, "clears": ["gemini-weekly"], "label": "Banked reset",
+            "expiresAt": "2026-11-16T14:47:00Z", "sampledAt": "2026-11-09T14:47:00Z"
+        }));
+    let section = antigravity(&view(&case, dashboard)?);
+    let row = section["rows"]
+        .as_array()
+        .expect("rows")
+        .iter()
+        .find(|row| row["id"] == ACCOUNT)
+        .cloned()
+        .expect("the account row");
+    assert_eq!(
+        row["amountsLine"], "2 banked",
+        "the account's own row does not say how many resets it holds: {row}"
+    );
+    Ok(())
+}

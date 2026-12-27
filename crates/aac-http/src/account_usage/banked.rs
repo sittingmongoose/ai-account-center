@@ -18,6 +18,8 @@ pub(crate) const IDENTITY_KIND: &str = "antigravity-subject";
 pub(crate) const PROVIDER: &str = "antigravity";
 /// One read an hour for each account.
 pub(crate) const DUE_MS: i64 = 3_600_000;
+/// The word a reset without a name of its own carries, so the row reaches `usage.json`.
+const LABEL: &str = "Banked reset";
 
 /// What one read answered, as the agent verb reports it.
 #[derive(Clone, Debug, PartialEq)]
@@ -187,6 +189,18 @@ pub(crate) fn join(record: &mut Value, read: Option<Read>, now_ms: i64) -> bool 
     true
 }
 
+/// The row's own name, or the plain word when Google gave none or gave one `usage.json` cannot
+/// carry: the projection refuses a label that is empty, longer than 80 units or has a control.
+fn label_of(row: &Map<String, Value>) -> String {
+    row.get("label")
+        .and_then(Value::as_str)
+        .filter(|label| {
+            let len: usize = label.chars().map(char::len_utf16).sum();
+            (1..=80).contains(&len) && !label.chars().any(|c| c < '\u{20}' || c == '\u{7f}')
+        })
+        .map_or_else(|| LABEL.to_owned(), str::to_owned)
+}
+
 fn rows_of(slot: &Value, now_ms: i64) -> Vec<Value> {
     let resets = slot
         .get("resets")
@@ -219,9 +233,7 @@ fn rows_of(slot: &Value, now_ms: i64) -> Vec<Value> {
         window.insert("kind".into(), Value::String("balance".into()));
         window.insert("remaining".into(), Value::from(remaining));
         window.insert("unit".into(), Value::String("resets".into()));
-        if let Some(label) = row.get("label").and_then(Value::as_str) {
-            window.insert("label".into(), Value::String(label.to_owned()));
-        }
+        window.insert("label".into(), Value::String(label_of(row)));
         if let Some(buckets) = row.get("buckets").and_then(Value::as_array) {
             window.insert("clears".into(), Value::Array(buckets.clone()));
         }
@@ -424,6 +436,46 @@ mod tests {
         assert_eq!(windows[1]["sampledAt"], iso(READ_AT).expect("iso").as_str());
         assert_eq!(windows[2]["key"], "banked_resets_2");
         assert_eq!(windows[2]["reason"], "usage-below-threshold");
+    }
+
+    #[test]
+    fn a_reset_google_left_unnamed_still_carries_a_word_usage_json_keeps() {
+        let long = "w".repeat(81);
+        let mut record = record("k", &identity());
+        join(
+            &mut record,
+            Some(Read::Ok {
+                resets: json!([
+                    {"resetId": "named", "remaining": 1, "label": "Weekly reset"},
+                    {"resetId": "unnamed", "remaining": 1},
+                    {"resetId": "empty", "remaining": 1, "label": ""},
+                    {"resetId": "too-long", "remaining": 1, "label": long}
+                ])
+                .as_array()
+                .cloned()
+                .unwrap_or_default(),
+                read_at_ms: READ_AT,
+            }),
+            READ_AT,
+        );
+        let mut row = json!({"windows": []});
+        assert!(put(&mut row, carried(Some(&record)).as_ref(), READ_AT));
+        let labels: Vec<&str> = row["windows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|window| window["label"].as_str())
+            .collect();
+        assert_eq!(
+            labels,
+            [
+                "Weekly reset",
+                "Banked reset",
+                "Banked reset",
+                "Banked reset"
+            ],
+            "a row without a label of its own is dropped from usage.json: {row}"
+        );
     }
 
     #[test]

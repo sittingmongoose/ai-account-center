@@ -731,8 +731,52 @@ pub(super) mod tests {
         assert_eq!(computers.calls(), SEARCH);
     }
 
+    fn usage_json_of(shown: &Value, now: i64) -> Value {
+        let writes = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&writes);
+        let deps = aac_snapshot::Deps {
+            settings: Arc::new(|| {
+                Some(aac_snapshot::SnapshotSettings {
+                    directory: "/share/aac-usage".into(),
+                    locations: Vec::new(),
+                })
+            }),
+            write: Arc::new(move |_directory, name, body| {
+                sink.lock()
+                    .expect("writes")
+                    .push((name.to_owned(), body.to_owned()));
+                Ok(())
+            }),
+            is_directory: Arc::new(|_| Ok(true)),
+            refresh_seconds: Arc::new(|| 60.0),
+            sync_client: Arc::new(|_| Ok(())),
+            sign_in: Arc::new(|| Ok(Vec::new())),
+            sign_in_renewal: Arc::new(|| None),
+            login_attention: Arc::new(|_| None),
+            rollup_write: Arc::new(|_, _, _| Ok(())),
+            now_ms: Arc::new(move || now),
+            hostname: Arc::new(|| "fixture".into()),
+            log: Arc::new(|_, _| {}),
+        };
+        let publisher = aac_snapshot::SnapshotPublisher::new(deps);
+        let event = aac_snapshot::SampleEvent {
+            accounts: vec![shown.clone()],
+            history: None,
+            sampled_at: now,
+            long_burn: None,
+        };
+        assert!(publisher.publish(&event), "the pass wrote nothing");
+        let writes = writes.lock().expect("writes");
+        let body = writes
+            .iter()
+            .find(|(name, _)| name == aac_snapshot::SNAPSHOT_JSON)
+            .map(|(_, body)| body.clone())
+            .expect("usage.json");
+        serde_json::from_str(&body).expect("usage.json text")
+    }
+
     #[tokio::test]
-    async fn the_hosts_own_answer_travels_to_the_served_row_and_holds_for_the_hour() {
+    async fn the_hosts_own_answer_travels_to_the_served_row_and_to_usage_json_and_holds_for_the_hour() {
         let (_dir, root) = fixture_root();
         let home = root.join("home");
         std::fs::create_dir_all(&home).expect("fixture home");
@@ -810,6 +854,26 @@ pub(super) mod tests {
             shown["windows"][1]["sampledAt"],
             iso(read_at),
             "the row carries the list's own time"
+        );
+        let published = usage_json_of(&shown, read_at + 60_000);
+        let served = published["accounts"]
+            .as_array()
+            .and_then(|accounts| accounts.first())
+            .expect("the account in usage.json");
+        let rows: Vec<&Value> = served["windows"]
+            .as_array()
+            .expect("windows in usage.json")
+            .iter()
+            .filter(|window| window["key"] == "banked_resets")
+            .collect();
+        assert_eq!(rows.len(), 1, "usage.json lost the list: {published}");
+        assert_eq!(rows[0]["kind"], "balance", "{published}");
+        assert_eq!(rows[0]["remaining"], 2, "{published}");
+        assert_eq!(rows[0]["unit"], "resets", "{published}");
+        assert_eq!(rows[0]["label"], "Banked reset", "{published}");
+        assert!(
+            rows[0]["expiresAt"].as_str().is_some(),
+            "usage.json lost the entry's own expiry: {published}"
         );
 
         for round in 2..60 {

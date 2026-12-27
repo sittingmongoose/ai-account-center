@@ -5,7 +5,7 @@
 //! sentences and label/value pairs the Details panel draws. The clock and the zone are the injected ones [`Ctx`]
 //! carries, so every group is testable off the browser. The view composer that draws them is PORT row 32.
 
-use super::windows::{Win, clears_text, status_word};
+use super::windows::{Win, clears_text, clears_text_by, status_word};
 use super::{Acc, Ctx};
 use crate::js::*;
 use serde_json::{Map, Value};
@@ -109,8 +109,24 @@ fn expires(v: Option<&Value>) -> R<Option<f64>> {
 }
 
 fn refill_words(w: &Win) -> R<String> {
-    let words = clears_text(w)?;
-    let words = words.strip_prefix("refills ").unwrap_or(&words);
+    finish_refill_words(&clears_text(w)?)
+}
+
+/// The same words for a reset, with each bucket named by the limit this account carries under
+/// that key; a bucket the account does not carry keeps Google's words.
+fn refill_words_by_key(w: &Win, windows: &[Win]) -> R<String> {
+    let words = clears_text_by(w, |id| {
+        windows
+            .iter()
+            .find(|other| other.key() == Some(id))
+            .map(|other| text(other.get("label")))
+            .filter(|label| !label.is_empty())
+    })?;
+    finish_refill_words(&words)
+}
+
+fn finish_refill_words(words: &str) -> R<String> {
+    let words = words.strip_prefix("refills ").unwrap_or(words);
     if words.is_empty() {
         return Ok(String::new());
     }
@@ -170,7 +186,11 @@ pub fn reset_rows_of(account: Acc, windows: &[Win]) -> R<Vec<ResetRow>> {
             if left == 0 {
                 continue;
             }
-            let granted = refill_words(w)?;
+            let granted = if provider == "antigravity" {
+                refill_words_by_key(w, windows)?
+            } else {
+                refill_words(w)?
+            };
             rows.push(ResetRow {
                 key: format!("{id}|{key}"),
                 refills: if granted.is_empty() {
@@ -1032,6 +1052,21 @@ mod tests {
         assert!(
             !is_reset_window(acc(&account), &wins(&account)[2]),
             "a meter is not a reset"
+        );
+    }
+
+    #[test]
+    fn an_antigravity_reset_names_the_limits_this_account_carries() {
+        let account = json!({"id":"antigravity:c","provider":"antigravity","windows":[
+          {"key":"banked_resets","kind":"balance","remaining":2,"unit":"resets","claimable":true,
+           "clears":["gemini-weekly","3p-5h"]},
+          {"key":"gemini-weekly","label":"Gemini Models · Weekly","kind":"rate_limit","usedPercent":32.0}
+        ]});
+        let rows = reset_rows_of(acc(&account), &wins(&account)).expect("rows");
+        assert_eq!(
+            rows[0].refills, "Gemini Models · Weekly, 3p 5h",
+            "the refill words are not this account's own names: {}",
+            rows[0].refills
         );
     }
 
