@@ -4899,4 +4899,205 @@ for line in sys.stdin:
             "the account moved to agy's own login, so its own store no longer names it: {ids:?}"
         );
     }
+
+    #[tokio::test]
+    async fn lead_a_the_copys_own_account_gets_no_second_row_when_its_folder_cannot_be_listed() {
+        for gap in ["antigravity-profile:work", "antigravity-profile:*", "*"] {
+            let (page, _kept) = AgyPage::new(
+                &[(AGY_COPY, AGY_EMAIL, AGY_SUBJECT)],
+                vec![agy_account(AGY_EMAIL, AGY_SUBJECT, &["t3"])],
+                &[gap],
+                AGY_EMAIL,
+            );
+            let ids = antigravity_ids(&page.rows().await);
+            println!("LEAD-A gap {gap} ids {ids:?}");
+            assert!(
+                !ids.contains(&digest_id(AGY_EMAIL, AGY_SUBJECT)),
+                "LEAD A: gap {gap}: the saved copy's account has a second row: {ids:?}"
+            );
+        }
+    }
+
+    struct LeadTwoComputers {
+        here: Vec<&'static str>,
+        mac_answers: bool,
+        ubuntu_answers: bool,
+        now: i64,
+    }
+
+    impl crate::account_usage::coordinator::FailoverDeps for LeadTwoComputers {
+        fn transport<'a>(
+            &'a self,
+            host: &'a crate::account_usage::coordinator::UsageHost,
+            request: &'a Value,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Value, ()>> + Send + 'a>>
+        {
+            Box::pin(async move {
+                let mac = host.platform == "mac";
+                if (mac && !self.mac_answers) || (!mac && !self.ubuntu_answers) {
+                    return Err(());
+                }
+                let stored = |selector: &str, key: &str| {
+                    json!({
+                        "locator":aac_core::sha256_hex(format!("{selector}{key}").as_bytes()),
+                        "selectors":[selector], "revision":"2".repeat(64),
+                        "identity":{"kind":"opencode-go-credential","key":key.repeat(64)}
+                    })
+                };
+                if request["action"] == "inventory" {
+                    let candidates: Vec<Value> = if mac {
+                        vec![stored("aac-key:2e034ec2", "d")]
+                    } else {
+                        self.here
+                            .iter()
+                            .map(|key| stored("discover", key))
+                            .collect()
+                    };
+                    return Ok(json!({"version":1,"action":"inventory","candidates":candidates}));
+                }
+                let at = aac_num::ecma::to_iso_string(self.now).expect("iso");
+                Ok(json!({
+                    "version":1,"action":"collect","candidate":request["candidate"],
+                    "failureCode":null,
+                    "sample":{"status":"ok","sampledAt":at,"fetchedAt":at,
+                        "windows":[{"key":"weekly","label":"Weekly","usedPercent":12}]}
+                }))
+            })
+        }
+
+        fn hosts<'a>(
+            &'a self,
+        ) -> std::pin::Pin<
+            Box<
+                dyn std::future::Future<Output = Vec<crate::account_usage::coordinator::UsageHost>>
+                    + Send
+                    + 'a,
+            >,
+        > {
+            Box::pin(async { Vec::new() })
+        }
+
+        fn now(&self) -> f64 {
+            self.now as f64
+        }
+    }
+
+    async fn lead_after(
+        mac_answers: bool,
+        ubuntu_answers: bool,
+        here: Vec<&'static str>,
+    ) -> Vec<String> {
+        let dir = tempfile::tempdir().expect("fixture root");
+        let root = fs::canonicalize(dir.path()).expect("canonical root");
+        set_mode(&root, 0o700);
+        let entry = |id: &str, platform: &str, ssh: Value, credential: Value| {
+            json!({"id":id,"provider":"opencode-go","platform":platform,"sshHost":ssh,
+                "label":"OpenCode Go","credential":credential,"createdAt":null,"createdBy":null})
+        };
+        private_bytes(
+            &root.join("account-usage-accounts.json"),
+            &serde_json::to_vec(&json!({"version":2,"accounts":[
+                entry("opencode-go:usage", "ubuntu", Value::Null, json!({"kind":"discover"})),
+                entry("opencode-go:acct:2e034ec2", "mac", json!("fixture-mac"),
+                    json!({"kind":"aac-key","keyId":"2e034ec2"}))
+            ]}))
+            .expect("registry"),
+        );
+        private_bytes(
+            &root.join("computers.json"),
+            br#"{"ubuntu": {"label":"This computer", "os":"linux"}}"#,
+        );
+        let mut last = Vec::new();
+        for (step, deps) in [
+            LeadTwoComputers {
+                here: vec!["a", "b"],
+                mac_answers: true,
+                ubuntu_answers: true,
+                now: AGY_NOW as i64,
+            },
+            LeadTwoComputers {
+                here,
+                mac_answers,
+                ubuntu_answers,
+                now: AGY_NOW as i64 + 60_000,
+            },
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let coordinator = crate::account_usage::coordinator::FailoverCoordinator::new(
+                Arc::new(deps),
+                collection_owners(),
+            );
+            let rows = codex_fallback_producer(&root)
+                .with_home(None)
+                .with_failover(Arc::new(coordinator))
+                .collect(CompanionInputs::default())
+                .await
+                .expect("collect")
+                .remove(0)
+                .dashboard["accounts"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default();
+            last = rows
+                .iter()
+                .filter(|row| row["provider"] == "opencode-go")
+                .filter_map(|row| row["id"].as_str().map(str::to_owned))
+                .collect();
+            println!("LEAD-B step {step} mac {mac_answers} ubuntu {ubuntu_answers} ids {last:?}");
+        }
+        last
+    }
+
+    #[tokio::test]
+    async fn lead_b_a_key_removed_here_leaves_the_page_while_another_computer_sleeps() {
+        let ids = lead_after(false, true, vec!["a"]).await;
+        assert!(
+            !ids.contains(&"opencode-go:usage:bbbbbbbb".to_owned()),
+            "LEAD B: this computer was read whole and no longer lists the key, the page shows {ids:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn lead_b_neighbour_both_computers_answer() {
+        let ids = lead_after(true, true, vec!["a"]).await;
+        assert!(
+            !ids.contains(&"opencode-go:usage:bbbbbbbb".to_owned()),
+            "{ids:?}"
+        );
+        assert!(
+            ids.contains(&"opencode-go:usage:aaaaaaaa".to_owned()),
+            "{ids:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn lead_b_neighbour_this_computer_sleeps() {
+        let ids = lead_after(true, false, vec!["a"]).await;
+        assert!(
+            ids.contains(&"opencode-go:usage:bbbbbbbb".to_owned()),
+            "{ids:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn lead_c_the_entrys_own_row_stays_beside_another_account_when_its_login_is_a_gap() {
+        let (page, _kept) = AgyPage::new(
+            &[],
+            vec![agy_account(AGY_OTHER_EMAIL, AGY_OTHER_SUBJECT, &["t3"])],
+            &["discover"],
+            AGY_OTHER_EMAIL,
+        );
+        let ids = antigravity_ids(&page.rows().await);
+        println!("LEAD-C ids {ids:?}");
+        assert!(
+            ids.contains(&digest_id(AGY_OTHER_EMAIL, AGY_OTHER_SUBJECT)),
+            "{ids:?}"
+        );
+        assert!(
+            ids.contains(&"antigravity:usage".to_owned()),
+            "LEAD C: agy's own login could not be read and no row says so: {ids:?}"
+        );
+    }
 }
