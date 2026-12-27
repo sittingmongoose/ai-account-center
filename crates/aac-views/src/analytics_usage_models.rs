@@ -2111,7 +2111,7 @@ mod card_tests {
         }
     }
 
-    mod rev3 {
+    mod the_cards_words {
         use super::*;
 
         const NO_LIST: &str = "CCS lists no rate for this model";

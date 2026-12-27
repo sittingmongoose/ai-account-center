@@ -1213,7 +1213,7 @@ mod tests {
         assert_eq!(costs, [json!(2.0), json!(2.0), json!(0.0)]);
     }
 
-    mod rev3 {
+    mod sessions_over_a_change {
         use super::*;
 
         const DAY: i64 = 24 * HOUR;

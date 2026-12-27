@@ -889,7 +889,7 @@ mod tests {
         assert_eq!(done["activity"]["refreshing"], json!(false));
     }
 
-    mod rev3 {
+    mod the_price_over_a_change {
         use super::*;
 
         const M: u64 = 1_000_000;
