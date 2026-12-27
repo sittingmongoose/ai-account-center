@@ -3709,22 +3709,21 @@ impl Window {
                     .is_some_and(|held| held.contains(session))
             })
         };
-        let mut kept: Vec<ScanRow> = Vec::with_capacity(rows.len());
+        let mut rows: Vec<ScanRow> = Vec::with_capacity(rows.len());
         for (row, inside) in rows.into_iter().zip(inside_rows) {
             if !retain(&row) {
                 continue;
             }
             if inside || knows(&row) {
-                kept.push(row);
+                rows.push(row);
             }
         }
-        let kept_hours = kept.len();
+        let kept_hours = rows.len();
         for (row, inside) in incoming_rows.into_iter().zip(inside_incoming) {
             if inside || knows(&row) {
-                kept.push(row);
+                rows.push(row);
             }
         }
-        let rows = kept;
         let dropped = kept_sessions != held.1 || kept_hours != held.0;
         (rows, srows, dropped)
     }
