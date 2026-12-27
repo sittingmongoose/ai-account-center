@@ -1684,12 +1684,16 @@ usleep(5_000) while -d $dir && !-e $release;
         let home = dir.path().join("home");
         let native = home.join(".gemini/antigravity-cli");
         must(fs::create_dir_all(&native), "create the agy native folder");
-        let written = json!({
-            "access_token": "fixture-access",
-            "refresh_token": "fixture-refresh",
-            "token_type": "Bearer",
-            "expiry": "2026-12-03T10:00:00Z",
-            "expires_in": 3599
+        let written = serde_json::json!({
+            "auth_method": "consumer",
+            "id_token_email": "person@example.com",
+            "token": {
+                "access_token": "fixture-access",
+                "refresh_token": "fixture-refresh",
+                "token_type": "Bearer",
+                "expiry": "2026-12-03T10:00:00Z",
+                "expires_in": 3599
+            }
         });
         must(
             fs::write(native.join("antigravity-oauth-token"), written.to_string()),
