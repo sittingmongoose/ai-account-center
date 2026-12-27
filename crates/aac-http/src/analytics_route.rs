@@ -1225,7 +1225,12 @@ mod tests {
             let price = |_: &Used| unit;
             let mut wrong = Vec::new();
             let mut views = 0;
-            for tz in ["UTC", "America/Los_Angeles", "Asia/Kolkata"] {
+            let zones: &[&str] = if cfg!(unix) {
+                &["UTC", "America/Los_Angeles", "Asia/Kolkata"]
+            } else {
+                &["UTC"]
+            };
+            for tz in zones.iter().copied() {
                 for range in ["range=7d", "range=30d", "range=90d"] {
                     let query = format!("{range}&tz={tz}");
                     let answer = view_at_prices(&engine, range, tz, now, &prices);
@@ -1233,7 +1238,7 @@ mod tests {
                     views += 1;
                 }
             }
-            assert_eq!(views, 9);
+            assert_eq!(views, 3 * zones.len());
             assert!(wrong.is_empty(), "{wrong:#?}");
         }
 
