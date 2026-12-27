@@ -135,6 +135,14 @@ struct Proof {
 }
 
 fn logins(home: &Path, tracker: &mut ReadTracker) -> Vec<Login> {
+    logins_noting_agys_login(home, tracker, false)
+}
+
+fn logins_noting_agys_login(
+    home: &Path,
+    tracker: &mut ReadTracker,
+    note_agys_login: bool,
+) -> Vec<Login> {
     let mut found = Vec::new();
     let mut folders = match strict_path(home, Path::new(HOMES)) {
         Ok(directory) => match fs::read_dir(&directory) {
@@ -188,15 +196,21 @@ fn logins(home: &Path, tracker: &mut ReadTracker) -> Vec<Login> {
             Err(StrictErr::Failed) => tracker.record_failure(),
         }
     }
-    if found.len() < MAX_LOGINS
-        && let Ok(raw) = strict_read(home, Path::new(AGY_NATIVE), 16_384)
-        && let Some(value) = decode_strict_json_object(&raw)
-    {
-        found.push(Login {
-            place: NATIVE_PLACE.to_owned(),
-            raw,
-            value,
-        });
+    if found.len() < MAX_LOGINS {
+        match strict_read(home, Path::new(AGY_NATIVE), 16_384) {
+            Ok(raw) => match decode_strict_json_object(&raw) {
+                Some(value) => found.push(Login {
+                    place: NATIVE_PLACE.to_owned(),
+                    raw,
+                    value,
+                }),
+                None if note_agys_login => tracker.record_failure(),
+                None => {}
+            },
+            Err(StrictErr::Missing) => {}
+            Err(StrictErr::Failed) if note_agys_login => tracker.record_failure(),
+            Err(StrictErr::Failed) => {}
+        }
     }
     found
 }
@@ -567,7 +581,7 @@ pub(super) async fn prove(home: &Path, ccs: &Path, env: &SpecialEnv<'_>) {
 
 fn kept_keys(home: &Path, ccs: &Path) -> (Vec<String>, bool) {
     let mut tracker = ReadTracker::default();
-    let mut keys: Vec<String> = logins(home, &mut tracker)
+    let mut keys: Vec<String> = logins_noting_agys_login(home, &mut tracker, true)
         .iter()
         .filter_map(Login::key)
         .collect();
