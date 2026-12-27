@@ -833,7 +833,7 @@ fn primary_answer(state: &mut State, response: &Value, revision: &str) {
     };
 }
 
-fn selector_unread(selector: &str, gaps: &[String]) -> bool {
+pub(crate) fn selector_unread(selector: &str, gaps: &[String]) -> bool {
     let family = selector
         .split_once(':')
         .map(|(family, _)| format!("{family}:*"))
@@ -1296,7 +1296,12 @@ impl FailoverCoordinator {
             }
         };
         for host in &discover_hosts {
-            let candidates = self.inventory(target, host).await?;
+            let Some(candidates) = self.inventory(target, host).await else {
+                if !unread.contains(&"*".to_owned()) {
+                    unread.push("*".to_owned());
+                }
+                continue;
+            };
             let gaps = self
                 .unread_selectors
                 .lock()
@@ -1304,8 +1309,10 @@ impl FailoverCoordinator {
                 .get(&self.inventory_key(target, host))
                 .cloned()
                 .unwrap_or_default();
-            if gaps.iter().any(|gap| gap == "*" || *gap == source.selector) {
-                return None;
+            if gaps.iter().any(|gap| gap == "*" || *gap == source.selector)
+                && !unread.contains(&source.selector)
+            {
+                unread.push(source.selector.clone());
             }
             collect_unread(&gaps, &mut unread);
             for candidate in &candidates {
@@ -1334,10 +1341,8 @@ impl FailoverCoordinator {
         }
         for host in &extra_bound_hosts {
             let Some(candidates) = self.inventory(target, host).await else {
-                for selector in bound {
-                    if !unread.contains(selector) {
-                        unread.push(selector.clone());
-                    }
+                if !unread.contains(&"*".to_owned()) {
+                    unread.push("*".to_owned());
                 }
                 continue;
             };

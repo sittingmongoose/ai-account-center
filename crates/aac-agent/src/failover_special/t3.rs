@@ -751,14 +751,19 @@ pub(super) fn candidates(
         return Vec::new();
     };
     let now_ms = now_unix_secs(env.now_secs) * 1000.0;
+    let refusals = read_refusals(home).unwrap_or_default();
     let mut out = Vec::new();
     for login in found {
         let Some(folder) = login.t3_folder().map(str::to_owned) else {
             continue;
         };
-        let (Some(mut credential), Some(proof)) =
-            (login.credential(), login.proof(&proofs, now_ms))
-        else {
+        let Some(mut credential) = login.credential() else {
+            continue;
+        };
+        let Some(proof) = login.proof(&proofs, now_ms) else {
+            if !refused_recently(&refusals, &login, now_ms) {
+                tracker.note_unconfirmed("t3");
+            }
             continue;
         };
         let (Some(token), Some(identity)) = (
