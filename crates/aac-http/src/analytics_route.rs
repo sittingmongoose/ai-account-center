@@ -1219,14 +1219,16 @@ mod tests {
             let unit = [1.0, 5.0, 0.0, 0.05];
             let mut prices = Map::new();
             for cell in &cells {
-                prices.insert(
-                    format!("{}\0{}", cell.model, cell.by.1),
-                    json!({
-                        "inputPerMillion": unit[0], "outputPerMillion": unit[1],
-                        "cacheCreationPerMillion": unit[2], "cacheReadPerMillion": unit[3],
-                        "source": "builtin",
-                    }),
-                );
+                for held in [cell.by.1, cell.by.0] {
+                    prices.insert(
+                        format!("{}\0{held}", cell.model),
+                        json!({
+                            "inputPerMillion": unit[0], "outputPerMillion": unit[1],
+                            "cacheCreationPerMillion": unit[2], "cacheReadPerMillion": unit[3],
+                            "source": "builtin",
+                        }),
+                    );
+                }
             }
             let prices = Value::Object(prices);
             let price = |_: &Used| unit;
