@@ -973,6 +973,102 @@ mod tests {
         }
     }
     #[test]
+    fn rev2_an_ordinary_write_waits_out_a_brief_hold() {
+        let dir = private_dir();
+        let journal = Journal::open(dir.path()).unwrap();
+        let id = "job_0123456789abcdef";
+        journal
+            .record(&entry(id, "waiting", std::process::id(), None))
+            .unwrap();
+        let held = rev2_held(dir.path(), id);
+        let releaser = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(150));
+            drop(held);
+        });
+        let started = std::time::Instant::now();
+        let answer = journal.record(&entry(id, "verifying", std::process::id(), None));
+        let waited = started.elapsed();
+        releaser.join().unwrap();
+        println!("REV2 ordinary write beside a brief hold: waited {waited:?} {answer:?}");
+        assert!(
+            answer.is_ok(),
+            "an ordinary write waits out a brief hold, {waited:?}: {answer:?}"
+        );
+        assert_eq!(journal.read(id).unwrap().job["state"], "verifying");
+    }
+
+    #[test]
+    fn rev2_an_ordinary_write_gives_up_after_half_a_second() {
+        let dir = private_dir();
+        let journal = Journal::open(dir.path()).unwrap();
+        let id = "job_0123456789abcdef";
+        journal
+            .record(&entry(id, "waiting", std::process::id(), None))
+            .unwrap();
+        let held = rev2_held(dir.path(), id);
+        let releaser = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(1500));
+            drop(held);
+        });
+        let started = std::time::Instant::now();
+        let answer = journal.record(&entry(id, "verifying", std::process::id(), None));
+        let waited = started.elapsed();
+        releaser.join().unwrap();
+        println!("REV2 ordinary write beside a long hold: waited {waited:?} {answer:?}");
+        assert!(
+            matches!(answer, Err(failure) if failure.cause == Cause::Busy),
+            "an ordinary write gives up busy after its own limit, {waited:?}: {answer:?}"
+        );
+        assert!(
+            waited >= std::time::Duration::from_millis(500)
+                && waited < std::time::Duration::from_millis(1400),
+            "it waits half a second and not the job's own five, it waited {waited:?}"
+        );
+    }
+
+    #[test]
+    fn rev2_a_read_after_the_wait_sees_what_the_holder_wrote() {
+        let dir = private_dir();
+        let journal = Journal::open(dir.path()).unwrap();
+        let id = "job_0123456789abcdef";
+        journal
+            .record(&entry(id, "waiting", std::process::id(), None))
+            .unwrap();
+        let held = rev2_held(dir.path(), id);
+        let mut written = entry(id, "verifying", std::process::id(), None);
+        written.job["state"] = json!("verifying");
+        held.write(&serde_json::to_vec(&written).unwrap()).unwrap();
+        let releaser = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(150));
+            drop(held);
+        });
+        let entry = journal.read(id);
+        releaser.join().unwrap();
+        println!("REV2 read after the hold: {entry:?}");
+        let entry = entry.expect("a read waits for a brief hold and then reads");
+        assert_eq!(entry.job["state"], "verifying");
+    }
+
+    #[test]
+    fn rev2_a_refused_id_is_not_waited_for() {
+        let dir = private_dir();
+        let journal = Journal::open(dir.path()).unwrap();
+        let started = std::time::Instant::now();
+        let cancel = journal.request_cancel("not-a-job-id");
+        let wrote = journal.record(&entry("not-a-job-id", "waiting", std::process::id(), None));
+        let waited = started.elapsed();
+        println!("REV2 a refused id: waited {waited:?} cancel {cancel:?} write {wrote:?}");
+        assert!(matches!(cancel, Ok(None)), "{cancel:?}");
+        assert!(
+            matches!(wrote, Err(failure) if failure.cause == Cause::Refused),
+            "an id that is not a job id is refused, never waited for: {wrote:?}"
+        );
+        assert!(
+            waited < std::time::Duration::from_millis(200),
+            "nothing is waited for here, it took {waited:?}"
+        );
+    }
+    #[test]
     fn cancel_flag_is_recorded() {
         isolated(
             "signin_session::journal::tests::cancel_flag_is_recorded",
