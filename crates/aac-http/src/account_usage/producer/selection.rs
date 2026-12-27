@@ -118,7 +118,7 @@ fn settle_unread(
     unread: &[Gap],
     known: impl Fn(&str) -> Option<UsageIdentity>,
 ) -> Vec<FoundAccount> {
-    for gap in unread.iter().filter(|gap| !gap.named_only) {
+    for gap in unread {
         let Some(identity) = known(&gap.selector) else {
             continue;
         };
