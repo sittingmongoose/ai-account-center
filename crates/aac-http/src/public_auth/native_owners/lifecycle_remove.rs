@@ -82,6 +82,14 @@ fn remove_effects(source: &Source, computer: &str) -> Vec<String> {
             "No stored key is deleted.".to_owned(),
         ];
     }
+    if source.provider == "antigravity" && matches!(source.credential, Credential::Discover) {
+        return vec![
+            format!(
+                "Every Antigravity account found on {computer} that no saved copy holds leaves the page."
+            ),
+            format!("No Antigravity sign-in on {computer} is changed or deleted."),
+        ];
+    }
     vec![
         "The account is no longer read by the dashboard.".to_owned(),
         format!("Its sign-in on {computer} is not changed."),
