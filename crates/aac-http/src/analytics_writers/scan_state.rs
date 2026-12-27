@@ -3639,41 +3639,21 @@ impl Window {
             .collect();
         let kept_sessions = srows.len();
         srows.extend(incoming_srows.into_iter().filter(|row| self.session(row)));
-        let mut leaving = 0;
-        let mut kinds: HashSet<Arc<str>> = HashSet::new();
-        let mut files: HashSet<Arc<str>> = HashSet::new();
-        for row in rows.iter().chain(incoming_rows.iter()) {
-            if self.inside(row) {
-                continue;
-            }
-            leaving += 1;
-            kinds.insert(Arc::clone(&row.kind));
-            files.insert(Arc::clone(&row.file));
-        }
-        if leaving == 0 {
-            let mut rows: Vec<ScanRow> = rows.into_iter().filter(|row| retain(row)).collect();
-            let kept_hours = rows.len();
-            rows.extend(incoming_rows);
-            let dropped = kept_sessions != held.1 || kept_hours != held.0;
-            return (rows, srows, dropped);
-        }
-        let mut staying: HashMap<&str, HashSet<&str>> = HashMap::new();
+        let mut staying: HashMap<Arc<str>, HashSet<Arc<str>>> = HashMap::new();
         for row in &srows {
-            if !kinds.contains(&row.kind) {
-                continue;
-            }
             if let Some(session) = row.session.as_deref().filter(|session| !session.is_empty()) {
-                staying.entry(&row.kind).or_default().insert(session);
+                staying
+                    .entry(Arc::clone(&row.kind))
+                    .or_default()
+                    .insert(Arc::from(session));
             }
         }
-        let only = aac_store::scan_row::only_session_of_file(
-            srows.iter().filter(|row| files.contains(&row.file)),
-        );
+        let only = aac_store::scan_row::only_session_of_file(srows.iter());
         let keeps = |window: &mut Window, row: &ScanRow| {
             window.inside(row)
                 || aac_store::scan_row::session_of_hour(row, &only).is_some_and(|session| {
                     staying
-                        .get(&*row.kind)
+                        .get(&row.kind)
                         .is_some_and(|held| held.contains(session))
                 })
         };
