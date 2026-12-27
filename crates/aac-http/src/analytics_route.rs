@@ -964,17 +964,8 @@ mod tests {
                 &json!({ "reports": reports }).to_string(),
             )
             .expect("ingest");
-            println!("INGEST {ingested}");
-            for report in &reports {
-                println!("REPORT {}", report["tool"]);
-                for row in report["cells"].as_array().into_iter().flatten() {
-                    println!(
-                        "CELL {} {} {}",
-                        row["hour"], row["modelRaw"], row["costUsd"]
-                    );
-                }
-            }
-            assert_eq!(ingested["put"], cells.len(), "{ingested}");
+            assert_eq!(ingested["accepted"], reports.len(), "{ingested}");
+            assert_eq!(ingested["refused"], json!([]), "{ingested}");
             (root, engine)
         }
 
@@ -1351,6 +1342,7 @@ mod tests {
             .unwrap_or_else(|reason| panic!("{range} {tz}: {reason:?}"))
         }
 
+        #[cfg(unix)]
         #[test]
         fn a_change_on_the_day_the_clocks_change_costs_its_hours() {
             let mut wrong = Vec::new();
