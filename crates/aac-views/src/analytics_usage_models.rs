@@ -1206,7 +1206,10 @@ mod card_tests {
         let cost = argon.cost;
         assert_eq!((cost.input, cost.output, cost.cache_read), (8.0, 4.0, 4.0));
         let rate = argon.rate.as_ref().expect("a listed rate");
-        assert!(rate.changed.is_empty(), "one price held for every hour");
+        assert!(
+            rate.days().is_empty(),
+            "the price did not change between these hours"
+        );
         assert_eq!((rate.input, rate.output, rate.cache_read), (4.0, 20.0, 0.2));
         let text = rate_text(argon, &zone);
         assert!(!text.contains("The price changed"), "{text}");
