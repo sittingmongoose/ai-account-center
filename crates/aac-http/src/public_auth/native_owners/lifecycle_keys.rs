@@ -50,6 +50,7 @@ pub(super) enum Failure {
     Registry,
     Write,
     KeyStore,
+    Stopped(aac_core::Cause),
     Duplicate,
     Rejected,
     RollbackPending,
@@ -58,6 +59,14 @@ pub(super) enum Failure {
 }
 
 impl Failure {
+    /// The cause this failure carries, for a line that names it.
+    pub(super) fn cause(self) -> aac_core::Cause {
+        match self {
+            Failure::Stopped(cause) => cause,
+            _ => aac_core::Cause::Refused,
+        }
+    }
+
     fn reply(self) -> Reply {
         use Failure::*;
         match self {
@@ -85,7 +94,7 @@ impl Failure {
                 "Account list could not be read safely.",
             ),
             Write => error(500, "write_failed", "The change could not be saved safely."),
-            KeyStore => error(
+            KeyStore | Stopped(_) => error(
                 500,
                 "key_store_unavailable",
                 "The key could not be stored safely.",
@@ -400,14 +409,7 @@ impl KeyStore<'_> {
             aac_files::wait_while_busy(aac_files::BUSY_WAIT, || {
                 owners.claim(rows, "account-keys", &root, Some(name.as_str()))
             })
-            .map_err(|error| {
-                tracing::warn!(
-                    provider = %provider,
-                    cause = ?error.cause,
-                    "the stored key folder could not be claimed"
-                );
-                Failure::KeyStore
-            })
+            .map_err(|error| Failure::Stopped(error.cause))
         })
         .await
         .map_err(|_| Failure::KeyStore)?
@@ -487,7 +489,7 @@ impl KeyStore<'_> {
                 .local_writer(id)
                 .await?
                 .remove_settings()
-                .map_err(|_| Failure::KeyStore);
+                .map_err(|failure| Failure::Stopped(failure.cause));
         }
         self.remote("delete", id, None).await.map(|_| ())
     }

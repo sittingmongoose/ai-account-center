@@ -458,8 +458,6 @@ pub(super) fn running(native: &NativeOwners, id: &str) -> bool {
     })
 }
 
-/// What stopped a removal: the answer the caller gets, the step a log line can name, and the
-/// cause when one is known.
 struct Failed {
     refusal: Refusal,
     step: &'static str,
@@ -616,12 +614,7 @@ async fn remove_inner(native: &NativeOwners, source: &Source) -> Result<(), Fail
                 Effect::Discard => {
                     if let Some(key) = key {
                         store.delete(key).await.map_err(|failure| {
-                            tracing::warn!(
-                                provider = %source.provider,
-                                reason = ?failure,
-                                "a removed account's stored key was left in place"
-                            );
-                            Failed::because("deleting the stored key", failure)
+                            Failed::because("deleting the stored key", failure.cause())
                         })?;
                     }
                 }
@@ -1116,8 +1109,8 @@ mod tests {
 
         let text = logged_here(&log);
         assert!(
-            text.contains("a removed account's stored key was left in place"),
-            "{text}"
+            !text.contains("a removed account's stored key was left in place"),
+            "the removal writes one line, and that line is not a second one: {text}"
         );
         let of_the_removal: Vec<&str> = text
             .lines()
@@ -1129,8 +1122,8 @@ mod tests {
             "exactly one line of the removal, in its own window: {text}"
         );
         assert!(
-            of_the_removal[0].contains("KeyStore"),
-            "the line names the reason of this road, {text}"
+            of_the_removal[0].contains("Busy"),
+            "the line names what stopped the claim, {text}"
         );
         assert!(!text.contains("52f3251b"), "no key in the log, {text}");
         assert!(

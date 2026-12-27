@@ -269,9 +269,7 @@ fn unknown_account() -> Reply {
 pub(super) enum SaveError {
     Missing,
     Write,
-    /// The account list's lease was held for the whole wait.
     Busy,
-    /// Claiming or writing the account list was stopped, and what stopped it.
     Stopped(aac_core::Cause),
 }
 

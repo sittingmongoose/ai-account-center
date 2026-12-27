@@ -18,8 +18,6 @@ pub const RETENTION_MS: i64 = 10 * 60_000;
 const MAX_ISSUED_IDS: usize = 512;
 const LIST_CAP: usize = 2048;
 const BUSY_WITHIN: std::time::Duration = std::time::Duration::from_millis(500);
-/// A cancel waits out the owner's write for as long as a person waits for it, where an
-/// ordinary write only outlasts another write's brief hold: the flag it sets ends the job.
 const CANCEL_WITHIN: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// One journaled job and the process facts recovery needs.
