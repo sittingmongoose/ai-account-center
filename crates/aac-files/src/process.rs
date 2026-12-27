@@ -504,6 +504,39 @@ fn boot_ms() -> Option<u64> {
 mod tests {
     use super::*;
 
+    fn own_group() -> u32 {
+        let stat = std::fs::read_to_string("/proc/self/stat").expect("this program's stat");
+        let rest = stat.rsplit_once(')').expect("a command name").1;
+        let mut fields = rest.split_whitespace();
+        let _state = fields.next();
+        let _parent = fields.next();
+        fields
+            .next()
+            .and_then(|field| field.parse::<u32>().ok())
+            .expect("this program's group")
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn r3_m6_fault_a_program_that_ended_is_no_group_member() {
+        let group = own_group();
+        let mut child = std::process::Command::new("true")
+            .spawn()
+            .expect("a program that ends at once");
+        let ended = child.id();
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let members = group_members(group).expect("this computer lists its programs");
+        let _ = child.wait();
+        assert!(
+            members.contains(&std::process::id()),
+            "the living program of this group is a member: {members:?}"
+        );
+        assert!(
+            !members.contains(&ended),
+            "R3 M6: a program that has ended is still a group member, so a sign-in's group is never ended: {members:?}"
+        );
+    }
+
     #[test]
     fn machine_identities_normalize_to_lowercase_digits_and_refuse_placeholders() {
         for (raw, expected) in [
