@@ -240,6 +240,7 @@ pub(super) enum RemoveError {
     Running,
     Stale,
     Failed,
+    Stopped(aac_core::Cause),
     RollbackFailed(RemoveRollbackState),
 }
 
@@ -570,7 +571,7 @@ where
             if failure.cause == aac_core::Cause::Busy {
                 RemoveError::Busy
             } else {
-                RemoveError::Failed
+                RemoveError::Stopped(failure.cause)
             }
         })?;
     let mut current = registry(root).map_err(|_| RemoveError::Failed)?;
@@ -598,7 +599,7 @@ where
                 return Err(if failure.cause == aac_core::Cause::Busy {
                     RemoveError::Busy
                 } else {
-                    RemoveError::Failed
+                    RemoveError::Stopped(failure.cause)
                 });
             }
             Err(_) => {
@@ -626,9 +627,9 @@ where
                 };
                 return Err(RemoveError::RollbackFailed(state));
             }
-            return Err(RemoveError::Failed);
+            return Err(RemoveError::Stopped(aac_core::Cause::NotWritable));
         }
-        return Err(RemoveError::Failed);
+        return Err(RemoveError::Stopped(aac_core::Cause::NotWritable));
     }
     clear_step3_instance(root, name);
     Ok(())
