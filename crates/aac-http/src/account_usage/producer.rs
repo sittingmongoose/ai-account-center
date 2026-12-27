@@ -4838,6 +4838,39 @@ for line in sys.stdin:
     }
 
     #[tokio::test]
+    async fn r3_q3_a_t3_accounts_row_stays_as_saved_while_the_computer_is_off() {
+        let rows = r3_second_reading(Value::Null).await;
+        let row = antigravity_row(&rows, &digest_id(AGY_OTHER_EMAIL, AGY_OTHER_SUBJECT));
+        assert_eq!(
+            row["status"], "cached",
+            "R3 Q3: the computer is off and the row is not the saved one: {row}"
+        );
+        assert_eq!(row["email"], AGY_OTHER_EMAIL, "{row}");
+        assert_eq!(
+            row["windows"][0]["remainingPercent"], 75.0,
+            "R3 Q3: the row keeps no numbers the record knew: {row}"
+        );
+    }
+
+    #[tokio::test]
+    async fn r3_h9_a_row_without_numbers_keeps_its_address_while_the_computer_is_off() {
+        let (page, _kept) = AgyPage::new(&[], vec![r3_other()], &[], AGY_OTHER_EMAIL);
+        agy_says(
+            &page.asks,
+            agy_inventory(vec![r3_other()], &[]),
+            Value::Null,
+        );
+        page.rows().await;
+        page.off();
+        let rows = page.rows_at(AGY_NOW as i64 + 60_000).await;
+        let row = antigravity_row(&rows, &digest_id(AGY_OTHER_EMAIL, AGY_OTHER_SUBJECT));
+        assert_eq!(
+            row["label"], AGY_OTHER_EMAIL,
+            "R3 H9: a row without numbers loses the address the record kept: {row}"
+        );
+    }
+
+    #[tokio::test]
     async fn r3_s2_neighbour_an_account_that_moved_to_agy_beside_a_gap_is_one_row() {
         let (page, _kept) = AgyPage::new(&[], vec![r3_other()], &[], AGY_OTHER_EMAIL);
         let id = digest_id(AGY_OTHER_EMAIL, AGY_OTHER_SUBJECT);
