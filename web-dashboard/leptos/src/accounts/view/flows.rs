@@ -47,13 +47,14 @@ pub fn job_error_code(job: &Value) -> String {
     job.get("error")
         .map(|error| text(error, "code"))
         .unwrap_or_default()
+        .to_owned()
 }
 
 pub fn job_error_text(job: &Value) -> String {
     let code = job_error_code(job);
     let provider = text(job, "provider");
     let label = provider_label(provider);
-    match code {
+    match code.as_str() {
         "tool_missing" => format!(
             "The {label} command-line tool is not installed on the dashboard computer."
         ),
