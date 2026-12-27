@@ -1215,6 +1215,9 @@ mod tests {
             for cell in &mut cells {
                 cell.at -= 70 * ARGON_DAY;
             }
+            for index in [0, 4, 9, 13] {
+                cells[index].saved = Some(own_price(&cells[index]).iter().sum::<f64>() * 2.0);
+            }
             cells.push(long_ago(now));
             let (root, engine) = stocked(&cells, now);
             let mut prices = Map::new();
