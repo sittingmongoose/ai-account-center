@@ -472,3 +472,56 @@ fn a_world_where_one_session_in_ten_has_been_in_use_for_sixty_days_stays_in_budg
         "a world with long sessions holds {kept} hours, past the {CACHE_ROWS} limit"
     );
 }
+
+#[test]
+fn an_old_hour_without_a_session_name_stays_with_the_only_session_of_its_file_and_else_goes() {
+    let now = at("2027-01-01T00:00:00Z");
+    let cutoff = now - 31 * 24 * 3_600_000;
+    let recent = now - 3_600_000;
+    let old = now - 40 * 24 * 3_600_000;
+    let mut sessions = Vec::new();
+    for (file, name) in [("one", "s-one"), ("two", "s-two"), ("two", "s-three")] {
+        let mut row = scan_row("omp", &format!("{file}.jsonl"), None, Some(name));
+        row.first = Some(recent);
+        row.last = Some(recent);
+        sessions.push(row);
+    }
+    let hours = vec![
+        scan_row("omp", "one.jsonl", Some(stamp(old)), None),
+        scan_row("omp", "two.jsonl", Some(stamp(old)), None),
+    ];
+    let mut window = Window::new(cutoff);
+    let (kept, kept_sessions, _) = window.filter(hours, sessions, Vec::new(), Vec::new(), |_| true);
+    assert_eq!(kept_sessions.len(), 3, "every session is in use");
+    assert_eq!(kept.len(), 1, "one file names one session, the other two");
+    assert_eq!(&*kept[0].file, "one.jsonl");
+}
+
+#[test]
+fn each_session_of_one_file_keeps_its_own_old_hours_and_an_ended_one_keeps_none() {
+    let now = at("2027-01-01T00:00:00Z");
+    let cutoff = now - 31 * 24 * 3_600_000;
+    let recent = now - 3_600_000;
+    let old = now - 40 * 24 * 3_600_000;
+    let mut live = scan_row("omp", "three.jsonl", None, Some("live"));
+    live.first = Some(old);
+    live.last = Some(recent);
+    let mut ended = scan_row("omp", "three.jsonl", None, Some("ended"));
+    ended.first = Some(old);
+    ended.last = Some(old);
+    let hours = vec![
+        scan_row("omp", "three.jsonl", Some(stamp(old)), Some("live")),
+        scan_row("omp", "three.jsonl", Some(stamp(old)), Some("ended")),
+    ];
+    let mut window = Window::new(cutoff);
+    let (kept, kept_sessions, dropped) =
+        window.filter(hours, vec![live, ended], Vec::new(), Vec::new(), |_| true);
+    assert_eq!(kept_sessions.len(), 1, "the ended session leaves");
+    assert_eq!(
+        kept.len(),
+        1,
+        "the hour of the ended session leaves with it"
+    );
+    assert_eq!(kept[0].session.as_deref(), Some("live"));
+    assert!(dropped, "a held row left, so a pass has work to save");
+}
