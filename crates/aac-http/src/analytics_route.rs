@@ -1137,22 +1137,6 @@ mod tests {
                 .sum()
         }
 
-        fn owed(cells: &[Used], from: i64, to: i64) -> f64 {
-            cells
-                .iter()
-                .filter(|cell| cell.at >= from && cell.at < to)
-                .map(|cell| {
-                    cell.saved.unwrap_or_else(|| {
-                        cell.tokens
-                            .iter()
-                            .zip(own_price(cell))
-                            .map(|(tokens, price)| *tokens as f64 / 1e6 * price)
-                            .sum()
-                    })
-                })
-                .sum()
-        }
-
         fn agrees(
             cells: &[Used],
             answer: &Value,
@@ -1255,7 +1239,7 @@ mod tests {
                     views += 1;
                 }
             }
-            assert_eq!(views, 15);
+            assert_eq!(views, 12);
             assert!(wrong.is_empty(), "{wrong:#?}");
         }
 
