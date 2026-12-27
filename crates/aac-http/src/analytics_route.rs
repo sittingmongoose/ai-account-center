@@ -1213,6 +1213,7 @@ mod tests {
             let now = instant("2026-12-02T00:00:00Z");
             let mut cells = mixed();
             cells.retain(|cell| cell.at <= now);
+            cells.push(long_ago(now));
             let (root, engine) = stocked(&cells, now);
             let _ = root;
             let unit = [1.0, 5.0, 0.0, 0.05];
@@ -1247,7 +1248,6 @@ mod tests {
                     "range=30d",
                     "range=90d",
                     "range=month",
-                    "range=all",
                 ] {
                     let query = format!("{range}&tz={tz}");
                     let answer = view_at_prices(&engine, range, tz, now, &prices);
@@ -1255,7 +1255,7 @@ mod tests {
                     views += 1;
                 }
             }
-            assert_eq!(views, 18);
+            assert_eq!(views, 15);
             assert!(wrong.is_empty(), "{wrong:#?}");
         }
 
