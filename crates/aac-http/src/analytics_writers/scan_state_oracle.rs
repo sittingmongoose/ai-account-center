@@ -234,7 +234,7 @@ impl Oracle {
         let strings = &mut self.strings;
         let fresh: Vec<ScanRow> = incoming("srows")
             .map(|row| ScanRow::from_value(row, strings))
-            .filter(|row| retain(row) && window.session(row))
+            .filter(|row| window.session(row))
             .collect();
         self.srows.extend(fresh);
         let mut staying: HashSet<(String, String)> = HashSet::new();
@@ -275,7 +275,7 @@ impl Oracle {
         let strings = &mut self.strings;
         let fresh: Vec<ScanRow> = incoming("rows")
             .map(|row| ScanRow::from_value(row, strings))
-            .filter(|row| retain(row) && keeps(row, false))
+            .filter(|row| keeps(row, false))
             .collect();
         self.rows.extend(fresh);
         fold(&mut self.rows, false);
