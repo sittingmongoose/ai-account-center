@@ -78,12 +78,13 @@ pub fn row_status(
             .get("windows")
             .and_then(Value::as_array)
             .is_some_and(|windows| !windows.is_empty());
+    let (badge_word, _) = words::account_word(status, text(account, "badge"));
     let word = if !sign_in.is_empty() {
         format!("Sign-in needed on {sign_in}")
     } else if expired_with_cache {
         "Needs sign-in \u{b7} cached".into()
     } else if !normal {
-        words::status_word(status).into()
+        badge_word.into()
     } else if stale {
         "Stale".into()
     } else {
@@ -847,6 +848,10 @@ pub fn row_actions(
     }
 }
 
+pub fn cursor_key_command() -> &'static str {
+    "The Cursor key is kept by the dashboard, not by Cursor: run ai-account-center dashboard cursor-key set on the dashboard's computer, then re-check."
+}
+
 pub fn foot_actions(
     provider: &str,
     accounts: &[Value],
@@ -895,6 +900,7 @@ pub fn foot_actions(
                 Some(_) => gates::gate(entry, GateKind::SignInAgain, provider),
                 None => add.clone(),
             };
+            let refused_key = first.is_some_and(|account| !text(account, "badge").is_empty());
             let signin = match ws {
                 Some(ws) => {
                     let needs = first
@@ -923,6 +929,16 @@ pub fn foot_actions(
                         },
                     )
                 }
+                None if provider == "cursor" && refused_key => Action {
+                    act: "cursor-key".into(),
+                    value: provider.into(),
+                    label: "Replace key".into(),
+                    icon: "key".into(),
+                    probe: format!("session-signin:{provider}"),
+                    enabled: false,
+                    tip: cursor_key_command().into(),
+                    ..gates::action()
+                },
                 None => {
                     let tip = if provider == "muse" {
                         "Start a device-code sign-in on the Mac; approve a code in any browser, then Sync in the Brave extension.".to_string()
@@ -1067,6 +1083,26 @@ mod tests {
             zone: "America/New_York".into(),
             ..Ctx::default()
         }
+    }
+
+    #[test]
+    fn a_refused_keys_row_says_the_badge_the_row_carries_and_a_sign_in_keeps_its_own() {
+        let key = json!({
+            "id": "opencode-go:acct:aaaaaaaa", "provider": "opencode-go",
+            "status": "needs_sign_in", "badge": "New key needed",
+            "message": "The provider no longer accepts the key saved in OpenCode; replace it there."
+        });
+        let (word, _, _, _) = row_status("opencode-go", &key, None, &clock(1_763_121_600_000.0));
+        assert_eq!(word, "New key needed");
+        let sign_in = json!({ "status": "needs_sign_in", "badge": "Sign-in needed" });
+        let (word, _, _, _) = row_status("codex", &sign_in, None, &clock(1_763_121_600_000.0));
+        assert_eq!(word, "Sign-in needed");
+        let older = json!({ "status": "needs_sign_in" });
+        let (word, _, _, _) = row_status("codex", &older, None, &clock(1_763_121_600_000.0));
+        assert_eq!(
+            word, "Sign-in needed",
+            "an older dashboard row keeps today word"
+        );
     }
 
     #[test]

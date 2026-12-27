@@ -202,8 +202,12 @@ pub(super) fn project(
             continue;
         };
         if let Some(email) = super::email_value(account.get("email")) {
-            let health = (account["hidden"] != true)
-                .then(|| super::status_health(account["status"].as_str().unwrap_or("")));
+            let health = (account["hidden"] != true).then(|| {
+                super::status_health(
+                    account["status"].as_str().unwrap_or(""),
+                    account["badge"].as_str().unwrap_or(""),
+                )
+            });
             let email = email.to_lowercase();
             accounts_by_email
                 .entry((provider.id(), email.clone()))

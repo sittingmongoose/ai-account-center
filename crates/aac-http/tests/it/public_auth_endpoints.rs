@@ -2056,6 +2056,47 @@ async fn auth_login_server_window_bounds_direct_clients_too() {
     assert!(body["retryAfterSeconds"].as_i64().unwrap() > 0);
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_signed_in_page_load_waits_its_turn_at_the_sign_in_check() {
+    const AT_ONCE: usize = 32;
+    let srv = InProcessServer::start_with_doc(configured_auth_doc(None)).await;
+    let cookie = srv.login(USERNAME, PASSWORD, None).await;
+    for round in 1..=3u32 {
+        let mut calls = Vec::new();
+        for _ in 0..AT_ONCE {
+            let call = srv
+                .req(Method::GET, "/api/health")
+                .header(header::COOKIE, cookie.as_str())
+                .send();
+            calls.push(tokio::spawn(async move {
+                let started = std::time::Instant::now();
+                let response = call.await.expect("the request is answered");
+                let status = response.status();
+                let body = response.text().await.unwrap_or_default();
+                (status, body, started.elapsed())
+            }));
+        }
+        let mut refused = Vec::new();
+        let mut answered = Vec::new();
+        for call in calls {
+            let (status, body, took) = call.await.expect("the call ran");
+            if body.contains("auth_busy") {
+                refused.push((status, took));
+            }
+            answered.push(status);
+        }
+        assert!(
+            refused.is_empty(),
+            "round {round}: {} of {AT_ONCE} signed-in requests were refused instead of waiting a turn: {refused:?}",
+            refused.len()
+        );
+        assert!(
+            answered.iter().all(|status| *status == StatusCode::OK),
+            "round {round}: {answered:?}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn auth_loopback_session_cookie_is_not_portable_to_a_plain_lan_peer() {
     let srv = InProcessServer::start_with_doc(configured_auth_doc(None)).await;

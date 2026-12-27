@@ -8,12 +8,15 @@ const homeOffered = (t) => t.args.homeView !== 'off';
 const fixtureBuilderOn = (t) => t.args.rustHome !== '0';
 
 function nextHomeView(t) {
-	return t.page.waitForResponse((r) => new URL(r.url()).pathname === '/api/views/home', { timeout: 60000 }).then(async (r) => ({
-		status: r.status(),
-		etag: r.headers().etag ?? null,
-		body: await r.json().catch(() => null),
-		context: (() => { try { return JSON.parse(decodeURIComponent(r.request().headers()['x-aac-home-context'] || '')); } catch { return null; } })(),
-	}));
+	return t.page.waitForRequest((request) => homePath(request.url()), { timeout: 60000 }).then(async (request) => {
+		const answer = await t.page.waitForResponse((r) => r.request() === request, { timeout: 60000 });
+		return {
+			status: answer.status(),
+			etag: answer.headers().etag ?? null,
+			body: await answer.json().catch(() => null),
+			context: (() => { try { return JSON.parse(decodeURIComponent(request.headers()['x-aac-home-context'] || '')); } catch { return null; } })(),
+		};
+	});
 }
 
 const homeDom = (t) => t.page.evaluate(() => document.querySelector('.route:not([hidden]) .home')?.outerHTML ?? '');

@@ -101,6 +101,14 @@ const listState = (t) => t.page.evaluate(() => {
 	return { shown: cs.display !== 'none' && list.innerText.trim() !== '', floating: cs.position === 'absolute', open: document.querySelector('.sb-unscored > details').open, left: r.left, right: r.right, top: r.top, bottom: r.bottom };
 });
 const stackTop = (t) => t.page.evaluate(() => document.querySelector('.sb-stack').getBoundingClientRect().top);
+const awayFromTheLine = (t) => t.page.evaluate(() => {
+	const rects = [document.querySelector('.sb-unscored'), document.querySelector('.sbu-list')]
+		.filter(Boolean)
+		.map((element) => element.getBoundingClientRect());
+	const clear = (x, y) => rects.every((r) => r.width === 0 || x < r.left - 8 || x > r.right + 8 || y < r.top - 8 || y > r.bottom + 8);
+	const points = [[4, 4], [innerWidth - 6, 4], [innerWidth / 2, 4], [4, innerHeight - 6], [innerWidth - 6, innerHeight - 6]];
+	return points.find(([x, y]) => clear(x, y)) ?? [4, 4];
+});
 
 const KEYS = (family, modelOrder, effortOrder, verdicts, runs, extra = {}) => ({
 	family, modelOrder, effortOrder, verdicts, rank: null, runs, passed: null, decided: null, cost: null, costUnit: null, costJob: null, lastRunAt: null, ...extra,
@@ -533,8 +541,38 @@ export const tests = {
 			await t.count('.sbu-list .sbu-id', 2);
 			await t.text('.sbu-list .sbu-why', /^Unreadable: 4 runs · /);
 			if (f.name === 'iphone' || f.name === 'duo-landscape') await t.shot(`scoreboard-unscored-${f.name}`, `runs not scored on ${f.name} (${f.w}x${f.h}): the list open under the line`);
+			const line = await t.page.locator('.sb-unscored summary').boundingBox();
 			await t.page.click('.sb-unscored summary');
-			await t.equal(`${f.name}: another tap closes it`, (await listState(t)).shown, false);
+			const hovers = await t.page.evaluate(() => matchMedia('(hover: hover)').matches);
+			const tapped = hovers ? null : await listState(t);
+			const away = await awayFromTheLine(t);
+			await t.page.mouse.move(away[0], away[1]);
+			await t.until(`${f.name}: the closed list is not drawn under the pointer`, () => getComputedStyle(document.querySelector('.sbu-list')).display === 'none', null, { timeout: 3000 });
+			const closed = tapped ?? (await listState(t));
+			await t.check(`${f.name}: another tap closes it`, !closed.open && !closed.shown, JSON.stringify(closed));
+			const gated = await t.page.evaluate(() => {
+				for (const sheet of document.styleSheets) {
+					let rules;
+					try { rules = sheet.cssRules; } catch { continue; }
+					for (const rule of rules) {
+						if (!(rule instanceof CSSMediaRule) || rule.conditionText.replace(/\s/g, '') !== '(hover:hover)') continue;
+						for (const inner of rule.cssRules) {
+							if (inner.selectorText !== '.sb-unscored:hover > details:not([open]) + .sbu-list') continue;
+							if (!matchMedia('(hover: hover)').matches) sheet.insertRule(inner.cssText, sheet.cssRules.length);
+							return matchMedia('(hover: hover)').matches;
+						}
+					}
+				}
+				return null;
+			});
+			await t.check(`${f.name}: the hover preview is gated to devices that hover`, gated !== null);
+			await t.page.mouse.move(line.x + 20, line.y + line.height / 2);
+			await t.until(`${f.name}: the pointer on the line shows the list`, () => getComputedStyle(document.querySelector('.sbu-list')).display !== 'none', null, { timeout: 3000 });
+			const card = await listState(t);
+			await t.check(`${f.name}: the pointer shows the list as a card over the page, closed`, card.shown && card.floating && !card.open, JSON.stringify(card));
+			await t.page.mouse.move(away[0], away[1]);
+			await t.until(`${f.name}: the card goes when the pointer leaves`, () => getComputedStyle(document.querySelector('.sbu-list')).display === 'none', null, { timeout: 3000 });
+			await t.check(`${f.name}: no card is left behind`, !(await listState(t)).shown);
 		}
 	},
 

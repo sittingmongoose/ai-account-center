@@ -51,6 +51,8 @@ pub enum ErrorCode {
     SavedCopyNotUpdated,
     /// The record could not be told apart from another program, so nothing was ended.
     EndUnconfirmed,
+    /// A sign-in tool wrote its own new login and AAC could not confirm whose it is.
+    SignInUnconfirmed,
 }
 
 impl ErrorCode {
@@ -78,6 +80,7 @@ impl ErrorCode {
             Self::AgyLoginsUnreadable,
             Self::SavedCopyNotUpdated,
             Self::EndUnconfirmed,
+            Self::SignInUnconfirmed,
         ]
         .into_iter()
         .find(|kind| kind.word() == word)
@@ -107,6 +110,7 @@ impl ErrorCode {
             ErrorCode::AgyLoginsUnreadable => "agy_logins_unreadable",
             ErrorCode::SavedCopyNotUpdated => "saved_copy_not_updated",
             ErrorCode::EndUnconfirmed => "end_unconfirmed",
+            ErrorCode::SignInUnconfirmed => "sign_in_unconfirmed",
         }
     }
 
@@ -181,6 +185,9 @@ impl ErrorCode {
             ErrorCode::EndUnconfirmed => {
                 "AAC can't tell whether it still runs; it was not ended.".into()
             }
+            ErrorCode::SignInUnconfirmed => format!(
+                "The sign-in tool has replaced the login on {computer}, and AAC could not confirm whose it is. Check the account before signing in again."
+            ),
         }
     }
 }

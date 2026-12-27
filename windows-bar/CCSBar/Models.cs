@@ -189,6 +189,7 @@ public sealed class DashboardAccount
     public string? QuotaMethod { get; set; }
     [JsonIgnore] public bool UsesAgyQuota => Provider == "antigravity" && QuotaMethod == "agy-usage";
     public string Status { get; set; } = "unavailable";
+    public string? Badge { get; set; }
     public string? Message { get; set; }
     public string? FetchedAt { get; set; }
     public string? SampledAt { get; set; }
@@ -672,10 +673,10 @@ public static class Formatting
         var title = ProviderName(account.Provider) + " ";
         if (who.Length > title.Length && who.StartsWith(title, StringComparison.Ordinal)) who = who[title.Length..];
         if (who.Length == 12 && who.StartsWith("Key ", StringComparison.Ordinal) && who[4..].All(c => c is >= '0' and <= '9' or >= 'a' and <= 'f')) who = who[4..];
-        var word = account.Status switch
+        var word = string.IsNullOrEmpty(account.Badge) ? account.Status switch
         {
             "ok" => "Live", "cached" => "Cached", "needs_sign_in" => "Sign-in needed", "error" => "Refresh failed", _ => "Unavailable"
-        };
+        } : account.Badge!;
         var read = Relative(account.SampledAt ?? account.FetchedAt);
         var state = account.Status is "ok" or "cached" ? (word + " " + (read.Length > 0 ? read : "time unavailable")) : word;
         return (who, state);

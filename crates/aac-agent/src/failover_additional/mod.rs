@@ -102,6 +102,8 @@ pub struct CollectionError {
     pub retry_after: Option<f64>,
     /// Whether the provider rejected the credential itself rather than the request.
     pub credential_rejected: bool,
+    /// Whether the provider said the key itself has expired.
+    pub credential_expired: bool,
 }
 
 /// Injectable HTTP transport for additional-provider quota endpoints.
@@ -838,6 +840,7 @@ fn failure_value(code: &str, retry: Option<f64>) -> Value {
 fn account_mismatch_err() -> CollectionError {
     CollectionError {
         credential_rejected: false,
+        credential_expired: false,
         status: "unavailable",
         message: "The saved account identity could not be verified.",
         failure_code: Some("account_mismatch"),
@@ -865,6 +868,7 @@ async fn muse_identity(
         PlanHttpBody::Text(_) => {
             return Err(CollectionError {
                 credential_rejected: false,
+                credential_expired: false,
                 status: "error",
                 message: "The usage service is unavailable or returned an invalid response.",
                 failure_code: None,
@@ -883,6 +887,7 @@ async fn muse_identity(
     if payload.get("is_subs_active") == Some(&Value::Bool(false)) {
         return Err(CollectionError {
             credential_rejected: false,
+            credential_expired: false,
             status: "unavailable",
             message: "The subscription is inactive.",
             failure_code: Some("inactive_subscription"),
@@ -1103,6 +1108,7 @@ async fn collect_plan(
             PlanHttpBody::Json(v) => Ok(v),
             PlanHttpBody::Text(_) => Err(CollectionError {
                 credential_rejected: false,
+                credential_expired: false,
                 status: "error",
                 message: "The usage service is unavailable or returned an invalid response.",
                 failure_code: None,
@@ -1339,6 +1345,9 @@ pub async fn collect_with(
                 && let Some(word) = credential_word(cred_val)
             {
                 fail["refusedCredential"] = json!(word);
+                if error.credential_expired {
+                    fail["refusedCredentialExpired"] = json!(true);
+                }
             }
             if provider_id == ProviderId::Cursor
                 && let Some(obj) = fail.as_object_mut()

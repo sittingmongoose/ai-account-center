@@ -78,6 +78,7 @@ dependencies = [
 name = "aac-core"
 version = "0.1.0"
 dependencies = [
+ "aac-api",
  "regex",
  "serde",
  "serde_json",

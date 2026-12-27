@@ -173,7 +173,7 @@ impl Hub {
         let Some(peer) = super::peer(&parts.extensions) else {
             return internal();
         };
-        let Ok(permit) = self.dashboard.permits.clone().try_acquire_owned() else {
+        let Some(permit) = self.dashboard.turns.take().await else {
             return error(503, "auth_busy", "The dashboard is busy. Try again later.");
         };
         let mut reply = tokio::task::spawn_blocking(move || {
