@@ -557,6 +557,70 @@ mod tests {
             .is_some()
     }
 
+    fn r3_is_the_live_login(answered_minutes_ago: i64, copy_subject: &str) -> bool {
+        let dir = tempfile::tempdir().expect("home");
+        let home = dir.path().canonicalize().expect("home");
+        std::fs::set_permissions(&home, std::os::unix::fs::PermissionsExt::from_mode(0o700))
+            .expect("mode");
+        let now = i64::try_from(aac_core::UtcMs::now().expect("now").get()).expect("now");
+        let answered =
+            aac_num::ecma::to_iso_string(now - answered_minutes_ago * 60_000).expect("iso");
+        private(
+            &home.join(".gemini/antigravity-cli/antigravity-oauth-token"),
+            &json!({"auth_method": "consumer", "id_token_email": "person@example.com", "token": {
+                "access_token": "a", "refresh_token": "r", "token_type": "Bearer",
+                "expiry": "2030-01-01T00:00:00Z", "expires_in": 3599}})
+            .to_string(),
+        );
+        private(
+            &home.join(".cache/ai-account-center/antigravity-t3-identities.json"),
+            &json!({"version": 2, "proofs": {
+                (sha256_hex(b"antigravity-t3:native:r")): {
+                    "email": "person@example.com", "subject": "1234",
+                    "access": sha256_hex(b"antigravity-t3-access:a"),
+                    "verifiedAt": answered}}})
+            .to_string(),
+        );
+        let key = sha256_hex(
+            json!(["antigravity", "person@example.com", copy_subject])
+                .to_string()
+                .as_bytes(),
+        );
+        let state = crate::antigravity_runtime::validate_state(&json!({
+            "version": 1, "revision": 1, "active": null, "transaction": null,
+            "profiles": [{"id": "work", "email": "person@example.com", "identityKey": key,
+                "credential": {"fingerprint": sha256_hex(b"copy"), "format": "antigravity-oauth",
+                    "identity": {"email": "person@example.com", "subject": copy_subject,
+                        "verifiedAt": "2026-12-01T00:00:00.000Z", "source": "provider-userinfo"},
+                    "savedAt": "2026-12-01T00:00:00.000Z"}}]
+        }))
+        .expect("state")
+        .0;
+        let host = Host::native(&home.join(".ccs"), &home);
+        let live = host.live_identity(now);
+        assert!(live.is_some(), "the confirmed login is read");
+        let listed = crate::antigravity_runtime::read_inventory(&state, live.as_ref(), now);
+        listed[0]["hosts"][0]["selected"] == true
+    }
+
+    #[test]
+    fn r3_s7_fault_a_login_confirmed_ten_minutes_ago_is_still_the_live_one() {
+        assert!(
+            r3_is_the_live_login(10, "1234"),
+            "R3 S7: the login has not changed, and ten minutes after Google's answer it is no longer called the live one"
+        );
+    }
+
+    #[test]
+    fn r3_s7_neighbour_a_login_confirmed_a_minute_ago_is_the_live_one() {
+        assert!(r3_is_the_live_login(1, "1234"));
+    }
+
+    #[test]
+    fn r3_s7_neighbour_another_accounts_copy_is_not_the_live_one() {
+        assert!(!r3_is_the_live_login(1, "9999"));
+    }
+
     #[test]
     fn the_terminal_confirms_a_login_agy_writes() {
         assert!(confirmed_by_the_terminal(Some("person@example.com")));
