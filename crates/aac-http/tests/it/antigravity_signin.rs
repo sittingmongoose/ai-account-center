@@ -429,6 +429,61 @@ async fn antigravity_signin_again_still_refuses_a_marker_of_another_process() {
     assert_eq!(body["code"], "signin_running", "{body}");
 }
 
+async fn r3_record_after_a_restart(told_apart: bool) -> [(StatusCode, Value); 3] {
+    let mut world = World::open(LoginOn::AnotherComputer).await;
+    world.stop_the_dashboard().await;
+    let id = "job_00000000000000aa";
+    let mut owner = serde_json::to_value(aac_files::profile_writes::ProcessMark::of(
+        std::process::id(),
+    ))
+    .unwrap();
+    owner["processStart"] = if told_apart { json!("1") } else { Value::Null };
+    let folder = world.ccs.join("signin-jobs");
+    fs::create_dir_all(&folder).unwrap();
+    fs::set_permissions(&folder, fs::Permissions::from_mode(0o700)).unwrap();
+    let file = folder.join(format!("{id}.json"));
+    let at = now();
+    fs::write(
+        &file,
+        json!({
+            "job": {"id": id, "provider": "codex", "kind": "device-code", "mode": "add",
+                "accountId": null, "profileName": "work", "platform": "ubuntu", "state": "waiting",
+                "verification": null, "result": null, "error": null,
+                "startedAt": at, "updatedAt": at, "expiresAt": at},
+            "relay": null, "cli": null, "owner": owner, "frontDoor": null,
+            "installPending": false, "cancelRequested": false, "finishedAt": null
+        })
+        .to_string(),
+    )
+    .unwrap();
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+    world.start_the_dashboard().await;
+    let path = format!("/api/accounts/signin-jobs/{id}");
+    let before = world.get(&path).await;
+    let cancel = world.post(&format!("{path}/cancel")).await;
+    let after = world.get(&path).await;
+    [before, cancel, after]
+}
+
+#[tokio::test]
+async fn r3_s4_fault_cancel_closes_a_record_nobody_can_tell_apart_on_the_page() {
+    let [before, cancel, after] = r3_record_after_a_restart(false).await;
+    assert_eq!(before.1["state"], "waiting", "{}", before.1);
+    assert_eq!(
+        after.1["state"], "cancelled",
+        "R3 S4: Cancel answered {} {} and the page still says {}",
+        cancel.0, cancel.1, after.1["state"]
+    );
+    assert_eq!(after.1["error"]["code"], "end_unconfirmed", "{}", after.1);
+}
+
+#[tokio::test]
+async fn r3_s4_neighbour_a_record_whose_program_is_gone_is_ended() {
+    let [before, _cancel, after] = r3_record_after_a_restart(true).await;
+    assert_eq!(before.1["state"], "failed", "{}", before.1);
+    assert_eq!(after.1["state"], "failed", "{}", after.1);
+}
+
 #[tokio::test]
 async fn antigravity_clean_up_that_cannot_finish_is_logged_once_without_a_path() {
     let mut world = World::open(LoginOn::AnotherComputer).await;

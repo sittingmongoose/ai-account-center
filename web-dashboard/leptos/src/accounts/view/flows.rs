@@ -1876,6 +1876,36 @@ mod tests {
         );
     }
 
+    fn r3_what_the_panel_says(state: &str) -> String {
+        let shown = json!({"type":"job-add","step":"job","serial":3,"job":{
+            "id":"j1","kind":"device-code","state":state,"provider":"codex",
+            "error":{"code":"end_unconfirmed",
+                "message":"AAC can't tell whether it still runs; it was not ended."}}});
+        flow_view(
+            "codex",
+            Some(&shown),
+            &ctx(),
+            &clock(1_763_121_600_000.0),
+            "",
+            &Value::Null,
+        )
+        .error
+    }
+
+    #[test]
+    fn r3_s4_fault_the_panel_says_a_record_was_closed_and_not_ended() {
+        let said = r3_what_the_panel_says("cancelled");
+        assert!(
+            said.contains("it was not ended"),
+            "R3 S4: the agent closes such a record as cancelled, and the panel says {said:?}"
+        );
+    }
+
+    #[test]
+    fn r3_s4_neighbour_the_same_words_on_a_failed_sign_in_are_shown() {
+        assert!(r3_what_the_panel_says("failed").contains("it was not ended"));
+    }
+
     #[test]
     fn a_sign_in_on_another_computer_says_what_stopped_it_in_the_servers_words() {
         for code in [
