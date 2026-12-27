@@ -2155,4 +2155,53 @@ mod tests {
         );
         assert!(listed(&home, &unrenewed).candidates.is_empty());
     }
+
+    fn r3_env<'a>(google: &'a Google) -> SpecialEnv<'a> {
+        SpecialEnv {
+            now_secs: Some(NOW),
+            identity: Some(google),
+            ..SpecialEnv::default()
+        }
+    }
+
+    async fn r3_a_renewed_token_google_is_silent_about(own: bool) -> InventoryResult {
+        let (_dir, home) = fixture_home();
+        let write = |access: &str| {
+            if own {
+                agys_own_login(&home, access, "refresh-a", LATER)
+            } else {
+                sign_in(&home, access, "refresh-a", LATER)
+            }
+        };
+        write("access-a");
+        let google = Google::new(vec![(
+            "access-a",
+            person("1234", "person@example.com", true),
+        )]);
+        assert_eq!(
+            reading_here(&home, &r3_env(&google)).await.candidates.len(),
+            1
+        );
+        write("access-b");
+        let silent = Google::new(Vec::new());
+        reading_here(&home, &r3_env(&silent)).await
+    }
+
+    #[tokio::test]
+    async fn r3_s2_fault_a_t3_login_google_is_silent_about_is_said_to_be_unknown() {
+        let found = r3_a_renewed_token_google_is_silent_about(false).await;
+        assert!(found.candidates.is_empty());
+        assert_eq!(
+            found.unconfirmed_selectors,
+            ["t3"],
+            "R3 S2: T3 renewed its token, Google was silent, and the agent says nothing about the login: {found:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn r3_s2_neighbour_agys_own_login_google_is_silent_about_is_said() {
+        let found = r3_a_renewed_token_google_is_silent_about(true).await;
+        assert!(found.candidates.is_empty());
+        assert_eq!(found.unconfirmed_selectors, ["discover"]);
+    }
 }

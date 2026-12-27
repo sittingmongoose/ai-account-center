@@ -4730,4 +4730,92 @@ for line in sys.stdin:
                 .contains("Pinned in step 3 but missing from the profile list")
         );
     }
+
+    fn r3_unconfirmed(candidates: Vec<Value>) -> Value {
+        json!({"version":1,"action":"inventory","candidates":candidates,
+            "unconfirmedSelectors":["discover"]})
+    }
+
+    fn r3_other() -> Value {
+        agy_account(AGY_OTHER_EMAIL, AGY_OTHER_SUBJECT, &["t3"])
+    }
+
+    async fn r3_second_reading(second: Value) -> Vec<Value> {
+        let (page, _kept) = AgyPage::new(&[], vec![r3_other()], &[], AGY_OTHER_EMAIL);
+        let id = digest_id(AGY_OTHER_EMAIL, AGY_OTHER_SUBJECT);
+        assert_eq!(antigravity_row(&page.rows().await, &id)["status"], "ok");
+        let collect = if second.is_null() {
+            Value::Null
+        } else {
+            agy_reading(AGY_OTHER_EMAIL)
+        };
+        agy_says(&page.asks, second, collect);
+        page.rows_at(AGY_NOW as i64 + 60_000).await
+    }
+
+    #[tokio::test]
+    async fn r3_s1_fault_an_unconfirmed_agy_login_hides_no_confirmed_t3_account() {
+        let (page, _kept) = AgyPage::new(&[], vec![r3_other()], &[], AGY_OTHER_EMAIL);
+        agy_says(
+            &page.asks,
+            r3_unconfirmed(vec![r3_other()]),
+            agy_reading(AGY_OTHER_EMAIL),
+        );
+        let ids = antigravity_ids(&page.rows().await);
+        assert!(
+            ids.contains(&digest_id(AGY_OTHER_EMAIL, AGY_OTHER_SUBJECT)),
+            "R3 S1: the confirmed T3 account has no row, the page shows {ids:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn r3_s1_fault_nor_beside_a_saved_copy() {
+        let (page, _kept) = AgyPage::new(
+            &[(AGY_COPY, AGY_EMAIL, AGY_SUBJECT)],
+            vec![r3_other()],
+            &[],
+            AGY_OTHER_EMAIL,
+        );
+        agy_says(
+            &page.asks,
+            r3_unconfirmed(vec![r3_other()]),
+            agy_reading(AGY_OTHER_EMAIL),
+        );
+        let ids = antigravity_ids(&page.rows().await);
+        assert!(
+            ids.contains(&digest_id(AGY_OTHER_EMAIL, AGY_OTHER_SUBJECT)),
+            "R3 S1b: the confirmed T3 account has no row beside the copy, the page shows {ids:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn r3_s1_neighbour_without_an_agy_login_the_t3_account_has_its_row() {
+        let (page, _kept) = AgyPage::new(
+            &[(AGY_COPY, AGY_EMAIL, AGY_SUBJECT)],
+            vec![r3_other()],
+            &[],
+            AGY_OTHER_EMAIL,
+        );
+        let ids = antigravity_ids(&page.rows().await);
+        assert!(
+            ids.contains(&digest_id(AGY_OTHER_EMAIL, AGY_OTHER_SUBJECT)),
+            "{ids:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn r3_s2_fault_a_t3_store_that_cannot_be_read_keeps_the_row() {
+        let rows = r3_second_reading(agy_inventory(Vec::new(), &["t3"])).await;
+        let ids = antigravity_ids(&rows);
+        assert!(
+            ids.contains(&digest_id(AGY_OTHER_EMAIL, AGY_OTHER_SUBJECT)),
+            "R3 S2: the agent said T3 could not be read and the account's row is gone, the page shows {ids:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn r3_s2_neighbour_a_t3_account_that_is_signed_out_loses_its_row() {
+        let rows = r3_second_reading(agy_inventory(Vec::new(), &[])).await;
+        assert_eq!(antigravity_ids(&rows), ["antigravity:usage"]);
+    }
 }
