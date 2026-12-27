@@ -43,11 +43,14 @@ fn partial_hosts_note(f: &Value) -> String {
     }
 }
 
-pub fn job_error_text(job: &Value) -> String {
-    let code = job
-        .get("error")
+pub fn job_error_code(job: &Value) -> String {
+    job.get("error")
         .map(|error| text(error, "code"))
-        .unwrap_or_default();
+        .unwrap_or_default()
+}
+
+pub fn job_error_text(job: &Value) -> String {
+    let code = job_error_code(job);
     let provider = text(job, "provider");
     let label = provider_label(provider);
     match code {
@@ -393,15 +396,18 @@ pub fn flow_view(
             }
             if matches!(state, "failed" | "expired" | "cancelled") {
                 v.cur = if again { 0 } else { 1 };
-                v.title = if state == "cancelled" {
-                    "Sign-in cancelled".into()
-                } else {
-                    "The sign-in did not finish".into()
+                v.title = match (state, job.map(job_error_code).as_deref()) {
+                    ("cancelled", Some("end_unconfirmed")) => "The sign-in was closed here".into(),
+                    ("cancelled", _) => "Sign-in cancelled".into(),
+                    _ => "The sign-in did not finish".into(),
                 };
-                v.error = if state == "cancelled" {
+                let said = job.map(job_error_text).unwrap_or_default();
+                v.error = if !said.is_empty() {
+                    said
+                } else if state == "cancelled" {
                     "Nothing was saved.".into()
                 } else {
-                    job.map(job_error_text).unwrap_or_default()
+                    String::new()
                 };
                 v.actions = vec![
                     styled(btn("flow-retry", provider, "Start again"), "primary"),
