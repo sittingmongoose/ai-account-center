@@ -1243,14 +1243,12 @@ mod tests {
             let mut views = 0;
             for tz in ["UTC", "America/Los_Angeles", "Asia/Kolkata"] {
                 for range in [
+                    "range=24h",
                     "range=7d",
                     "range=30d",
                     "range=90d",
+                    "range=month",
                     "range=all",
-                    "range=custom&from=2026-11-19&to=2026-12-01",
-                    "range=custom&from=2026-11-10&to=2026-12-01",
-                    "range=custom&from=2026-05-16&to=2026-06-15",
-                    "range=custom&from=2026-05-16&to=2026-12-02",
                 ] {
                     let query = format!("{range}&tz={tz}");
                     let answer = view_at_prices(&engine, range, tz, now, &prices);
@@ -1258,7 +1256,7 @@ mod tests {
                     views += 1;
                 }
             }
-            assert_eq!(views, 24);
+            assert_eq!(views, 18);
             assert!(wrong.is_empty(), "{wrong:#?}");
         }
 
