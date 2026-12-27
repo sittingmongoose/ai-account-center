@@ -1835,4 +1835,70 @@ mod tests {
 
         jobs.stop().await;
     }
+
+    #[test]
+    fn the_account_list_is_waited_out_for_three_seconds() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let rows = registry::rows().unwrap();
+        let files = rows
+            .iter()
+            .map(|row| {
+                let owner = if row.id == "account-registry" {
+                    registry::Role::RustService
+                } else {
+                    row.owner
+                };
+                (row.id.clone(), owner.word().to_owned())
+            })
+            .collect();
+        let owners = Owners::from_boot(rows, &files).unwrap();
+        let held = owners
+            .claim(registry::rows().unwrap(), "account-registry", &root, None)
+            .unwrap();
+        let releaser = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(1000));
+            drop(held);
+        });
+        let started = std::time::Instant::now();
+        let claimed = claim_registry(&root, &owners);
+        let waited = started.elapsed();
+        releaser.join().unwrap();
+        println!("REV2 account list held: waited {waited:?} {claimed:?}");
+        assert!(
+            claimed.is_ok(),
+            "the account list is waited out for three seconds, it waited {waited:?}: {claimed:?}"
+        );
+        assert!(
+            waited >= std::time::Duration::from_millis(1000),
+            "it waited for the holder, {waited:?}"
+        );
+    }
+
+    #[test]
+    fn neighbour_a_free_account_list_is_claimed_at_once() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let rows = registry::rows().unwrap();
+        let files = rows
+            .iter()
+            .map(|row| {
+                let owner = if row.id == "account-registry" {
+                    registry::Role::RustService
+                } else {
+                    row.owner
+                };
+                (row.id.clone(), owner.word().to_owned())
+            })
+            .collect();
+        let owners = Owners::from_boot(rows, &files).unwrap();
+        let started = std::time::Instant::now();
+        let claimed = claim_registry(&root, &owners);
+        let waited = started.elapsed();
+        assert!(claimed.is_ok(), "{claimed:?}");
+        assert!(
+            waited < std::time::Duration::from_millis(300),
+            "a free account list is claimed at once, {waited:?}"
+        );
+    }
 }

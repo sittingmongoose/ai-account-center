@@ -190,4 +190,25 @@ mod tests {
         assert!(open(&missing_root, "logins").is_err());
         assert!(!missing_root.exists());
     }
+
+    #[test]
+    fn a_queue_lease_that_is_refused_says_why() {
+        let err = open(std::path::Path::new("relative/root"), "logins")
+            .expect_err("a root that is not absolute is refused");
+        assert_eq!(err.cause, Cause::Refused, "{err:?}");
+        assert_eq!(
+            err.detail.as_str(),
+            "invalid lifecycle queue lease",
+            "{err:?}"
+        );
+    }
+
+    #[test]
+    fn neighbour_a_queue_lease_of_a_private_root_opens() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path().canonicalize().expect("canonicalize");
+        let file = open(&root, "logins").expect("open the queue lease");
+        assert!(root.join("run/lifecycle-logins.lock").is_file());
+        drop(file);
+    }
 }

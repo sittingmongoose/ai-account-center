@@ -1667,6 +1667,40 @@ usleep(5_000) while -d $dir && !-e $release;
         );
         let bin = fake_agy(
             dir.path(),
+            "#!/bin/sh\n[ \"$AGY_CLI_FORCE_FILE_TOKEN_STORAGE\" = true ] || exit 9\nexec cat \"${0%/bin/agy}/ok.json\"\n",
+        );
+
+        let outcome = run_agy_usage_for_home(&home, Some(&bin), "fixture-access", None, 0, 30_000);
+
+        assert!(
+            matches!(outcome, AgyUsageOutcome::Ok { .. }),
+            "agy answers only when the setting is the value it knows, true: {outcome:?}"
+        );
+    }
+
+    #[test]
+    fn neighbour_agy_that_only_asks_for_a_setting_reads_the_same_output() {
+        let dir = must(tempfile::tempdir(), "create the agy fixture directory");
+        let home = dir.path().join("home");
+        let native = home.join(".gemini/antigravity-cli");
+        must(fs::create_dir_all(&native), "create the agy native folder");
+        let written = json!({
+            "access_token": "fixture-access",
+            "refresh_token": "fixture-refresh",
+            "token_type": "Bearer",
+            "expiry": "2026-12-03T10:00:00Z",
+            "expires_in": 3599
+        });
+        must(
+            fs::write(native.join("antigravity-oauth-token"), written.to_string()),
+            "write the login",
+        );
+        must(
+            fs::write(dir.path().join("ok.json"), ok_usage_json()),
+            "write the agy usage fixture",
+        );
+        let bin = fake_agy(
+            dir.path(),
             "#!/bin/sh\n[ -n \"$AGY_CLI_FORCE_FILE_TOKEN_STORAGE\" ] || exit 9\nexec cat \"${0%/bin/agy}/ok.json\"\n",
         );
 
@@ -1674,7 +1708,7 @@ usleep(5_000) while -d $dir && !-e $release;
 
         assert!(
             matches!(outcome, AgyUsageOutcome::Ok { .. }),
-            "agy answers only when it was given the file storage setting it knows: {outcome:?}"
+            "a stand-in that only asks for the name still reads: {outcome:?}"
         );
     }
 

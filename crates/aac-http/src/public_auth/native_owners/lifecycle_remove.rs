@@ -1568,4 +1568,31 @@ mod tests {
         let _ = super::saved_error(super::codex::RemoveError::Failed, true, "codex");
         assert!(logged_here(&log).contains("deleting"));
     }
+
+    #[test]
+    fn a_saved_login_that_could_not_be_put_back_writes_its_own_line() {
+        let (_own, log) = removal_log();
+        let _ = super::saved_error(
+            super::codex::RemoveError::RollbackFailed(super::codex::RemoveRollbackState::Restored),
+            true,
+            "codex",
+        );
+        let text = logged_here(&log);
+        println!("REV2 put back: {text}");
+        assert!(
+            text.contains("putting the saved login back"),
+            "a saved login that could not be put back says so: {text}"
+        );
+    }
+
+    #[test]
+    fn neighbour_a_review_that_failed_writes_no_put_back_line() {
+        let (_own, log) = removal_log();
+        let _ = super::saved_error(super::codex::RemoveError::Failed, false, "codex");
+        let text = logged_here(&log);
+        assert!(
+            !text.contains("putting the saved login back"),
+            "only a put back that failed says it was putting one back: {text}"
+        );
+    }
 }
