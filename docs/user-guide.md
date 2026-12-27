@@ -66,7 +66,9 @@ The dashboard serves five pages (`/`, `/analytics`, `/accounts`, `/status`,
 
 The **Hologram** button in the header of Home and Analytics opens the same readings as 3D scenes.
 Each chart stands in one of eight landscapes: a city in the rain, a container port, a lighthouse
-coast, a volcanic cove, Kyoto, a prairie with a tornado, a canyon and a snowy mountain. It needs a
+coast, a volcanic cove, Kyoto, a prairie with a tornado, a canyon and a snowy mountain. On both pages
+the first eight charts show all eight, and the other charts follow in turn. Home adds the usage charts of
+Analytics to its own, and reads their numbers only while its scenes are open. The view needs a
 browser with WebGL 2, and none of its files load before the first opening. That opening downloads about
 5 MB for the scenes. The browser then fetches the music and the face detector in the background, about
 28 MB more, and keeps everything, so the view and its sound also work without a connection. An update
@@ -81,8 +83,9 @@ line then names that choice, such as **data for All providers**.
   before an incomplete one. The card at the bottom shows the chart and the selected reading: tap its
   title for the list of all charts, or the reading for the list of all accounts. Close-up moves to the
   selected object.
-- **More** holds the tour, the opening, the reading in front, its details and the style, on Analytics
-  also the filters. Full page leads to the normal page; Return to 3D in the header leads back.
+- **More** holds the tour, the opening, the reading in front, its details and the style, on a usage
+  chart also the filters. Full page leads to the normal page, and Return to 3D in the header leads back.
+  From a usage chart on Home it closes the scenes and opens Analytics.
 - **Style** has four looks for the same scene: Cinematic with real light and real materials, Sculpted as
   a matte clay model, Mechanical in steel and brass, Holographic in glowing blue lines. The grid below
   them draws lines or dots that make depth easier to see.
