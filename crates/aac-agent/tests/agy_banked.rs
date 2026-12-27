@@ -293,6 +293,8 @@ async fn a_server_left_by_a_killed_agent_is_ended_before_the_next_read() {
         .join(".cache")
         .join("ai-account-center")
         .join("agy-usage");
+    fs::create_dir_all(&parent).unwrap();
+    fs::set_permissions(&parent, fs::Permissions::from_mode(0o700)).unwrap();
     let left_home = parent.join("agy-usage-1-left");
     let known = left_home.join(".gemini").join("antigravity-cli");
     fs::create_dir_all(&known).unwrap();

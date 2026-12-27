@@ -37,7 +37,10 @@ fn write_newer(
             .get(crate::account_usage::banked::SLOT)
             .filter(|slot| slot.is_object())
             .cloned();
-        if order(&saved).unwrap_or(i64::MIN) > order(&kept).unwrap_or(i64::MIN) {
+        let reading = |record: &Value| record["saved"]["reading"].is_object();
+        if order(&saved).unwrap_or(i64::MIN) > order(&kept).unwrap_or(i64::MIN)
+            || (!reading(&kept) && reading(&saved))
+        {
             kept = saved;
         }
         if let Some(slot) = mine

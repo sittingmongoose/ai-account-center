@@ -41,7 +41,6 @@ const LOCK_FILE: &str = "agy-banked.lock";
 const START_BUDGET: Duration = Duration::from_secs(15);
 const CALL_BUDGET: Duration = Duration::from_secs(10);
 const VERB_BUDGET: Duration = Duration::from_secs(30);
-const POLL: Duration = Duration::from_millis(50);
 
 /// What one read of the list answered.
 #[derive(Clone, Debug, PartialEq)]
@@ -538,6 +537,10 @@ pub async fn read_once_within(
     if left.is_zero() {
         server.stop();
         return BankedOutcome::Failed { code: "timeout" };
+    }
+    if crate::agy_usage::stop_requested() {
+        server.stop();
+        return BankedOutcome::Failed { code: "stopped" };
     }
     let answer = ask(found.port, &found.csrf, left.min(CALL_BUDGET)).await;
     server.stop();
