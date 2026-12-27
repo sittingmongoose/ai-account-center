@@ -369,7 +369,7 @@ fn past_any_cap_the_save_is_refused_and_the_stored_state_is_unchanged() {
 use std::sync::Arc;
 
 fn stamp(at: i64) -> Arc<str> {
-    let iso = aac_num::ecma::to_iso_string(at as f64);
+    let iso = aac_num::ecma::to_iso_string(at).expect("an instant's text");
     Arc::from(format!("{} {}", &iso[..10], &iso[11..16]))
 }
 
