@@ -196,13 +196,25 @@ pub struct FoundAccount {
     pub email: Option<String>,
 }
 
+/// One store this read could not finish: the computer it is on, and the selector it is about.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Gap {
+    /// The computer whose store has the gap (`UsageHost::key()`).
+    pub host: String,
+    /// The selector the gap is about, `*` for the whole store.
+    pub selector: String,
+    /// True when the computer was asked only about a named key. It lists nothing for this
+    /// entry, so its gap can never keep a remembered account.
+    pub named_only: bool,
+}
+
 /// What a discover entry's stores hold (`discovered_identities`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Discovered {
     /// Each stored account once, in store order.
     pub found: Vec<FoundAccount>,
-    /// The named entries' selectors whose stores could not be read this time.
-    pub unread: Vec<String>,
+    /// The stores whose read did not finish this time, with the computer each is on.
+    pub unread: Vec<Gap>,
 }
 
 type CachedInventory = (f64, Option<Vec<UsageCandidate>>);
@@ -1284,21 +1296,32 @@ impl FailoverCoordinator {
                 }
             }
         }
-        let mut unread: Vec<String> = Vec::new();
+        let mut unread: Vec<Gap> = Vec::new();
         let mut taken: Vec<UsageIdentity> = Vec::new();
         let mut raw_found: Vec<(UsageIdentity, UsageHost, String, bool, Option<String>)> =
             Vec::new();
-        let keep_gaps = |gaps: &[String], unread: &mut Vec<String>| {
-            for gap in gaps {
-                if !unread.contains(gap) {
-                    unread.push(gap.clone());
+        let keep_gaps =
+            |gaps: &[String], host: &UsageHost, named_only: bool, unread: &mut Vec<Gap>| {
+                for gap in gaps {
+                    let one = Gap {
+                        host: host.key(),
+                        selector: gap.clone(),
+                        named_only,
+                    };
+                    if !unread.contains(&one) {
+                        unread.push(one);
+                    }
                 }
-            }
-        };
+            };
         for host in &discover_hosts {
             let Some(candidates) = self.inventory(target, host).await else {
-                if !unread.contains(&"*".to_owned()) {
-                    unread.push("*".to_owned());
+                let whole = Gap {
+                    host: host.key(),
+                    selector: "*".to_owned(),
+                    named_only: false,
+                };
+                if !unread.contains(&whole) {
+                    unread.push(whole);
                 }
                 continue;
             };
@@ -1309,7 +1332,7 @@ impl FailoverCoordinator {
                 .get(&self.inventory_key(target, host))
                 .cloned()
                 .unwrap_or_default();
-            keep_gaps(&gaps, &mut unread);
+            keep_gaps(&gaps, host, false, &mut unread);
             for candidate in &candidates {
                 if candidate.selectors.iter().any(|s| bound.contains(s))
                     && !taken.contains(&candidate.identity)
@@ -1336,8 +1359,13 @@ impl FailoverCoordinator {
         }
         for host in &extra_bound_hosts {
             let Some(candidates) = self.inventory(target, host).await else {
-                if !unread.contains(&"*".to_owned()) {
-                    unread.push("*".to_owned());
+                let whole = Gap {
+                    host: host.key(),
+                    selector: "*".to_owned(),
+                    named_only: true,
+                };
+                if !unread.contains(&whole) {
+                    unread.push(whole);
                 }
                 continue;
             };
@@ -1348,7 +1376,7 @@ impl FailoverCoordinator {
                 .get(&self.inventory_key(target, host))
                 .cloned()
                 .unwrap_or_default();
-            keep_gaps(&gaps, &mut unread);
+            keep_gaps(&gaps, host, true, &mut unread);
             for candidate in &candidates {
                 if candidate.selectors.iter().any(|s| bound.contains(s))
                     && !taken.contains(&candidate.identity)
@@ -5615,7 +5643,14 @@ mod tests {
         coordinator
             .discovered_identities(&target, &[])
             .await
-            .map(|discovered| (discovered.found.len(), discovered.unread))
+            .map(|discovered| {
+                let selectors = discovered
+                    .unread
+                    .iter()
+                    .map(|gap| gap.selector.clone())
+                    .collect();
+                (discovered.found.len(), selectors)
+            })
     }
 
     #[tokio::test]

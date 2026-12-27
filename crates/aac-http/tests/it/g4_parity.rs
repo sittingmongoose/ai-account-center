@@ -703,7 +703,14 @@ async fn discovered_identities_list_each_stored_key_once() {
         .discovered_identities(&target, &[])
         .await
         .expect("a gap is an answer of its own, never no answer");
-    assert_eq!(gap.unread, ["*"], "the whole store is the gap");
+    assert_eq!(
+        gap.unread
+            .iter()
+            .map(|gap| gap.selector.as_str())
+            .collect::<Vec<_>>(),
+        ["*"],
+        "the whole store is the gap"
+    );
     assert_eq!(
         gap.found.len(),
         3,
