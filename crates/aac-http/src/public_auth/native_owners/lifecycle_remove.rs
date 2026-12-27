@@ -15,6 +15,7 @@ use crate::{
         self, DashboardAccess, Method, Reply, Request, error, lifecycle, response, storage,
     },
 };
+use aac_core::Cause;
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde_json::{Value, json};
 
@@ -190,10 +191,16 @@ pub(super) async fn handle(native: &NativeOwners, raw_id: &str, request: Request
     ) {
         return reply;
     }
+    match remove_in_turn(native, source).await {
+        Ok(()) => removed_reply(),
+        Err(refusal) => refusal.reply(),
+    }
+}
+
+async fn remove_in_turn(native: &NativeOwners, source: Source) -> Result<(), Refusal> {
     let provider = source.provider.clone();
-    let task_provider = provider.clone();
     let native = native.clone();
-    match tokio::spawn(async move {
+    let removal = tokio::spawn(async move {
         native
             .queues
             .run(&format!("key:{}", source.provider), async {
@@ -205,24 +212,19 @@ pub(super) async fn handle(native: &NativeOwners, raw_id: &str, request: Request
                 Ok(())
             })
             .await
-            .map_err(|_| {
-                removal_failed(
-                    &task_provider,
-                    "the queue that carries this removal refused it",
-                    None,
-                )
-            })?
-    })
-    .await
-    {
-        Ok(Ok(())) => removed_reply(),
-        Ok(Err(refusal)) => refusal.reply(),
-        Err(_) => removal_failed(
+    });
+    match removal.await {
+        Ok(Ok(answer)) => answer,
+        Ok(Err(failure)) => Err(removal_failed(
+            &provider,
+            "the queue that carries this removal refused it",
+            Some(failure.cause),
+        )),
+        Err(_) => Err(removal_failed(
             &provider,
             "the task that removes the account ended early",
             None,
-        )
-        .reply(),
+        )),
     }
 }
 
@@ -437,11 +439,10 @@ fn saved_error(reason: RemoveError, commit: bool, provider: &str) -> Reply {
             return removal_failed(provider, saved_login_step(commit), None).reply();
         }
         RemoveError::Stopped(cause) => {
-            let cause = format!("{cause:?}");
-            return removal_failed(provider, saved_login_step(commit), Some(&cause)).reply();
+            return removal_failed(provider, saved_login_step(commit), Some(cause)).reply();
         }
-        RemoveError::RollbackFailed(state) => {
-            removal_failed(provider, "putting the saved login back", None);
+        RemoveError::RollbackFailed(state, cause) => {
+            removal_failed(provider, "putting the saved login back", cause);
             return super::rollback_failed(state.word(), remove_rollback_failed_message(state));
         }
         RemoveError::Running => return Refusal::Running.reply(),
@@ -473,7 +474,7 @@ pub(super) fn running(native: &NativeOwners, id: &str) -> bool {
 struct Failed {
     refusal: Refusal,
     step: &'static str,
-    cause: Option<String>,
+    cause: Option<Cause>,
 }
 
 impl Failed {
@@ -486,41 +487,32 @@ impl Failed {
     }
 
     fn at(step: &'static str) -> Self {
-        Self {
-            refusal: Refusal::Failed,
-            step,
-            cause: None,
-        }
+        Self::because(step, None)
     }
 
-    fn because(step: &'static str, cause: impl std::fmt::Debug) -> Self {
+    fn because(step: &'static str, cause: Option<Cause>) -> Self {
         Self {
             refusal: Refusal::Failed,
             step,
-            cause: Some(format!("{cause:?}")),
+            cause,
         }
     }
 
     fn from_save(step: &'static str, error: SaveError) -> Self {
-        match error {
-            SaveError::Busy => Self {
-                refusal: Refusal::Failed,
-                step,
-                cause: Some("Busy".to_owned()),
+        Self::because(
+            step,
+            match error {
+                SaveError::Busy => Some(Cause::Busy),
+                SaveError::Stopped(cause) => Some(cause),
+                SaveError::Missing | SaveError::Write => None,
             },
-            SaveError::Stopped(cause) => Self {
-                refusal: Refusal::Failed,
-                step,
-                cause: Some(format!("{cause:?}")),
-            },
-            _ => Self::at(step),
-        }
+        )
     }
 }
 
-fn removal_failed(provider: &str, step: &'static str, cause: Option<&str>) -> Refusal {
+fn removal_failed(provider: &str, step: &'static str, cause: Option<Cause>) -> Refusal {
     match cause {
-        Some(cause) => tracing::warn!(provider, step, cause, "the removal failed"),
+        Some(cause) => tracing::warn!(provider, step, ?cause, "the removal failed"),
         None => tracing::warn!(provider, step, "the removal failed"),
     }
     Refusal::Failed
@@ -531,11 +523,7 @@ async fn remove(native: &NativeOwners, source: &Source) -> Result<(), Refusal> {
         Ok(()) => Ok(()),
         Err(failed) => {
             if matches!(failed.refusal, Refusal::Failed) {
-                Err(removal_failed(
-                    &source.provider,
-                    failed.step,
-                    failed.cause.as_deref(),
-                ))
+                Err(removal_failed(&source.provider, failed.step, failed.cause))
             } else {
                 Err(failed.refusal)
             }
@@ -1448,7 +1436,7 @@ mod tests {
             (super::codex::RemoveRollbackState::Unknown, "unknown"),
         ] {
             let reply = super::saved_error(
-                super::codex::RemoveError::RollbackFailed(state),
+                super::codex::RemoveError::RollbackFailed(state, None),
                 true,
                 "codex",
             );
@@ -1573,7 +1561,10 @@ mod tests {
     fn a_saved_login_that_could_not_be_put_back_writes_its_own_line() {
         let (_own, log) = removal_log();
         let _ = super::saved_error(
-            super::codex::RemoveError::RollbackFailed(super::codex::RemoveRollbackState::Restored),
+            super::codex::RemoveError::RollbackFailed(
+                super::codex::RemoveRollbackState::Restored,
+                Some(aac_core::Cause::NotWritable),
+            ),
             true,
             "codex",
         );
@@ -1583,6 +1574,7 @@ mod tests {
             text.contains("putting the saved login back"),
             "a saved login that could not be put back says so: {text}"
         );
+        assert!(text.contains("NotWritable"), "and why: {text}");
     }
 
     #[test]
@@ -1594,5 +1586,46 @@ mod tests {
             !text.contains("putting the saved login back"),
             "only a put back that failed says it was putting one back: {text}"
         );
+    }
+
+    async fn removal_with_the_queue(refused: bool) -> (Result<(), Refusal>, Vec<String>) {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let (_own, buffer) = removal_log();
+        let (native, jobs) = start_native(&root).await;
+        ready_root(&root, &native).await;
+        if refused {
+            let _ = std::fs::remove_dir_all(root.join("run"));
+            std::fs::write(root.join("run"), b"").unwrap();
+        }
+        buffer.lock().unwrap().clear();
+        let answer = super::remove_in_turn(&native, named_key("ubuntu", None)).await;
+        let lines = logged_here(&buffer).lines().map(str::to_owned).collect();
+        jobs.stop().await;
+        (answer, lines)
+    }
+
+    #[tokio::test]
+    async fn r3_a_removal_its_queue_refused_writes_one_line() {
+        let (answer, lines) = removal_with_the_queue(true).await;
+        assert!(matches!(answer, Err(Refusal::Failed)), "{answer:?}");
+        assert_eq!(lines.len(), 1, "one failed removal, one line: {lines:#?}");
+        assert!(
+            lines[0].contains("the queue that carries this removal refused it")
+                && lines[0].contains("cause="),
+            "{lines:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn r3_neighbour_a_removal_its_queue_took_writes_no_line() {
+        let (answer, lines) = removal_with_the_queue(false).await;
+        assert!(answer.is_ok(), "{answer:?}");
+        assert!(lines.is_empty(), "{lines:#?}");
     }
 }

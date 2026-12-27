@@ -59,11 +59,10 @@ pub(super) enum Failure {
 }
 
 impl Failure {
-    /// The cause this failure carries, for a line that names it.
-    pub(super) fn cause(self) -> aac_core::Cause {
+    pub(super) fn cause(self) -> Option<aac_core::Cause> {
         match self {
-            Failure::Stopped(cause) => cause,
-            _ => aac_core::Cause::Refused,
+            Failure::Stopped(cause) => Some(cause),
+            _ => None,
         }
     }
 
@@ -1068,6 +1067,15 @@ mod tests {
                 .unwrap()
                 .iter()
                 .any(|e| e.id == "opencode-go:acct:dddddddd" && e.discovered_key.is_none())
+        );
+    }
+
+    #[test]
+    fn r3_only_a_failure_that_knows_its_cause_names_one() {
+        assert_eq!(Failure::KeyStore.cause(), None);
+        assert_eq!(
+            Failure::Stopped(aac_core::Cause::Busy).cause(),
+            Some(aac_core::Cause::Busy)
         );
     }
 }

@@ -1857,7 +1857,7 @@ mod tests {
             .claim(registry::rows().unwrap(), "account-registry", &root, None)
             .unwrap();
         let releaser = std::thread::spawn(move || {
-            std::thread::sleep(std::time::Duration::from_millis(1000));
+            std::thread::sleep(std::time::Duration::from_millis(2500));
             drop(held);
         });
         let started = std::time::Instant::now();
@@ -1870,7 +1870,7 @@ mod tests {
             "the account list is waited out for three seconds, it waited {waited:?}: {claimed:?}"
         );
         assert!(
-            waited >= std::time::Duration::from_millis(1000),
+            waited >= std::time::Duration::from_millis(2500),
             "it waited for the holder, {waited:?}"
         );
     }

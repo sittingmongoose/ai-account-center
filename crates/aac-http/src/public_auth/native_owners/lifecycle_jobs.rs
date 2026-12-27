@@ -179,21 +179,15 @@ impl Jobs {
             Action::Get => match self.live(&id) {
                 Some(Some(job)) => answer(job, secure),
                 Some(None) => unknown(),
-                None => {
-                    let reply = journal(&native.agents, json!({"action":"get","jobId":id})).await;
-                    if let Some(job) = reply.as_ref().and_then(|reply| reply.get("job")) {
-                        if job.is_null() {
-                            return unknown();
-                        }
-                        if let Some(job) = recovered_job(job, &id) {
-                            return answer(job, secure);
-                        }
-                    }
-                    super::no_store(response(
+                None => match ask_journal(&native.agents, "get", &id).await {
+                    JournalAnswer::Job(job) => answer(*job, secure),
+                    JournalAnswer::Gone => unknown(),
+                    JournalAnswer::Restarted => super::no_store(response(
                         200,
                         restarted_placeholder(&id, storage::iso(now())),
-                    ))
-                }
+                    )),
+                    JournalAnswer::Busy => unread(),
+                },
             },
             Action::Cancel => {
                 if body.is_none_or(|body| !body.is_empty()) {
@@ -353,6 +347,14 @@ fn unknown() -> Reply {
     )
 }
 
+fn unread() -> Reply {
+    error(
+        503,
+        "signin_busy",
+        "That sign-in could not be read just now. Try again in a moment.",
+    )
+}
+
 fn answer(mut job: DashboardSignInJob, secure: bool) -> Reply {
     if !secure {
         job.redact();
@@ -372,6 +374,24 @@ async fn journal(agents: &Agents, mut args: Value) -> Option<Value> {
             32768,
         )
         .await
+}
+
+pub(super) enum JournalAnswer {
+    Job(Box<DashboardSignInJob>),
+    Gone,
+    Restarted,
+    Busy,
+}
+
+pub(super) async fn ask_journal(agents: &Agents, action: &str, id: &str) -> JournalAnswer {
+    let reply = journal(agents, json!({ "action": action, "jobId": id })).await;
+    match reply.as_ref().and_then(|reply| reply.get("job")) {
+        None => JournalAnswer::Busy,
+        Some(Value::Null) => JournalAnswer::Gone,
+        Some(job) => recovered_job(job, id).map_or(JournalAnswer::Restarted, |job| {
+            JournalAnswer::Job(Box::new(job))
+        }),
+    }
 }
 
 async fn control(agents: &Agents, id: &str, input: Value, field: &str) -> bool {
@@ -828,6 +848,11 @@ case $request in
   exit
   ;;
 *'"action":"start"'*) ;;
+*'"action":"get"'*)
+  call=$(printf '%s' "$request" | sed -n 's/.*"id":"\([^"]*\)","deadlineMs".*/\1/p')
+  sed "s/CALL/$call/" "$here/journal-get"
+  exit
+  ;;
 *) exit 1 ;;
 esac
 id=$(printf '%s' "$request" | sed -n 's/.*"jobId":"\(job_[0-9a-f]*\)".*/\1/p')
@@ -1392,6 +1417,63 @@ exit 1
             assert_eq!(
                 door.next(&id).await,
                 ("failed".into(), Some("still_running".into()))
+            );
+        }
+        async fn r3_get(line: &str) -> (u16, Value) {
+            let door = FrontDoor::open();
+            std::fs::write(door.package.path().join("journal-get"), format!("{line}\n")).unwrap();
+            let mut request = Request::builder()
+                .method(Method::GET)
+                .body(axum::body::Body::empty())
+                .unwrap();
+            request
+                .extensions_mut()
+                .insert(DashboardAccess::test_browser());
+            let reply = door
+                .jobs
+                .clone()
+                .handle(&door.native, Action::Get, "job_0123456789abcdef", request)
+                .await;
+            let status = reply.status().as_u16();
+            let bytes = axum::body::to_bytes(reply.into_body(), 65_536)
+                .await
+                .unwrap();
+            let value: Value = serde_json::from_slice(&bytes).unwrap();
+            println!(
+                "R3DATA front door get: {status} {} {}",
+                value["state"], value["error"]
+            );
+            (status, value)
+        }
+
+        #[tokio::test(flavor = "multi_thread")]
+        async fn r3_a_job_the_journal_calls_busy_is_not_shown_as_restarted() {
+            let (status, value) = r3_get(r#"{"type":"failure","protocol":1,"id":"CALL","failure":{"cause":"busy","reason":null,"detail":"file lease busy","retry":{"kind":"never"},"at":null}}"#).await;
+            assert_eq!((status, value["code"].as_str()), (503, Some("signin_busy")));
+        }
+
+        #[tokio::test(flavor = "multi_thread")]
+        async fn r3_neighbour_a_job_the_journal_answers_is_shown_as_it_is() {
+            let (status, value) = r3_get(r#"{"type":"result","protocol":1,"id":"CALL","value":{"job":{"id":"job_0123456789abcdef","provider":"codex","kind":"device-code","mode":"add","accountId":null,"profileName":"work","platform":"ubuntu","state":"succeeded","verification":null,"result":null,"error":null,"startedAt":"2026-12-23T00:00:00.000Z","updatedAt":"2026-12-23T00:00:00.000Z","expiresAt":"2026-12-23T00:15:00.000Z"}}}"#).await;
+            assert_eq!((status, value["state"].as_str()), (200, Some("succeeded")));
+        }
+
+        #[tokio::test(flavor = "multi_thread")]
+        async fn r3_neighbour_a_job_the_journal_no_longer_holds_is_unknown() {
+            let (status, value) =
+                r3_get(r#"{"type":"result","protocol":1,"id":"CALL","value":{"job":null}}"#).await;
+            assert_eq!((status, value["code"].as_str()), (404, Some("unknown_job")));
+        }
+
+        #[tokio::test(flavor = "multi_thread")]
+        async fn r3_neighbour_a_job_the_journal_never_had_is_restarted() {
+            let placeholder = restarted_placeholder("job_0123456789abcdef", None);
+            let line =
+                json!({"type":"result","protocol":1,"id":"CALL","value":{"job":placeholder}});
+            let (status, value) = r3_get(&line.to_string()).await;
+            assert_eq!(
+                (status, value["error"]["code"].as_str()),
+                (200, Some("server_restarted"))
             );
         }
     }

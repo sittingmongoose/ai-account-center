@@ -180,3 +180,78 @@ async fn a_stop_while_the_relay_is_starting_is_a_seen_end() {
     let seen = handle.stop().await;
     assert!(seen, "the end was not seen");
 }
+
+#[tokio::test]
+async fn a_session_beside_a_held_job_leaves_the_async_thread_free() {
+    use crate::signin_session::{jobs, journal::Journal, verb};
+
+    let dir = tempfile::tempdir_in(aac_test_support::temp_root_without_links()).expect("root");
+    let root = dir.path().to_path_buf();
+    let id = "job_0123456789abcdef";
+    let spec = jobs::Spec {
+        provider: "codex".into(),
+        kind: jobs::Kind::DeviceCode,
+        mode: "add".into(),
+        account_id: None,
+        profile_name: Some("work".into()),
+        platform: "ubuntu".into(),
+        allowed_origins: vec!["https://auth.openai.com".into()],
+        timeout_ms: 60_000,
+        first_output_timeout_ms: 60_000,
+        command: Command {
+            file: "/bin/sh".into(),
+            args: vec!["-c".into(), "exec sleep 60".into()],
+            env: BTreeMap::new(),
+            pty: false,
+        },
+    };
+    let (stop, mut controls) = tokio::sync::mpsc::unbounded_channel::<aac_protocol::Control>();
+    let (progress, _seen) = tokio::sync::mpsc::unbounded_channel();
+    let session = verb::run_session(
+        spec,
+        root.clone(),
+        Some(id.into()),
+        None,
+        &mut controls,
+        progress,
+    );
+    let watch = async {
+        while !root.join(format!("signin-jobs/{id}.json")).exists() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let holder = std::thread::spawn(move || {
+            for _ in 0..4 {
+                let held = aac_files::wait_while_busy(Duration::from_secs(5), || {
+                    aac_files::registry::claim_as_agent(
+                        "signin-jobs",
+                        &root,
+                        Some(&format!("{id}.json")),
+                    )
+                })
+                .expect("hold the job");
+                std::thread::sleep(Duration::from_millis(450));
+                drop(held);
+                std::thread::sleep(Duration::from_millis(30));
+            }
+            Journal::open(&root)
+                .and_then(|journal| journal.request_cancel(id))
+                .expect("ask for the cancel")
+        });
+        let mut longest = Duration::ZERO;
+        while !holder.is_finished() {
+            let asleep = std::time::Instant::now();
+            tokio::time::sleep(Duration::from_millis(10)).await;
+            longest = longest.max(asleep.elapsed());
+        }
+        assert!(holder.join().expect("the holder").is_some());
+        longest
+    };
+    let (ended, longest) = tokio::join!(session, watch);
+    drop(stop);
+    let (_, stopped) = ended.expect("the session ends");
+    assert!(stopped, "the cancel asked through the journal stops it");
+    assert!(
+        longest < Duration::from_millis(250),
+        "the async thread stood still for {longest:?}"
+    );
+}

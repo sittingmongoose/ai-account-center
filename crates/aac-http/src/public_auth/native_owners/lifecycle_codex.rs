@@ -241,7 +241,7 @@ pub(super) enum RemoveError {
     Stale,
     Failed,
     Stopped(aac_core::Cause),
-    RollbackFailed(RemoveRollbackState),
+    RollbackFailed(RemoveRollbackState, Option<aac_core::Cause>),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -557,23 +557,11 @@ where
     ) -> Result<login_rollback::Switch, PinError>,
     FReg: FnMut(&CodexLease, &Path, &[u8]) -> std::io::Result<()>,
 {
-    let metadata = CodexLease::registry(root).map_err(|err| {
-        if err.kind() == std::io::ErrorKind::WouldBlock {
-            RemoveError::Busy
-        } else {
-            RemoveError::Failed
-        }
-    })?;
+    let metadata = hold_list(root)?;
     let rows = aac_files::registry::rows().map_err(|_| RemoveError::Failed)?;
     let switch_store = owners
         .claim(rows, SWITCH_ROW, root, None)
-        .map_err(|failure| {
-            if failure.cause == aac_core::Cause::Busy {
-                RemoveError::Busy
-            } else {
-                RemoveError::Stopped(failure.cause)
-            }
-        })?;
+        .map_err(stopped)?;
     let mut current = registry(root).map_err(|_| RemoveError::Failed)?;
     let prior_pin = switch_pin(root, name)?;
     step3_review_current(name, &current, prior_pin.is_some())?;
@@ -596,23 +584,22 @@ where
                     .as_ref()
                     .is_some_and(|pins| pins.contains_key(name)) =>
             {
-                return Err(if failure.cause == aac_core::Cause::Busy {
-                    RemoveError::Busy
-                } else {
-                    RemoveError::Stopped(failure.cause)
-                });
+                return Err(stopped(failure));
             }
             Err(_) => {
-                return Err(RemoveError::RollbackFailed(RemoveRollbackState::Unknown));
+                return Err(RemoveError::RollbackFailed(
+                    RemoveRollbackState::Unknown,
+                    Some(failure.cause),
+                ));
             }
             Ok(_) => {}
         }
     }
     if let Some(next) = next
-        && write_registry(&metadata, root, next.as_bytes()).is_err()
+        && let Err(error) = write_registry(&metadata, root, next.as_bytes())
     {
         if let Some(pin) = prior_pin {
-            if repin_fn(root, &switch_store, name, pin).is_err() {
+            if let Err(refused) = repin_fn(root, &switch_store, name, pin) {
                 let state = match login_rollback::read_switch(root) {
                     Ok(Some(sw))
                         if sw
@@ -625,11 +612,14 @@ where
                     Ok(_) => RemoveRollbackState::Unpinned,
                     Err(_) => RemoveRollbackState::Unknown,
                 };
-                return Err(RemoveError::RollbackFailed(state));
+                let cause = match refused {
+                    PinError::Failure(failure) => Some(failure.cause),
+                    _ => None,
+                };
+                return Err(RemoveError::RollbackFailed(state, cause));
             }
-            return Err(RemoveError::Stopped(aac_core::Cause::NotWritable));
         }
-        return Err(RemoveError::Stopped(aac_core::Cause::NotWritable));
+        return Err(stopped(error.into()));
     }
     clear_step3_instance(root, name);
     Ok(())
@@ -750,9 +740,20 @@ pub(super) fn remove(
     remove_in(root, &home, name, reviewed)
 }
 
+fn stopped(failure: aac_core::Failure) -> RemoveError {
+    match failure.cause {
+        aac_core::Cause::Busy => RemoveError::Busy,
+        cause => RemoveError::Stopped(cause),
+    }
+}
+
+fn hold_list(root: &Path) -> Result<CodexLease, RemoveError> {
+    CodexLease::registry(root).map_err(|error| stopped(error.into()))
+}
+
 fn remove_in(root: &Path, home: &Path, name: &str, reviewed: &str) -> Result<(), RemoveError> {
     let activation = CodexLease::activation(home).map_err(|_| RemoveError::Busy)?;
-    let metadata = CodexLease::registry(root).map_err(|_| RemoveError::Failed)?;
+    let metadata = hold_list(root)?;
     let mut current = registry(root).map_err(|_| RemoveError::Failed)?;
     review_current(root, home, name, &current)?;
     if fingerprint(root, home, name, &current)? != reviewed {
@@ -1546,7 +1547,10 @@ mod tests {
         );
         assert_eq!(
             err,
-            Err(RemoveError::RollbackFailed(RemoveRollbackState::Unpinned))
+            Err(RemoveError::RollbackFailed(
+                RemoveRollbackState::Unpinned,
+                Some(aac_core::Cause::NotWritable)
+            ))
         );
         assert!(codex_registry::read(&reg_path).unwrap().has("extra"));
         assert!(
@@ -1842,7 +1846,10 @@ mod tests {
         );
         assert_eq!(
             err,
-            Err(RemoveError::RollbackFailed(RemoveRollbackState::Restored))
+            Err(RemoveError::RollbackFailed(
+                RemoveRollbackState::Restored,
+                Some(aac_core::Cause::NotWritable)
+            ))
         );
         assert!(codex_registry::read(&reg_path).unwrap().has("extra2"));
         assert!(
@@ -1955,5 +1962,66 @@ mod tests {
         assert!(restore_refused);
         assert!(!auth_path.exists());
         assert!(ccs.join("disabled-rollback/0001.moved").exists());
+    }
+
+    fn removal_of_extra(
+        hold: &str,
+        write: impl FnMut(&CodexLease, &Path, &[u8]) -> std::io::Result<()>,
+    ) -> Result<(), RemoveError> {
+        let scope = tempfile::tempdir().unwrap();
+        let root = scope.path().canonicalize().unwrap();
+        let (ccs, owners) = step3_fixture_with_owners(&root);
+        pin_step3(
+            &ccs,
+            &owners,
+            "extra",
+            &"b".repeat(64),
+            "extra@example.test",
+            Some("pro"),
+            "2026-12-14T19:00:00Z",
+        )
+        .unwrap();
+        let reviewed = review(&ccs, "extra", false).unwrap();
+        let rows = aac_files::registry::rows().unwrap();
+        let _list = (hold == "list").then(|| CodexLease::registry(&ccs).unwrap());
+        let _switch =
+            (hold == "switch").then(|| owners.claim(rows, SWITCH_ROW, &ccs, None).unwrap());
+        remove_step3_ops(
+            &ccs,
+            &owners,
+            "extra",
+            &reviewed,
+            login_rollback::unpin_codex_with,
+            login_rollback::pin_codex_with,
+            write,
+        )
+    }
+
+    fn write_list(lease: &CodexLease, root: &Path, bytes: &[u8]) -> std::io::Result<()> {
+        lease.writer().codex_metadata(root, bytes)
+    }
+
+    #[test]
+    fn r3_a_removal_beside_a_held_codex_list_is_busy() {
+        assert_eq!(removal_of_extra("list", write_list), Err(RemoveError::Busy));
+    }
+
+    #[test]
+    fn r3_neighbour_a_removal_beside_a_held_switch_is_busy() {
+        assert_eq!(
+            removal_of_extra("switch", write_list),
+            Err(RemoveError::Busy)
+        );
+        assert_eq!(removal_of_extra("nothing", write_list), Ok(()));
+    }
+
+    #[test]
+    fn r3_a_list_that_may_not_be_written_names_that_cause() {
+        assert_eq!(
+            removal_of_extra("nothing", |_, _, _| Err(
+                std::io::ErrorKind::PermissionDenied.into()
+            )),
+            Err(RemoveError::Stopped(aac_core::Cause::PermissionDenied))
+        );
     }
 }
