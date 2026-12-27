@@ -964,6 +964,16 @@ mod tests {
                 &json!({ "reports": reports }).to_string(),
             )
             .expect("ingest");
+            println!("INGEST {ingested}");
+            for report in &reports {
+                println!("REPORT {}", report["tool"]);
+                for row in report["cells"].as_array().into_iter().flatten() {
+                    println!(
+                        "CELL {} {} {}",
+                        row["hour"], row["modelRaw"], row["costUsd"]
+                    );
+                }
+            }
             assert_eq!(ingested["put"], cells.len(), "{ingested}");
             (root, engine)
         }
