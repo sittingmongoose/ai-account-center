@@ -396,18 +396,6 @@ fn scan_row(kind: &str, file: &str, hour: Option<Arc<str>>, session: Option<&str
     }
 }
 
-fn rss_of(field: &str) -> u64 {
-    std::fs::read_to_string("/proc/self/status")
-        .ok()
-        .and_then(|status| {
-            status
-                .lines()
-                .find(|line| line.starts_with(field))
-                .and_then(|line| line.split_whitespace().nth(1)?.parse().ok())
-        })
-        .unwrap_or(0)
-}
-
 #[test]
 fn a_world_where_one_session_in_ten_has_been_in_use_for_sixty_days_stays_in_budget() {
     let now = at("2027-01-01T00:00:00Z");
@@ -452,7 +440,6 @@ fn a_world_where_one_session_in_ten_has_been_in_use_for_sixty_days_stays_in_budg
             .0
             .len()
     };
-    let before_kib = rss_of("VmRSS:");
     let mut best = u128::MAX;
     let mut kept = 0usize;
     for _ in 0..5 {
@@ -460,12 +447,9 @@ fn a_world_where_one_session_in_ten_has_been_in_use_for_sixty_days_stays_in_budg
         kept = window(&rows, &srows);
         best = best.min(started.elapsed().as_nanos());
     }
-    let after_kib = rss_of("VmRSS:");
-    let peak_kib = rss_of("VmHWM:");
     println!(
-        "MEASURE world_hours={hours} kept_hours={kept} sessions={} ns={best} rss_kib={after_kib} above={} hwm_kib={peak_kib}",
-        srows.len(),
-        after_kib.saturating_sub(before_kib)
+        "MEASURE world_hours={hours} kept_hours={kept} sessions={} ns={best}",
+        srows.len()
     );
     assert!(
         kept < CACHE_ROWS,
