@@ -37,10 +37,14 @@ fn write_newer(
             .get(crate::account_usage::banked::SLOT)
             .filter(|slot| slot.is_object())
             .cloned();
-        let reading = |record: &Value| record["saved"]["reading"].is_object();
-        if order(&saved).unwrap_or(i64::MIN) > order(&kept).unwrap_or(i64::MIN)
-            || (!reading(&kept) && reading(&saved))
-        {
+        let only_the_list = |record: &Value| {
+            record["saved"].as_object().is_some_and(|saved| {
+                saved.len() == 1 && saved.contains_key(crate::account_usage::banked::SLOT)
+            })
+        };
+        if only_the_list(&kept) && !only_the_list(&saved) {
+            kept = saved;
+        } else if order(&saved).unwrap_or(i64::MIN) > order(&kept).unwrap_or(i64::MIN) {
             kept = saved;
         }
         if let Some(slot) = mine
