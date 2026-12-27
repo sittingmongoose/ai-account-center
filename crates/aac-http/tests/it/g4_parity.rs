@@ -699,7 +699,17 @@ async fn discovered_identities_list_each_stored_key_once() {
             .incomplete
             .insert("ubuntu".to_owned(), vec!["*".to_owned()]);
     }
-    assert_eq!(coordinator.discovered_identities(&target, &[]).await, None);
+    let gap = coordinator
+        .discovered_identities(&target, &[])
+        .await
+        .expect("a gap is an answer of its own, never no answer");
+    assert_eq!(gap.unread, ["*"], "the whole store is the gap");
+    assert_eq!(
+        gap.found.len(),
+        3,
+        "what this read found stays, bound or not: {:?}",
+        gap.found
+    );
     assert!(
         state
             .lock()
