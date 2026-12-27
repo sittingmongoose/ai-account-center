@@ -1288,10 +1288,10 @@ impl FailoverCoordinator {
         let mut taken: Vec<UsageIdentity> = Vec::new();
         let mut raw_found: Vec<(UsageIdentity, UsageHost, String, bool, Option<String>)> =
             Vec::new();
-        let collect_unread = |gaps: &[String], unread: &mut Vec<String>| {
-            for selector in bound {
-                if selector_unread(selector, gaps) && !unread.contains(selector) {
-                    unread.push(selector.clone());
+        let keep_gaps = |gaps: &[String], unread: &mut Vec<String>| {
+            for gap in gaps {
+                if !unread.contains(gap) {
+                    unread.push(gap.clone());
                 }
             }
         };
@@ -1309,12 +1309,7 @@ impl FailoverCoordinator {
                 .get(&self.inventory_key(target, host))
                 .cloned()
                 .unwrap_or_default();
-            if gaps.iter().any(|gap| gap == "*" || *gap == source.selector)
-                && !unread.contains(&source.selector)
-            {
-                unread.push(source.selector.clone());
-            }
-            collect_unread(&gaps, &mut unread);
+            keep_gaps(&gaps, &mut unread);
             for candidate in &candidates {
                 if candidate.selectors.iter().any(|s| bound.contains(s))
                     && !taken.contains(&candidate.identity)
@@ -1353,15 +1348,7 @@ impl FailoverCoordinator {
                 .get(&self.inventory_key(target, host))
                 .cloned()
                 .unwrap_or_default();
-            if gaps.iter().any(|gap| gap == "*") {
-                for selector in bound {
-                    if !unread.contains(selector) {
-                        unread.push(selector.clone());
-                    }
-                }
-            } else {
-                collect_unread(&gaps, &mut unread);
-            }
+            keep_gaps(&gaps, &mut unread);
             for candidate in &candidates {
                 if candidate.selectors.iter().any(|s| bound.contains(s))
                     && !taken.contains(&candidate.identity)
@@ -5587,7 +5574,7 @@ mod tests {
         }
     }
 
-    async fn discovered_of(answer: Value) -> Option<usize> {
+    async fn discovered_of(answer: Value) -> Option<(usize, Vec<String>)> {
         struct Deps(Value);
         impl FailoverDeps for Deps {
             fn transport<'a>(
@@ -5628,16 +5615,16 @@ mod tests {
         coordinator
             .discovered_identities(&target, &[])
             .await
-            .map(|discovered| discovered.found.len())
+            .map(|discovered| (discovered.found.len(), discovered.unread))
     }
 
     #[tokio::test]
-    async fn discovery_reads_nothing_when_the_tool_did_not_confirm_the_login() {
+    async fn discovery_keeps_the_gap_when_the_tool_did_not_confirm_the_login() {
         let answer = json!({"version":1,"action":"inventory","candidates":[],"unconfirmedSelectors":["discover"]});
         assert_eq!(
             discovered_of(answer).await,
-            None,
-            "a login the tool found but did not confirm is unread, so discovery says nothing"
+            Some((0, vec!["discover".to_owned()])),
+            "a login the tool found but did not confirm is the gap discover, and a gap is no answer of none"
         );
     }
 
@@ -5646,7 +5633,7 @@ mod tests {
         let answer = json!({"version":1,"action":"inventory","candidates":[]});
         assert_eq!(
             discovered_of(answer).await,
-            Some(0),
+            Some((0, Vec::new())),
             "a read that found no login is a read of none, not an unread one"
         );
     }
