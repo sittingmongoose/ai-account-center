@@ -227,7 +227,7 @@ impl Jobs {
     async fn cancel(&self, native: &NativeOwners, id: String, secure: bool) -> Reply {
         enum Road {
             Answer(Reply),
-            EndedBeforeStarting(DashboardSignInJob),
+            EndedBeforeStarting(Box<DashboardSignInJob>),
             StopThenWait(bool),
             NotHere,
         }
@@ -244,7 +244,7 @@ impl Jobs {
                     record.stop_requested = true;
                     record.job = cancelled(record.job.clone());
                     record.finished_at = Some(now());
-                    Road::EndedBeforeStarting(record.job.clone())
+                    Road::EndedBeforeStarting(Box::new(record.job.clone()))
                 }
                 Some(record) => {
                     let first = !std::mem::replace(&mut record.stop_requested, true);
@@ -260,6 +260,7 @@ impl Jobs {
             Road::Answer(reply) => reply,
             Road::NotHere => self.cancel_elsewhere(native, &id, secure).await,
             Road::EndedBeforeStarting(job) => {
+                let job = *job;
                 self.2.notify_waiters();
                 native.events.publish(DashboardEvent::SigninJob {
                     job: Box::new(job.clone()),
@@ -1440,7 +1441,7 @@ exit 1
             ended.state = "cancelled".into();
             door.jobs.observe(ended);
 
-            assert_eq!(state(&door.cancel(&id).await), CANCELLED);
+            assert_eq!(state(&door.cancel(id).await), CANCELLED);
             assert!(
                 door.journal_calls().is_empty(),
                 "an ended sign-in has nothing to ask"
