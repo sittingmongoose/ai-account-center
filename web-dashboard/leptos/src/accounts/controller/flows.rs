@@ -7,6 +7,21 @@ use super::{
 };
 use serde_json::{Value, json};
 
+pub(super) fn recheck_words(account: &Value, there: &str) -> String {
+    if account.is_null() {
+        return format!("No reading. Sign in{there}, then re-check.");
+    }
+    let (word, step) = crate::words::account_word(text(account, "status"), text(account, "badge"));
+    let sentence = text(account, "message");
+    if !sentence.is_empty() {
+        return format!("{word}. {sentence}");
+    }
+    if step == aac_api::words::NextStep::ReplaceKey {
+        return word.to_string();
+    }
+    format!("{word}. Sign in{there}, then re-check.")
+}
+
 impl Controller {
     pub(super) fn flow(&self, provider: &str) -> Option<&Value> {
         self.state.flows.get(provider)
@@ -1466,11 +1481,6 @@ impl Controller {
                 let account = payload.get("account").cloned().unwrap_or(Value::Null);
                 let found = ["ok", "cached"].contains(&text(&account, "status"));
                 if in_flow && self.flow(&provider).is_some() {
-                    let word = if account.is_null() {
-                        "No reading".to_string()
-                    } else {
-                        crate::words::status_word(text(&account, "status")).to_string()
-                    };
                     fx.extend(self.put_flow(
                         &provider,
                         self.flow_serial(&provider),
@@ -1480,7 +1490,7 @@ impl Controller {
                             "found": found,
                             "error": if found { Value::Null } else { json!({
                                 "title": "No session found yet",
-                                "body": format!("{word}. Sign in there, then re-check."),
+                                "body": recheck_words(&account, " there"),
                             }) },
                         }),
                     ));
@@ -1490,14 +1500,9 @@ impl Controller {
                         "Session found; readings continue on the refresh interval.".into(),
                     ));
                 } else {
-                    let word = if account.is_null() {
-                        "No reading".to_string()
-                    } else {
-                        crate::words::status_word(text(&account, "status")).to_string()
-                    };
                     fx.push(self.info(
                         format!("{} re-checked", provider_word(&provider)),
-                        format!("{word}. Sign in, then re-check."),
+                        recheck_words(&account, ""),
                     ));
                 }
                 fx.extend(self.reload());

@@ -19,6 +19,15 @@ fn status_words(status: &str) -> &'static str {
     }
 }
 
+/// The words for an account's state, from its whole row: a badge (a refused credential's word) wins
+/// over the status, which alone cannot tell a key from a sign-in.
+fn account_words(status: &str, badge: &str) -> &'static str {
+    match aac_core::usage_words::next_step(status, badge) {
+        aac_core::usage_words::NextStep::ReplaceKey => "needs a new key",
+        _ => status_words(status),
+    }
+}
+
 fn cache_reason_words(reason: &str) -> &'static str {
     match reason {
         "read_failed" => "last provider read failed or was skipped",
@@ -604,10 +613,10 @@ pub fn render_snapshot_markdown(snapshot: &Value, sign_in_now: i64) -> String {
             format!(" ({})", who.join(", "))
         };
         let status = member(account, "status").as_str().unwrap_or("");
+        let words = account_words(status, member(account, "badge").as_str().unwrap_or(""));
         lines.push(format!(
-            "- **{label}**{who_text}, {}: {}, {age}",
-            facts.join(", "),
-            status_words(status)
+            "- **{label}**{who_text}, {}: {words}, {age}",
+            facts.join(", ")
         ));
         if status == "cached" {
             let reason = member(account, "cacheReason")
@@ -676,6 +685,7 @@ fn projected_account(account: &Value) -> ProjectedAccount {
         host: member(account, "host").as_str().unwrap_or("").to_owned(),
         active: false,
         status: String::new(),
+        badge: None,
         cache_reason: None,
         reset_ineligible_reason: None,
         sampled_at: None,
@@ -701,6 +711,46 @@ mod watched_tests {
             text.contains("watched over the last 7 days, no change"),
             "{text}"
         );
+    }
+}
+
+#[cfg(test)]
+mod refused_key_word_tests {
+    use super::*;
+
+    fn snapshot(account: Value) -> Value {
+        json!({
+            "version": 1, "generatedAt": "2026-10-15T06:00:00.000Z", "refreshSeconds": 60,
+            "staleAfterSeconds": 300, "accounts": [account], "signIn": [],
+            "signInRenewal": {
+                "runner": "ubuntu", "generatedAt": "2026-10-15T06:00:00.000Z", "stale": false,
+                "enabled": true, "needsYou": []
+            }
+        })
+    }
+
+    #[test]
+    fn a_refused_keys_line_says_a_new_key_is_needed_and_a_sign_in_keeps_needs_sign_in() {
+        let key = json!({
+            "id": "opencode-go:acct:aaaaaaaa", "provider": "opencode-go",
+            "providerLabel": "OpenCode Go", "label": "Key aaaaaaaa", "email": null,
+            "profile": null, "source": "Account on ubuntu", "plan": null, "platform": "ubuntu",
+            "host": "ubuntu", "active": false, "status": "needs_sign_in",
+            "badge": "New key needed", "ageSeconds": 30, "hidden": false, "windows": []
+        });
+        let text = render_snapshot_markdown(&snapshot(key), 1_792_065_600_000);
+        assert!(text.contains("needs a new key"), "{text}");
+        assert!(!text.contains("needs sign-in"), "{text}");
+        let sign_in = json!({
+            "id": "muse:usage", "provider": "muse", "providerLabel": "Muse Code",
+            "label": "Muse Code", "email": null, "profile": null, "source": null, "plan": null,
+            "platform": "ubuntu", "host": "ubuntu", "active": false,
+            "status": "needs_sign_in", "badge": "Sign-in needed", "ageSeconds": 30,
+            "hidden": false, "windows": []
+        });
+        let text = render_snapshot_markdown(&snapshot(sign_in), 1_792_065_600_000);
+        assert!(text.contains("needs sign-in"), "{text}");
+        assert!(!text.contains("needs a new key"), "{text}");
     }
 }
 

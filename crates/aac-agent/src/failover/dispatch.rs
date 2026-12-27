@@ -360,6 +360,9 @@ pub(super) fn failure_from(code: &str, candidate: &Value, retry: &Value, source:
             .filter(|word| aac_core::usage_words::refusal_sentence(word).is_some())
     {
         out["refusedCredential"] = json!(word);
+        if source["refusedCredentialExpired"] == json!(true) {
+            out["refusedCredentialExpired"] = json!(true);
+        }
     }
     out
 }
@@ -1102,6 +1105,7 @@ mod rev1_dispatch {
     fn refused() -> CollectionError {
         CollectionError {
             credential_rejected: true,
+            credential_expired: false,
             status: "needs_sign_in",
             message: "The saved credential was rejected by the usage service.",
             failure_code: None,
@@ -1120,6 +1124,30 @@ mod rev1_dispatch {
     }
 
     #[tokio::test]
+    async fn rev1_a3_the_reply_says_the_key_expired_only_when_the_provider_did() {
+        let (_, reply) = through_dispatch(CollectionError {
+            credential_rejected: true,
+            credential_expired: true,
+            status: "needs_sign_in",
+            message: "The saved credential was rejected by the usage service.",
+            failure_code: None,
+            retry_after: None,
+        })
+        .await;
+        assert_eq!(
+            without_per_run_fields(&reply),
+            refused_key_case("an_opencode_key_expired_with_401"),
+            "{reply}"
+        );
+        let (_, today) = through_dispatch(refused()).await;
+        assert_eq!(today["refusedCredential"], "opencode_key", "{today}");
+        assert!(
+            today.get("refusedCredentialExpired").is_none(),
+            "a 401 without the documented code keeps today's reply: {today}"
+        );
+    }
+
+    #[tokio::test]
     async fn rev1_a2_the_collector_itself_marks_the_key_and_dispatch_keeps_retry_after() {
         let (collected, _) = through_dispatch(refused()).await;
         assert_eq!(
@@ -1128,6 +1156,7 @@ mod rev1_dispatch {
         );
         let (_, limited) = through_dispatch(CollectionError {
             credential_rejected: false,
+            credential_expired: false,
             status: "error",
             message: "The usage service asked to slow down; try again later.",
             failure_code: Some("rate_limited"),
@@ -1222,6 +1251,7 @@ mod rev1_dispatch {
     fn refused_401() -> CollectionError {
         CollectionError {
             credential_rejected: true,
+            credential_expired: false,
             status: "needs_sign_in",
             message: "The saved credential was rejected by the usage service.",
             failure_code: None,
@@ -1232,6 +1262,7 @@ mod rev1_dispatch {
     fn refused_403_without_an_ended_plan() -> CollectionError {
         CollectionError {
             credential_rejected: false,
+            credential_expired: false,
             status: "needs_sign_in",
             message: "The saved account cannot access this plan's usage.",
             failure_code: None,

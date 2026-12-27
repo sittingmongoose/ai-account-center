@@ -392,6 +392,12 @@ pub fn view(data: &Value, ctx: &Ctx, clock: &Clock) -> AccountsView {
             "Paste a dev.meta.ai Cookie header once on a trusted connection for portal quota; never paste a dca: CLI token.".into()
         } else if ws_cap && *id == "opencode-go" {
             "API keys for Go usage; paste an opencode.ai/console Cookie header on a key\u{2019}s row once for its Zen prepaid wallet.".into()
+        } else if *id == "cursor"
+            && mine
+                .iter()
+                .any(|account| !text(account, "badge").is_empty())
+        {
+            rows::cursor_key_command().to_string()
         } else {
             def.how.to_string()
         };

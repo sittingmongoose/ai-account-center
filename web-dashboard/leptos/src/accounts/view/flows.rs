@@ -65,7 +65,7 @@ pub fn job_error_text(job: &Value) -> String {
         "computer_unreachable" | "codex_missing" | "instance_missing" | "logins_unreadable"
         | "agent_outdated" | "install_unconfirmed" | "agy_missing" | "account_unconfirmed"
         | "agy_logins_unreadable" | "saved_copy_not_updated" | "live_login_not_updated"
-        | "end_unconfirmed" => job
+        | "end_unconfirmed" | "sign_in_unconfirmed" => job
             .get("error")
             .map(|error| text(error, "message"))
             .unwrap_or_default()
@@ -1890,6 +1890,7 @@ mod tests {
             "saved_copy_not_updated",
             "live_login_not_updated",
             "end_unconfirmed",
+            "sign_in_unconfirmed",
         ] {
             let job = json!({"provider":"codex","state":"failed",
                 "error":{"code":code,"message":format!("sentence for {code}")}});

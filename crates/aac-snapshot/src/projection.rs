@@ -143,6 +143,8 @@ pub struct ProjectedAccount {
     pub active: bool,
     /// ok, cached, unavailable, error or needs_sign_in.
     pub status: String,
+    /// The badge the row shows above its sentence, when it carries one.
+    pub badge: Option<String>,
     /// The safe retained-reading cause, only for cached rows.
     pub cache_reason: Option<String>,
     /// The allowlisted Claude reset-ineligibility reason, when reported.
@@ -230,6 +232,9 @@ impl ProjectedAccount {
             ("active", json!(self.active)),
             ("status", json!(self.status)),
         ]);
+        if let Some(badge) = &self.badge {
+            members.push(("badge", json!(badge)));
+        }
         if let Some(reason) = &self.cache_reason {
             members.push(("cacheReason", json!(reason)));
         }
@@ -512,6 +517,7 @@ fn account_of(account: &Value, now: i64) -> Option<ProjectedAccount> {
         .as_str()
         .filter(|s| STATUSES.contains(s))
         .unwrap_or("unavailable");
+    let badge = text(member(account, "badge"), 32);
     let cache_reason = if status == "cached" {
         Some(
             member(account, "cacheReason")
@@ -561,6 +567,7 @@ fn account_of(account: &Value, now: i64) -> Option<ProjectedAccount> {
         host: quota_host(account),
         active: member(account, "isActive") == &json!(true),
         status: status.to_owned(),
+        badge,
         cache_reason,
         reset_ineligible_reason,
         sampled_at,
