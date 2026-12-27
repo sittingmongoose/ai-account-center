@@ -964,7 +964,6 @@ mod tests {
                 &json!({ "reports": reports }).to_string(),
             )
             .expect("ingest");
-            println!("INGEST {ingested}");
             assert_eq!(ingested["accepted"], reports.len(), "{ingested}");
             assert_eq!(ingested["refused"], json!([]), "{ingested}");
             (root, engine)
@@ -1082,7 +1081,7 @@ mod tests {
                     "totals",
                     activity["totals"]["estimatedCostUsd"]
                         .as_f64()
-                        .unwrap_or_else(|| panic!("the total: {answer}")),
+                        .expect("the total"),
                 ),
                 ("providers", money(&activity["providers"], "providers")),
                 ("byDay", money(&activity["byDay"], "byDay")),
@@ -1393,7 +1392,7 @@ mod tests {
                             .iter()
                             .find(|row| row["model"] == "model-nine")
                             .and_then(|row| row["estimatedCostUsd"].as_f64())
-                            .unwrap_or_else(|| panic!("the model's cost: {answer}"));
+                            .expect("the model's cost");
                         if (shown - owed).abs() > 0.005 {
                             wrong.push(format!("{tz} {shift:+} h, {name}: {shown} beside {owed}"));
                         }
