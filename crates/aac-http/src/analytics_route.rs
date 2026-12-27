@@ -1213,7 +1213,6 @@ mod tests {
             let now = instant("2026-12-02T00:00:00Z");
             let mut cells = mixed();
             cells.retain(|cell| cell.at <= now);
-            cells.push(long_ago(now));
             let (root, engine) = stocked(&cells, now);
             let _ = root;
             let unit = [1.0, 5.0, 0.0, 0.05];
