@@ -1536,7 +1536,6 @@ mod tests {
 
         #[test]
         #[ignore = "its change is the builtin table's 2027-01-01, a day after the store's clock; it passes unchanged from 2027-01-02"]
-        #[test]
         fn a_view_kept_open_over_the_change_prices_the_next_hours_anew() {
             let change = instant("2027-01-01T08:00:00Z");
             let cells = [
