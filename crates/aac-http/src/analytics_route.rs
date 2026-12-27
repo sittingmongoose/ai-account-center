@@ -1247,10 +1247,10 @@ mod tests {
                     "range=30d",
                     "range=90d",
                     "range=all",
-                    "range=custom&from=2026-11-19&to=2026-12-05",
+                    "range=custom&from=2026-11-19&to=2026-12-01",
                     "range=custom&from=2026-11-10&to=2026-12-01",
-                    "range=custom&from=2026-01-01&to=2026-06-01",
-                    "range=custom&from=2026-05-01&to=2026-05-31",
+                    "range=custom&from=2026-06-01&to=2026-09-01",
+                    "range=custom&from=2026-05-20&to=2026-06-20",
                 ] {
                     let query = format!("{range}&tz={tz}");
                     let answer = view_at_prices(&engine, range, tz, now, &prices);
