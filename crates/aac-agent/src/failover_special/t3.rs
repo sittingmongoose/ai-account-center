@@ -188,19 +188,15 @@ fn logins(home: &Path, tracker: &mut ReadTracker) -> Vec<Login> {
             Err(StrictErr::Failed) => tracker.record_failure(),
         }
     }
-    if found.len() < MAX_LOGINS {
-        match strict_read(home, Path::new(AGY_NATIVE), 16_384) {
-            Ok(raw) => match decode_strict_json_object(&raw) {
-                Some(value) => found.push(Login {
-                    place: NATIVE_PLACE.to_owned(),
-                    raw,
-                    value,
-                }),
-                None => tracker.record_failure(),
-            },
-            Err(StrictErr::Missing) => {}
-            Err(StrictErr::Failed) => tracker.record_failure(),
-        }
+    if found.len() < MAX_LOGINS
+        && let Ok(raw) = strict_read(home, Path::new(AGY_NATIVE), 16_384)
+        && let Some(value) = decode_strict_json_object(&raw)
+    {
+        found.push(Login {
+            place: NATIVE_PLACE.to_owned(),
+            raw,
+            value,
+        });
     }
     found
 }
@@ -2247,7 +2243,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn r3_l1_fault_an_unreadable_agy_login_loses_its_own_answer() {
+    async fn r3_l1_fault_a_login_that_comes_back_keeps_its_answer() {
         let (_dir, home) = fixture_home();
         let native = agys_own_login(&home, "access-own", "refresh-own", LATER);
         let answered = Google::new(vec![(
@@ -2262,11 +2258,19 @@ mod tests {
             1
         );
         fs::set_permissions(&native, fs::Permissions::from_mode(0o000)).expect("unreadable");
-        let found = reading_here(&home, &r3_env(&Google::new(Vec::new()))).await;
+        assert!(
+            reading_here(&home, &r3_env(&Google::new(Vec::new())))
+                .await
+                .candidates
+                .is_empty(),
+            "a login that cannot be read is no account"
+        );
+        fs::set_permissions(&native, fs::Permissions::from_mode(0o600)).expect("readable");
+        let back = reading_here(&home, &r3_env(&Google::new(Vec::new()))).await;
         assert_eq!(
-            found.candidates.len(),
+            back.candidates.len(),
             1,
-            "R3 L1: a login that cannot be read drops its own answer: {found:?}"
+            "R3 L1: a login that comes back is asked about again, its answer was thrown away: {back:?}"
         );
     }
 
