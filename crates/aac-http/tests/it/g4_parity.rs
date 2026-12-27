@@ -691,7 +691,14 @@ async fn discovered_identities_list_each_stored_key_once() {
         )
         .await
         .expect("readable stores");
-    assert_eq!(partial.unread, ["aac-key:2e034ec2"]);
+    assert_eq!(
+        partial
+            .unread
+            .iter()
+            .map(|gap| gap.selector.as_str())
+            .collect::<Vec<_>>(),
+        ["aac-key:2e034ec2"]
+    );
     {
         let mut fixture = state.lock().expect("fixture state");
         fixture.now += 31_000.0;

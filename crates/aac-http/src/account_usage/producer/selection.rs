@@ -115,7 +115,7 @@ fn bound_hosts(sources: &[Source], source: &Source) -> Vec<UsageHost> {
 
 fn settle_unread(
     mut found: Vec<FoundAccount>,
-    unread: &[String],
+    unread: &[Gap],
     known: impl Fn(&str) -> Option<UsageIdentity>,
 ) -> Vec<FoundAccount> {
     for gap in unread.iter().filter(|gap| !gap.named_only) {
@@ -868,7 +868,7 @@ mod tests {
         Copies, FoundAccount, Keyed, Lists, UsageIdentity, bound_selectors, one_row_per_identity,
         pinned_sources, rebind, settle_unread,
     };
-    use crate::account_usage::coordinator::Discovered;
+    use crate::account_usage::coordinator::{Discovered, Gap};
     use crate::account_usage::sources::{Credential, Source};
     use serde_json::json;
 
