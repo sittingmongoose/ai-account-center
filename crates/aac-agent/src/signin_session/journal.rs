@@ -399,7 +399,9 @@ impl Journal {
             entry.job["updatedAt"] = json!(crate::signin_session::jobs::iso(now_ms));
             entry.finished_at = Some(now_ms);
             entry.install_pending = false;
-            Ok((json!({ "job": entry.job.clone() }), Some(entry)))
+            let answer = json!({ "job": entry.job.clone() });
+            entry.job = recovery_job(&entry.job);
+            Ok((answer, Some(entry)))
         })
     }
 }

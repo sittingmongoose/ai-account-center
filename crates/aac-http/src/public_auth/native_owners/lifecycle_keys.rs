@@ -898,10 +898,13 @@ mod tests {
             source,
         };
         let lease = store.local_writer(key_id(source).unwrap()).await.unwrap();
-        assert!(matches!(
-            store.local_writer("deadbeef").await,
-            Err(Failure::KeyStore)
-        ));
+        assert!(
+            matches!(
+                store.local_writer("deadbeef").await,
+                Err(Failure::Stopped(_))
+            ),
+            "a claim that fails carries what stopped it"
+        );
         drop(lease);
         let files = std::fs::read_dir(root.join("account-usage/keys"))
             .unwrap()

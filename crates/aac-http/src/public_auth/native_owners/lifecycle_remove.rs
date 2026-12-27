@@ -1481,15 +1481,7 @@ mod tests {
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).unwrap();
         }
-        let buffer: LogBuffer = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-        tracing::subscriber::set_global_default(
-            tracing_subscriber::fmt()
-                .with_writer(Capture(buffer.clone()))
-                .with_ansi(false)
-                .with_max_level(tracing::Level::WARN)
-                .finish(),
-        )
-        .expect("this case runs alone in its process");
+        let (_own, buffer) = removal_log();
         let (native, jobs) = start_native(&root).await;
         ready_root(&root, &native).await;
         let rows = aac_files::registry::rows().unwrap();

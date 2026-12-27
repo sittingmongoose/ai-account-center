@@ -1513,7 +1513,11 @@ mod tests {
             login_rollback::pin_codex_with,
             |_, _, _| Err(std::io::Error::other("enospc")),
         );
-        assert_eq!(err, Err(RemoveError::Failed));
+        assert_eq!(
+            err,
+            Err(RemoveError::Stopped(aac_core::Cause::NotWritable)),
+            "a full disk is named, not called failed"
+        );
         assert!(codex_registry::read(&reg_path).unwrap().has("extra"));
         assert_eq!(
             login_rollback::read_switch(&ccs)
