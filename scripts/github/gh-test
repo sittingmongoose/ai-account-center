@@ -299,42 +299,29 @@ def rehearsal(head, branch):
 
 
 def pattern_matches(pattern, branch):
-    regex = ""
-    at = 0
-    while at < len(pattern):
-        char = pattern[at]
-        if char == "*" and pattern[at:at + 2] == "**":
-            regex += ".*"
-            at += 2
-            continue
-        if char == "*":
-            regex += "[^/]*"
-        elif char == "?":
-            regex += "[^/]"
+    if re.search(r"[\[+?\\]", pattern):
+        return None
+    parts = re.split(r"(\*\*|\*)", pattern)
+    wild = {"**": ".*", "*": "[^/]*"}
+    return re.fullmatch("".join(wild.get(part) or re.escape(part) for part in parts), branch) is not None
+
+
+def listed(patterns):
+    return [patterns] if isinstance(patterns, str) else [str(pattern) for pattern in patterns or []]
+
+
+def branches_admit(patterns, branch):
+    admitted = False
+    for pattern in listed(patterns):
+        if pattern.startswith("!"):
+            admitted = admitted and pattern_matches(pattern[1:], branch) is not True
         else:
-            regex += re.escape(char)
-        at += 1
-    return re.fullmatch(regex, branch) is not None
-
-
-def branch_matches(patterns, branch):
-    if isinstance(patterns, str):
-        patterns = [patterns]
-    allowed = [pattern for pattern in patterns if not pattern.startswith("!")]
-    refused = [pattern[1:] for pattern in patterns if pattern.startswith("!")]
-    if any(pattern_matches(pattern, branch) for pattern in refused):
-        return False
-    return any(pattern_matches(pattern, branch) for pattern in allowed)
+            admitted = admitted or pattern_matches(pattern, branch) is not False
+    return admitted
 
 
 def starts_on_push(workflow, branch):
-    try:
-        sections = yaml.load(workflow, Loader=NoDuplicateKeys)
-    except yaml.YAMLError:
-        return True
-    if not isinstance(sections, dict):
-        return True
-    events = sections.get(True, sections.get("on"))
+    events = workflow.get(True, workflow.get("on"))
     if isinstance(events, str):
         return events in ("push", "create")
     if isinstance(events, list):
@@ -347,30 +334,19 @@ def starts_on_push(workflow, branch):
         return False
     push = events["push"] or {}
     if "branches" in push:
-        return branch_matches(push["branches"], branch)
-    if "tags" in push or "tags-ignore" in push:
-        return False
+        return branches_admit(push["branches"], branch)
     if "branches-ignore" in push:
-        return not branch_matches(push["branches-ignore"], branch)
-    return True
+        return not any(pattern_matches(pattern, branch) for pattern in listed(push["branches-ignore"]))
+    return "tags" not in push and "tags-ignore" not in push
 
 
 def refuse_other_runs(head, branch):
     folder = ".github/workflows/"
-    paths = git("ls-tree", "--full-tree", "--name-only", head, folder).splitlines()
     others = []
-    for path in paths:
-        text = git("show", f"{head}:{path}")
-        try:
-            loaded = yaml.load(text, Loader=NoDuplicateKeys)
-        except yaml.YAMLError:
-            loaded = None
-        if not isinstance(loaded, dict):
-            refuse(f"{path.removeprefix(folder)} of this commit does not load as YAML, and a workflow "
-                   "GitHub cannot read fails every push and mails the repository's owner: repair it "
-                   "before a lane")
-        if starts_on_push(text, branch):
-            others.append(path.removeprefix(folder))
+    for path in git("ls-tree", "--full-tree", "--name-only", head, folder).splitlines():
+        name = path.removeprefix(folder)
+        if starts_on_push(load_workflow(git("show", f"{head}:{path}"), f"{name} of this commit"), branch):
+            others.append(name)
     if others:
         refuse(f"GitHub would also start {', '.join(others)} of this commit on the lane, and a red run mails the "
                "repository's owner. Is this the folder you meant? Start gh-test in your own checkout, on a commit "

@@ -161,6 +161,16 @@ describe('rev2: which pushes start a workflow', () => {
     ['branches-ignore names main', '  push:\n    branches-ignore: [main]\n', 2],
     ['every push', '  push:\n', 2],
     ['only main', '  push:\n    branches: [main]\n', 0],
+    ['tags beside branches-ignore', "  push:\n    tags: ['v*']\n    branches-ignore: [main]\n", 2],
+    ['tags beside branches-ignore of the lanes', "  push:\n    tags: ['v*']\n    branches-ignore: ['lane/**']\n", 0],
+    ['a no and then a yes again', "  push:\n    branches: ['**', '!lane/**', 'lane/f*']\n", 2],
+    ['a no and then a yes for others', "  push:\n    branches: ['**', '!lane/**', 'release/**']\n", 0],
+    ['letters in brackets', "  push:\n    branches: ['lane/[a-z]**']\n", 2],
+    ['a letter and a plus', "  push:\n    branches: ['[a-z]+/**']\n", 2],
+    ['a letter and a question mark', "  push:\n    branches: ['lanes?/**']\n", 2],
+    ['a no in brackets', "  push:\n    branches: ['**', '!lane/[0-9]**']\n", 2],
+    ['branches-ignore in brackets', "  push:\n    branches-ignore: ['lane/[0-9]**']\n", 2],
+    ['only a tag that is ignored', "  push:\n    tags-ignore: ['v*']\n", 0],
   ];
   for (const [what, on, want] of cases) {
     test(what, async () => {
