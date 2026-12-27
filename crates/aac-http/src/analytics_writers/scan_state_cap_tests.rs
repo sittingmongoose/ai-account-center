@@ -454,7 +454,7 @@ fn a_world_where_one_session_in_ten_has_been_in_use_for_sixty_days_stays_in_budg
     };
     let before_kib = rss_of("VmRSS:");
     let mut best = u128::MAX;
-    let mut kept = 0;
+    let mut kept = 0usize;
     for _ in 0..5 {
         let started = std::time::Instant::now();
         kept = window(&rows, &srows);
