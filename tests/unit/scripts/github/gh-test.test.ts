@@ -388,12 +388,17 @@ describe('the rehearsal of Push CI', () => {
     for (const unreadable of [
       'include: ${{ fromJSON(vars.parts) }}',
       "part: ${{ fromJSON(github.ref == 'x' && '[one]' || '[one, two]') }}",
-      "part: [one, two]') }}",
     ]) {
       const refused = await runTool(makeLab(named.replace('part: [one, two]', unreadable)), 'push-ci');
       expect(refused.stderr, unreadable).toContain('cannot count the matrix line');
       expect(refused.status, unreadable).toBe(2);
     }
+    const doesNotLoad = await runTool(
+      makeLab(named.replace('part: [one, two]', "part: [one, two]') }}")),
+      'push-ci'
+    );
+    expect(doesNotLoad.stderr).toContain('push-ci.yml of this commit does not load as YAML');
+    expect(doesNotLoad.status).toBe(2);
   });
 
   test('the real push-ci.yml: every job gets the large limit and every own limit is found', async () => {
