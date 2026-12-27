@@ -598,26 +598,26 @@ where
     if let Some(next) = next
         && let Err(error) = write_registry(&metadata, root, next.as_bytes())
     {
-        if let Some(pin) = prior_pin {
-            if let Err(refused) = repin_fn(root, &switch_store, name, pin) {
-                let state = match login_rollback::read_switch(root) {
-                    Ok(Some(sw))
-                        if sw
-                            .codex
-                            .as_ref()
-                            .is_some_and(|pins| pins.contains_key(name)) =>
-                    {
-                        RemoveRollbackState::Restored
-                    }
-                    Ok(_) => RemoveRollbackState::Unpinned,
-                    Err(_) => RemoveRollbackState::Unknown,
-                };
-                let cause = match refused {
-                    PinError::Failure(failure) => Some(failure.cause),
-                    _ => None,
-                };
-                return Err(RemoveError::RollbackFailed(state, cause));
-            }
+        if let Some(pin) = prior_pin
+            && let Err(refused) = repin_fn(root, &switch_store, name, pin)
+        {
+            let state = match login_rollback::read_switch(root) {
+                Ok(Some(sw))
+                    if sw
+                        .codex
+                        .as_ref()
+                        .is_some_and(|pins| pins.contains_key(name)) =>
+                {
+                    RemoveRollbackState::Restored
+                }
+                Ok(_) => RemoveRollbackState::Unpinned,
+                Err(_) => RemoveRollbackState::Unknown,
+            };
+            let cause = match refused {
+                PinError::Failure(failure) => Some(failure.cause),
+                _ => None,
+            };
+            return Err(RemoveError::RollbackFailed(state, cause));
         }
         return Err(stopped(error.into()));
     }

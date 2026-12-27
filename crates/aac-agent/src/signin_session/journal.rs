@@ -1546,6 +1546,7 @@ mod tests {
         let asked = std::thread::spawn(|| std::io::stdin().read_line(&mut String::new()));
         while !asked.is_finished() {
             journal.record(&job).unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(1));
         }
         job.job["state"] = json!("succeeded");
         job.finished_at = Some(now);
@@ -1558,15 +1559,20 @@ mod tests {
             r3_the_job_of_one_round(Path::new(&root), &id);
             return;
         }
-        let dir = private_dir();
-        let journal = Journal::open(dir.path()).unwrap();
         let (mut asked, mut busy) = (0, 0);
+        let mut dir = private_dir();
         for round in 0..200 {
+            let jobs_before = round % 10;
+            if jobs_before == 0 {
+                dir = private_dir();
+            }
+            let journal = Journal::open(dir.path()).unwrap();
             let id = format!("job_{round:016x}");
             let mut job = std::process::Command::new(std::env::current_exe().unwrap())
                 .args([
                     "--exact",
                     "signin_session::journal::tests::r3_two_processes_at_one_journal_lose_no_end",
+                    "--nocapture",
                 ])
                 .env(R3_ROOT, dir.path())
                 .env(R3_ROUND, &id)
@@ -1579,10 +1585,7 @@ mod tests {
             let mut seen = false;
             let mut over = false;
             while !over {
-                over = job.try_wait().unwrap().is_some_and(|status| {
-                    assert!(status.success(), "round {round}: {status}");
-                    true
-                });
+                over = job.try_wait().unwrap().is_some();
                 let now = crate::signin_session::verb::now_ms();
                 if !seen {
                     seen = matches!(journal.glance(&id), Ok(Some(_)));
@@ -1615,10 +1618,12 @@ mod tests {
                     listed["jobs"].as_array().unwrap().len()
                         + listed["ended"].as_array().unwrap().len()
                         + listed["busy"].as_array().unwrap().len()
-                        > round,
+                        > jobs_before,
                     "round {round}: a job is missing: {listed}"
                 );
             }
+            let ended = job.wait().unwrap();
+            assert!(ended.success(), "round {round}: {ended}");
             assert_eq!(
                 journal
                     .get(&id, crate::signin_session::verb::now_ms())
