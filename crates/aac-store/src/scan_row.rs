@@ -70,10 +70,10 @@ pub fn only_session_of_file<'a>(srows: impl IntoIterator<Item = &'a ScanRow>) ->
 
 /// The session an hour row belongs to: its own, else the only session of its file.
 pub fn session_of_hour<'a>(row: &'a ScanRow, only_of_file: &HashMap<&'a str, Option<&'a str>>) -> Option<&'a str> {
-    row.session
-        .as_deref()
-        .filter(|session| !session.is_empty())
-        .or_else(|| only_of_file.get(&*row.file).copied().flatten())
+    match row.session.as_deref() {
+        Some(session) => Some(session).filter(|session| !session.is_empty()),
+        None => only_of_file.get(&*row.file).copied().flatten(),
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
