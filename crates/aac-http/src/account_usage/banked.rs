@@ -338,7 +338,7 @@ mod tests {
         assert_eq!(
             carried(Some(&record)).expect("slot")["resets"]
                 .as_array()
-                .unwrap()
+                .expect("resets")
                 .len(),
             2
         );
@@ -361,7 +361,7 @@ mod tests {
             join(&mut record, None, now);
             let slot = carried(Some(&record)).expect("slot");
             assert_eq!(slot["readAtMs"], READ_AT);
-            assert_eq!(slot["resets"].as_array().unwrap().len(), 2);
+            assert_eq!(slot["resets"].as_array().expect("resets").len(), 2);
         }
     }
 
@@ -376,7 +376,7 @@ mod tests {
         );
         let slot = carried(Some(&record)).expect("slot");
         assert_eq!(
-            slot["resets"].as_array().unwrap().len(),
+            slot["resets"].as_array().expect("resets").len(),
             2,
             "a failed read wiped the list"
         );
@@ -436,7 +436,7 @@ mod tests {
     fn rows_carry_the_label_the_count_the_buckets_and_the_expiry() {
         let mut row = json!({"windows": [{"key": "gemini-5h", "usedPercent": 12.0}]});
         assert!(put(&mut row, carried(Some(&listed())).as_ref(), READ_AT));
-        let windows = row["windows"].as_array().unwrap();
+        let windows = row["windows"].as_array().expect("windows");
         assert_eq!(windows.len(), 3);
         assert_eq!(windows[0]["key"], "gemini-5h");
         assert_eq!(windows[1]["key"], "banked_resets");
@@ -476,7 +476,7 @@ mod tests {
         assert!(put(&mut row, carried(Some(&record)).as_ref(), READ_AT));
         let labels: Vec<&str> = row["windows"]
             .as_array()
-            .unwrap()
+            .expect("windows")
             .iter()
             .filter_map(|window| window["label"].as_str())
             .collect();
@@ -513,7 +513,7 @@ mod tests {
         assert!(put(&mut row, carried(Some(&record)).as_ref(), READ_AT));
         let keys: Vec<&str> = row["windows"]
             .as_array()
-            .unwrap()
+            .expect("windows")
             .iter()
             .filter_map(|window| window["key"].as_str())
             .collect();
@@ -528,7 +528,7 @@ mod tests {
         assert!(put(&mut row, slot.as_ref(), READ_AT));
         let keys: Vec<&str> = row["windows"]
             .as_array()
-            .unwrap()
+            .expect("windows")
             .iter()
             .filter_map(|window| window["key"].as_str())
             .collect();

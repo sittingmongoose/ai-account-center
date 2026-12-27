@@ -174,7 +174,6 @@ async fn a_second_read_on_the_same_computer_is_refused_while_the_first_runs() {
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path().join("home");
     fs::create_dir_all(&home).unwrap();
-    let pid_file = dir.path().join("server.pid");
     let started_file = dir.path().join("started");
     let bin = fake_agy(dir.path(), &started_script(&started_file));
     let first_bin = bin.clone();
@@ -298,12 +297,16 @@ async fn a_server_left_by_a_killed_agent_is_ended_before_the_next_read() {
     let left_home = parent.join("agy-usage-1-left");
     let known = left_home.join(".gemini").join("antigravity-cli");
     fs::create_dir_all(&known).unwrap();
-    let mut left = std::process::Command::new("/bin/sh")
-        .arg("-c")
-        .arg("sleep 60")
-        .env("AAC_TEST_STAGED_HOME", &left_home)
-        .spawn()
-        .unwrap();
+    let mut left = {
+        use std::os::unix::process::CommandExt as _;
+        std::process::Command::new("/bin/sh")
+            .arg("-c")
+            .arg("sleep 60")
+            .env("AAC_TEST_STAGED_HOME", &left_home)
+            .process_group(0)
+            .spawn()
+            .unwrap()
+    };
     fs::write(
         known.join("cli-server.json"),
         json!({"pid": left.id(), "port": 1, "csrfToken": "invented-csrf-token-value-123456"})

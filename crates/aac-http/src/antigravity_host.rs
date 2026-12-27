@@ -43,6 +43,10 @@ pub(crate) fn fixture_shared(ccs: &Path, home: &Path) -> Arc<Host> {
     host
 }
 
+/// A test's own agent, answering each verb for a profile instead of a computer.
+#[cfg(test)]
+pub(crate) type StandIn = dyn Fn(&str, &str) -> Option<Value> + Send + Sync;
+
 /// The Antigravity profile host for one CCS scope.
 pub struct Host {
     ccs: PathBuf,
@@ -53,7 +57,7 @@ pub struct Host {
     #[cfg(test)]
     panic_reads: std::sync::atomic::AtomicBool,
     #[cfg(test)]
-    stand_in: Mutex<Option<Arc<dyn Fn(&str, &str) -> Option<Value> + Send + Sync>>>,
+    stand_in: Mutex<Option<Arc<StandIn>>>,
 }
 
 impl Host {
@@ -78,7 +82,7 @@ impl Host {
 
     /// A test's own agent: it answers each verb for a profile instead of a computer.
     #[cfg(test)]
-    pub(crate) fn stand_in(&self, answer: Arc<dyn Fn(&str, &str) -> Option<Value> + Send + Sync>) {
+    pub(crate) fn stand_in(&self, answer: Arc<StandIn>) {
         *self
             .stand_in
             .lock()

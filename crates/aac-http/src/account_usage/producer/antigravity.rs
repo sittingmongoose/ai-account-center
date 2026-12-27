@@ -802,7 +802,7 @@ pub(super) mod tests {
             .shown(quota_row("ok", Some(&iso(read_at)), 12.0))
             .await;
         assert_eq!(
-            row["windows"].as_array().unwrap().len(),
+            row["windows"].as_array().expect("windows").len(),
             1,
             "the usage row stays what main serves: {row}"
         );
@@ -840,7 +840,7 @@ pub(super) mod tests {
             .await;
         let keys: Vec<&str> = shown["windows"]
             .as_array()
-            .unwrap()
+            .expect("windows")
             .iter()
             .filter_map(|window| window["key"].as_str())
             .collect();
@@ -935,7 +935,11 @@ pub(super) mod tests {
             "a list that never answered held the usage for {:?}",
             started.elapsed()
         );
-        assert_eq!(row["windows"].as_array().unwrap().len(), 1, "{row}");
+        assert_eq!(
+            row["windows"].as_array().expect("windows").len(),
+            1,
+            "{row}"
+        );
     }
 
     #[tokio::test]
