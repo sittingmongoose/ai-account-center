@@ -12,7 +12,7 @@ use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
 };
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, SystemTime};
 
 /// Upper bound for individual private provider inputs.
 pub const MAX_PROFILE_BYTES: usize = 1024 * 1024;
