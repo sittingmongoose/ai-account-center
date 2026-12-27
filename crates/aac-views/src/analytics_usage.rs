@@ -211,9 +211,10 @@ pub struct Rate {
     pub cache_read: f64,
     /// `source` (`"builtin"` when the row carries none).
     pub source: String,
-    /// Every moment the price's own table changed at, in order, as the parts and the row give them.
-    /// Empty when the table never changed, which is also what a model CCS lists no rate for carries.
-    pub changed: Vec<i64>,
+    /// Every moment the price's own table changed at, in order, each with the hours of the parts
+    /// whose table holds it. Empty when the table never changed, which is also what a model CCS
+    /// lists no rate for carries.
+    pub changed: Vec<Change>,
     /// Whether other hours of the model have other prices than this one.
     pub other_prices: bool,
     /// The earliest hour this price was used at, in milliseconds.
@@ -224,6 +225,17 @@ pub struct Rate {
     pub unlisted: bool,
     /// Whether a part of the model has no listed price and no logged cost.
     pub unlogged: bool,
+}
+
+/// One moment of a price's table, and the hours the parts whose table holds it were used at.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Change {
+    /// The moment the price changed at, in milliseconds.
+    pub at: i64,
+    /// The earliest hour a part whose table holds this moment was used at.
+    pub first: i64,
+    /// The latest hour a part whose table holds this moment was used at.
+    pub last: i64,
 }
 
 /// One part of a model's price: a listed price, or the facts of a part that has none.
@@ -264,13 +276,14 @@ pub fn join(parts: impl IntoIterator<Item = Part>) -> Option<Rate> {
 }
 
 impl Rate {
-    /// The days the price changed at between the earliest and the latest hour it was used at, in
-    /// order: the moments of its own table that fall in `(first, used]`.
+    /// The days the price changed at between the earliest and the latest hour a part that holds the
+    /// moment was used at, in order: the moments of its own table where a part was used before and
+    /// at or after them.
     pub fn days(&self) -> Vec<i64> {
         self.changed
             .iter()
-            .copied()
-            .filter(|at| *at > self.first && *at <= self.used)
+            .filter(|moment| moment.first < moment.at && moment.at <= moment.last)
+            .map(|moment| moment.at)
             .collect()
     }
 
@@ -279,7 +292,7 @@ impl Rate {
         let mut value = json!({ "in": self.input, "out": self.output, "cw": self.cache_write, "cr": self.cache_read, "source": self.source });
         if let Value::Object(fields) = &mut value {
             if !self.changed.is_empty() {
-                fields.insert("changedAt".into(), json!(self.changed));
+                fields.insert("changedAt".into(), changes_json(&self.changed));
             }
             if self.other_prices {
                 fields.insert("otherPrices".into(), json!(true));
@@ -295,10 +308,7 @@ impl Rate {
             } else {
                 (self, other)
             };
-        let mut changed = kept.changed.clone();
-        changed.extend(other.changed.iter().copied());
-        changed.sort_unstable();
-        changed.dedup();
+        let changed = merge_changes(&kept.changed, &other.changed);
         Rate {
             changed,
             first: kept.first.min(other.first),
@@ -333,6 +343,34 @@ impl Rate {
     }
 }
 
+/// The moments of two parts' tables, united by moment: the earlier first hour of the parts that hold
+/// the moment and the later last one.
+fn merge_changes(mine: &[Change], theirs: &[Change]) -> Vec<Change> {
+    let mut out: Vec<Change> = Vec::with_capacity(mine.len() + theirs.len());
+    for moment in mine.iter().chain(theirs) {
+        match out.binary_search_by_key(&moment.at, |held| held.at) {
+            Ok(at) => {
+                out[at].first = out[at].first.min(moment.first);
+                out[at].last = out[at].last.max(moment.last);
+            }
+            Err(at) => out.insert(at, moment.clone()),
+        }
+    }
+    out
+}
+
+/// The `changedAt` the view writes: each moment with the hours the parts that hold it were used at.
+pub(crate) fn changes_json(changed: &[Change]) -> Value {
+    Value::Array(
+        changed
+            .iter()
+            .map(
+                |moment| json!({ "at": moment.at, "firstAt": moment.first, "usedAt": moment.last }),
+            )
+            .collect(),
+    )
+}
+
 fn rate_fields(row: Option<&Value>) -> Option<[f64; 4]> {
     let row = row?;
     let value = |key: &str| {
@@ -346,6 +384,16 @@ fn rate_fields(row: Option<&Value>) -> Option<[f64; 4]> {
         value("cacheCreationPerMillion")?,
         value("cacheReadPerMillion")?,
     ])
+}
+
+/// One moment of a served price's table, as `changedAt` carries it: `at`, `firstAt`, `usedAt`.
+fn change_of(value: &Value) -> Option<Change> {
+    let at = value.get("at").and_then(Value::as_i64)?;
+    Some(Change {
+        at,
+        first: value.get("firstAt").and_then(Value::as_i64).unwrap_or(at),
+        last: value.get("usedAt").and_then(Value::as_i64).unwrap_or(at),
+    })
 }
 
 /// `listedRate`: the server's published rates for a model, when they are a listed rate.
@@ -372,8 +420,8 @@ pub fn listed_rate(rates: Option<&Value>) -> Option<Rate> {
             .map(|moments| {
                 moments
                     .iter()
-                    .filter_map(Value::as_i64)
-                    .collect::<Vec<i64>>()
+                    .filter_map(change_of)
+                    .collect::<Vec<Change>>()
             })
             .unwrap_or_default(),
         other_prices: rates.get("otherPrices").and_then(Value::as_bool) == Some(true),
@@ -1683,7 +1731,11 @@ mod tests {
             cache_write: 0.0,
             cache_read: 0.2,
             source: "builtin".to_owned(),
-            changed: vec![1_798_790_400_000],
+            changed: vec![Change {
+                at: 1_798_790_400_000,
+                first: 1_798_780_800_000,
+                last: 1_798_800_000_000,
+            }],
             other_prices: false,
             first: 1_798_780_800_000,
             used: 1_798_800_000_000,
@@ -1731,7 +1783,14 @@ mod tests {
             assert!(unlisted.unlisted, "the part without a price was logged");
             assert!(!unlisted.unlogged);
             assert!(!unlisted.other_prices);
-            assert_eq!(unlisted.changed, vec![1_798_790_400_000]);
+            assert_eq!(
+                unlisted.changed,
+                vec![Change {
+                    at: 1_798_790_400_000,
+                    first: 1_798_780_800_000,
+                    last: 1_798_800_000_000,
+                }]
+            );
         }
         for parts in [
             vec![part(priced()), without_a_price(false, true)],

@@ -124,6 +124,76 @@ fn release_69_upgrade_preserves_coalesced_complete_activity() {
 }
 
 #[test]
+fn an_older_hour_sent_again_with_fewer_tokens_never_lowers_the_day() {
+    let dir = temp_dir("act-older-hour-never-lowers");
+    let hour = T0 + 42 * D;
+    let minute = 60_000;
+    let last = hour + 3 * H;
+    let engine = open(&dir);
+    ingest(
+        &engine,
+        vec![report(
+            "ubuntu",
+            hour + 45 * minute,
+            "ok",
+            true,
+            Some(hour),
+            vec![cell(hour, Some(SESSION_A), "gpt-6", 1200)],
+        )],
+    );
+    assert_eq!(tokens_in(&engine, hour, hour + H), 1200);
+    let again = ingest(
+        &engine,
+        vec![report(
+            "ubuntu",
+            last + 5 * minute,
+            "ok",
+            true,
+            Some(last),
+            vec![cell(hour, Some(SESSION_A), "gpt-6", 300)],
+        )],
+    );
+    assert_eq!(again["refused"], json!([]));
+    assert_eq!(
+        tokens_in(&engine, hour, hour + H),
+        1200,
+        "an hour outside the span keeps the higher count"
+    );
+    assert_eq!(again["put"], json!(0), "{again}");
+}
+
+#[test]
+fn a_second_pass_over_an_unchanged_log_writes_nothing() {
+    let dir = temp_dir("act-second-pass-writes-nothing");
+    let hour = T0 + 43 * D;
+    let engine = open(&dir);
+    let cells = vec![
+        cell(hour, Some(SESSION_A), "gpt-6", 700),
+        cell(hour + H, None, "gpt-6", 200),
+    ];
+    let first = ingest(
+        &engine,
+        vec![report(
+            "ubuntu",
+            hour + 10 * 60_000,
+            "ok",
+            true,
+            Some(hour),
+            cells.clone(),
+        )],
+    );
+    assert_eq!(first["refused"], json!([]));
+    let before = dump(&engine);
+    let second = ingest(
+        &engine,
+        vec![report("ubuntu", hour + 10 * 60_000, "ok", true, Some(hour), cells)],
+    );
+    assert_eq!(second["put"], json!(0), "{second}");
+    assert_eq!(second["deleted"], json!(0), "{second}");
+    assert_eq!(dump(&engine), before, "the day is as it was");
+}
+
+#[test]
 fn a_delayed_complete_after_a_partial_read_never_lowers_after_a_rebuild() {
     let dir = temp_dir("act-delayed-after-partial-rebuild");
     let hour = T0 + 40 * D;

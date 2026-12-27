@@ -384,6 +384,7 @@ struct ModelSlot {
     tokens: [u64; 4],
     logged: f64,
     unlogged: [f64; 4],
+    first_ms: i64,
     last_ms: i64,
 }
 
@@ -554,6 +555,7 @@ fn each_session(rows: &[&ScanRow], srows: &[&ScanRow], pricing: &dyn Pricing, mu
                     tokens: [0; 4],
                     logged: 0.0,
                     unlogged: [0.0; 4],
+                    first_ms: first,
                     last_ms: last,
                 });
                 bucket.models.last_mut().expect("model just pushed")
@@ -563,6 +565,7 @@ fn each_session(rows: &[&ScanRow], srows: &[&ScanRow], pricing: &dyn Pricing, mu
         for (total, value) in model.tokens.iter_mut().zip(tokens) {
             *total += value;
         }
+        model.first_ms = model.first_ms.min(first);
         model.last_ms = model.last_ms.max(last);
         if known_cost(row) {
             model.logged += row.cost;
@@ -589,7 +592,7 @@ fn each_session(rows: &[&ScanRow], srows: &[&ScanRow], pricing: &dyn Pricing, mu
             let at = hours.map_or(model.last_ms, |hours| hours.last_at);
             let late = resolution.price.at(at);
             let (covered, rest) = covered_by_hours(model.unlogged, hours);
-            let mut unlogged_cost = listed(rest, resolution.price.at(bucket.first_ms));
+            let mut unlogged_cost = listed(rest, resolution.price.at(model.first_ms));
             if let Some(hours) = hours {
                 unlogged_cost += listed(covered, weighted_rates(hours, late));
             }
@@ -941,6 +944,72 @@ mod tests {
         let breakdown = &worker["session"][0]["modelBreakdowns"][0];
         assert_eq!(breakdown["inputTokens"], 2_000_000);
         assert_eq!(breakdown["cost"], 3.0);
+    }
+
+    struct StepFor {
+        from: i64,
+        stepped: &'static str,
+    }
+
+    impl Pricing for StepFor {
+        fn resolve(&self, model: &str, _provider: Option<&str>) -> PricingResolution {
+            let price = if model == self.stepped {
+                Price::new(rates(1.0, 0.0), vec![(self.from, rates(2.0, 0.0))])
+            } else {
+                Price::one(rates(1.0, 0.0))
+            };
+            PricingResolution {
+                price,
+                source: "builtin".to_owned(),
+            }
+        }
+    }
+
+    fn session_row(model: &'static str, first: i64, last: i64) -> ScanRow {
+        ScanRow {
+            model: Arc::from(model),
+            first: Some(first),
+            last: Some(last),
+            hour: None,
+            tokens: [1_000_000, 0, 0, 0],
+            ..changed_hour(CHANGE)
+        }
+    }
+
+    #[test]
+    fn a_session_prices_each_model_from_its_own_first_hour() {
+        let pricing = StepFor {
+            from: CHANGE,
+            stepped: "b-model",
+        };
+        let costs = |second: ScanRow| -> Vec<(String, f64)> {
+            let rows = [session_row("a-model", CHANGE - 20 * HOUR, CHANGE + 20 * HOUR), second];
+            let srows: Vec<&ScanRow> = rows.iter().collect();
+            let worker = worker_from_rows(&[], &srows, "ubuntu", CHANGE + 30 * HOUR, &pricing);
+            let mut out: Vec<(String, f64)> = worker["session"][0]["modelBreakdowns"]
+                .as_array()
+                .expect("the session's models")
+                .iter()
+                .map(|model| {
+                    (
+                        model["modelName"].as_str().expect("a model").to_owned(),
+                        model["cost"].as_f64().expect("a cost"),
+                    )
+                })
+                .collect();
+            out.sort_by(|a, b| a.0.cmp(&b.0));
+            out
+        };
+        assert_eq!(
+            costs(session_row("b-model", CHANGE + HOUR, CHANGE + 2 * HOUR)),
+            vec![("a-model".to_owned(), 1.0), ("b-model".to_owned(), 2.0)],
+            "a model begun after the change pays the changed price"
+        );
+        assert_eq!(
+            costs(session_row("b-model", CHANGE - 2 * HOUR, CHANGE + 2 * HOUR)),
+            vec![("a-model".to_owned(), 1.0), ("b-model".to_owned(), 1.0)],
+            "a model begun before it pays the old one"
+        );
     }
 
     #[test]

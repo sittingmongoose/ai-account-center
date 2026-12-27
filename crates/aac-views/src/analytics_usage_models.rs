@@ -1134,7 +1134,7 @@ mod card_tests {
         assert_eq!(argon.mode, "rates");
         let rate = argon.rate.as_ref().expect("a listed rate");
         assert_eq!((rate.input, rate.output, rate.cache_read), (4.0, 20.0, 0.2));
-        assert_eq!(rate.changed, vec![at("2026-12-01T08:00:00Z")]);
+        assert_eq!(rate.days(), vec![at("2026-12-01T08:00:00Z")]);
         let text = rate_text(argon, &zone);
         assert!(
             text.contains(
@@ -1581,7 +1581,7 @@ mod card_tests {
             facts_of(&[("google", 1.0, "builtin")]),
         );
         assert_eq!(
-            card.rate.as_ref().expect("a rate").changed,
+            card.rate.as_ref().expect("a rate").days(),
             vec![at("2026-12-01T08:00:00Z")],
             "{text}"
         );
@@ -2275,6 +2275,70 @@ mod card_tests {
             let facts = facts_of(&[("google", 1.0, "builtin"), ("vivgrid", 0.5, "builtin")]);
             let [(_, text), _] = two_routes((hour, None), (hour, None), &facts);
             assert!(!text.contains("Other hours"), "{text}");
+        }
+
+        #[test]
+        fn two_routes_of_one_list_at_two_prices_are_two_prices() {
+            let facts = facts_of(&[("google", 1.0, "builtin"), ("vivgrid", 0.5, "builtin")]);
+            for (_, text) in two_routes(
+                ("2026-12-10T12:00:00Z", None),
+                ("2026-12-10T13:00:00Z", None),
+                &facts,
+            ) {
+                assert!(text.contains(OTHER), "one list, two prices: {text}");
+            }
+        }
+
+        #[test]
+        fn a_day_is_named_only_where_the_price_that_holds_it_was_used_across_it() {
+            let unchanged = flat([4.0, 20.0, 0.0, 2.0], "builtin");
+            let dec_one = stepped(
+                &[
+                    ("2026-11-01T00:00:00Z", [4.0, 20.0, 0.0, 2.0]),
+                    ("2026-12-01T08:00:00Z", [8.0, 40.0, 0.0, 4.0]),
+                ],
+                "builtin",
+            );
+            let dec_fifteen = stepped(
+                &[
+                    ("2026-11-01T00:00:00Z", [4.0, 20.0, 0.0, 2.0]),
+                    ("2026-12-15T08:00:00Z", [8.0, 40.0, 0.0, 4.0]),
+                ],
+                "builtin",
+            );
+            let kept = table(&[("google", unchanged.clone()), ("vivgrid", dec_one.clone())]);
+            for (_, text) in two_routes(
+                ("2026-12-10T12:00:00Z", None),
+                ("2026-11-28T12:00:00Z", None),
+                &kept,
+            ) {
+                assert!(
+                    !text.contains("The price changed"),
+                    "a price that never changed has no day: {text}"
+                );
+            }
+            let met = [
+                row_of(at("2026-11-28T12:00:00Z"), 0, Some(0), TOKENS, None),
+                row_of(at("2026-12-10T12:00:00Z"), 0, Some(0), TOKENS, None),
+                row_of(at("2026-11-29T12:00:00Z"), 0, Some(1), TOKENS, None),
+            ];
+            let mut turned = met.clone();
+            turned.reverse();
+            let facts = table(&[
+                ("google", dec_one.clone()),
+                ("vivgrid", dec_fifteen.clone()),
+            ]);
+            for rows in [met, turned] {
+                let (_, text) = card_of(&["omp"], &["google", "vivgrid"], &rows, facts.clone());
+                assert!(text.contains(DEC_1), "the met day is named: {text}");
+                assert!(!text.contains("Dec 15"), "the unmet day is not: {text}");
+            }
+            let one = table(&[("google", dec_one.clone())]);
+            let (_, text) = one_route(one, &["2026-11-28T12:00:00Z", "2026-12-10T12:00:00Z"]);
+            assert!(
+                text.contains(DEC_1),
+                "one tool across the day names it: {text}"
+            );
         }
 
         #[test]

@@ -605,7 +605,10 @@ fn served_rate(rate: Rate) -> Value {
     });
     if let Value::Object(fields) = &mut out {
         if !rate.changed.is_empty() {
-            fields.insert("changedAt".into(), json!(rate.changed));
+            fields.insert(
+                "changedAt".into(),
+                crate::analytics_usage::changes_json(&rate.changed),
+            );
         }
         if rate.other_prices {
             fields.insert("otherPrices".into(), json!(true));
@@ -2583,7 +2586,16 @@ fn project(
                                 cache_write: rates.cache_creation_per_million,
                                 cache_read: rates.cache_read_per_million,
                                 source: held.source.clone(),
-                                changed: held.price.later().iter().map(|(at, _)| *at).collect(),
+                                changed: held
+                                    .price
+                                    .later()
+                                    .iter()
+                                    .map(|(at, _)| crate::analytics_usage::Change {
+                                        at: *at,
+                                        first: held.first_at,
+                                        last: held.last_at,
+                                    })
+                                    .collect(),
                                 other_prices: false,
                                 first: held.first_at,
                                 used: held.last_at,

@@ -1121,6 +1121,22 @@ mod tests {
             }
         }
 
+        fn owed_with(cells: &[Used], from: i64, to: i64, price: &dyn Fn(&Used) -> [f64; 4]) -> f64 {
+            cells
+                .iter()
+                .filter(|cell| cell.at >= from && cell.at < to)
+                .map(|cell| {
+                    cell.saved.unwrap_or_else(|| {
+                        cell.tokens
+                            .iter()
+                            .zip(price(cell))
+                            .map(|(tokens, price)| *tokens as f64 / 1e6 * price)
+                            .sum()
+                    })
+                })
+                .sum()
+        }
+
         fn owed(cells: &[Used], from: i64, to: i64) -> f64 {
             cells
                 .iter()
@@ -1145,9 +1161,21 @@ mod tests {
             what: &str,
             wrong: &mut Vec<String>,
         ) {
+            agrees_with(cells, answer, tz, now, what, wrong, &own_price);
+        }
+
+        fn agrees_with(
+            cells: &[Used],
+            answer: &Value,
+            tz: &str,
+            now: i64,
+            what: &str,
+            wrong: &mut Vec<String>,
+            price: &dyn Fn(&Used) -> [f64; 4],
+        ) {
             let from = instant(answer["range"]["from"].as_str().expect("from"));
             let to = instant(answer["range"]["to"].as_str().expect("to"));
-            let owed = owed(cells, from, to.max(from + 1));
+            let owed = owed_with(cells, from, to.max(from + 1), price);
             for (place, shown) in places(answer, tz, now) {
                 if (shown - owed).abs() > 0.005 {
                     wrong.push(format!("{what}, {place}: {shown} beside {owed}"));
@@ -1181,12 +1209,27 @@ mod tests {
         }
 
         #[test]
-        #[ignore = "its cells stand after the store's clock and after the builtin price changes; it passes unchanged from 2027-02-01"]
         fn every_place_that_sums_money_agrees_to_the_cent() {
-            let now = instant("2027-02-10T00:00:00Z");
+            let now = instant("2026-12-02T00:00:00Z");
             let mut cells = mixed();
+            for cell in &mut cells {
+                cell.at -= 70 * ARGON_DAY;
+            }
             cells.push(long_ago(now));
             let (root, engine) = stocked(&cells, now);
+            let mut prices = Map::new();
+            for cell in &cells {
+                let price = own_price(cell);
+                prices.insert(
+                    format!("{}\0{}", cell.model, cell.by.1),
+                    json!({
+                        "inputPerMillion": price[0], "outputPerMillion": price[1],
+                        "cacheCreationPerMillion": price[2], "cacheReadPerMillion": price[3],
+                        "source": "builtin",
+                    }),
+                );
+            }
+            let prices = Value::Object(prices);
             let mut wrong = Vec::new();
             let mut views = 0;
             for tz in ["UTC", "America/Los_Angeles", "Asia/Kolkata"] {
@@ -1195,13 +1238,13 @@ mod tests {
                     "range=30d",
                     "range=90d",
                     "range=all",
-                    "range=custom&from=2026-11-19&to=2026-12-05",
-                    "range=custom&from=2026-11-10&to=2026-12-01",
-                    "range=custom&from=2026-09-01&to=2027-02-05",
-                    "range=custom&from=2026-12-15&to=2027-01-20",
+                    "range=custom&from=2026-09-10&to=2026-09-26",
+                    "range=custom&from=2026-09-01&to=2026-09-21",
+                    "range=custom&from=2026-06-23&to=2026-11-27",
+                    "range=custom&from=2026-10-06&to=2026-11-11",
                 ] {
                     let query = format!("{range}&tz={tz}");
-                    let answer = view(&engine, root.path(), &query, now);
+                    let answer = view_at_prices(&engine, range, tz, now, &prices);
                     agrees(&cells, &answer, tz, now, &query, &mut wrong);
                     views += 1;
                 }
@@ -1535,29 +1578,49 @@ mod tests {
         }
 
         #[test]
-        #[ignore = "its change is the builtin table's 2027-01-01, a day after the store's clock; it passes unchanged from 2027-01-02"]
         fn a_view_kept_open_over_the_change_prices_the_next_hours_anew() {
-            let change = instant("2027-01-01T08:00:00Z");
+            let change = instant("2026-12-01T08:00:00Z");
             let cells = [
-                used("2027-01-01T07:00:00Z", AGY, "gemini-3.8-flash"),
-                used("2027-01-01T08:00:00Z", AGY, "gemini-3.8-flash"),
+                used("2026-12-01T07:00:00Z", AGY, "gemini-3.8-flash"),
+                used("2026-12-01T08:00:00Z", AGY, "gemini-3.8-flash"),
             ];
             let (root, engine) = stocked(&cells, change + HOUR);
-            let before = view(&engine, root.path(), "range=7d&tz=UTC", change - 60_000);
-            let after = view(&engine, root.path(), "range=7d&tz=UTC", change + HOUR);
+            let _ = root;
+            let prices = json!({
+                "gemini-3.8-flash\0": {
+                    "inputPerMillion": 0.75, "outputPerMillion": 3.75,
+                    "cacheCreationPerMillion": 0.0, "cacheReadPerMillion": 0.075,
+                    "source": "builtin",
+                    "holdsFrom": [{
+                        "at": change,
+                        "inputPerMillion": 1.5, "outputPerMillion": 7.5,
+                        "cacheCreationPerMillion": 0.0, "cacheReadPerMillion": 0.15,
+                    }],
+                }
+            });
+            let before = view_at_prices(&engine, "range=7d", "UTC", change - 60_000, &prices);
+            let after = view_at_prices(&engine, "range=7d", "UTC", change + HOUR, &prices);
             let rate = |answer: &Value| {
                 answer["activity"]["models"][0]["rates"]["inputPerMillion"].clone()
             };
             assert_eq!(rate(&before), json!(0.75));
             assert_eq!(rate(&after), json!(1.5));
+            let price = |cell: &Used| {
+                if cell.at >= change {
+                    [1.5, 7.5, 0.0, 0.15]
+                } else {
+                    [0.75, 3.75, 0.0, 0.075]
+                }
+            };
             let mut wrong = Vec::new();
-            agrees(
+            agrees_with(
                 &cells,
                 &after,
                 "UTC",
                 change + HOUR,
                 "after the change",
                 &mut wrong,
+                &price,
             );
             assert!(wrong.is_empty(), "{wrong:#?}");
         }
