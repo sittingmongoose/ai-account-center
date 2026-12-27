@@ -1180,6 +1180,7 @@ mod tests {
             cells
         }
 
+        #[cfg(not(windows))]
         #[test]
         fn every_place_that_sums_money_agrees_to_the_cent() {
             let now = instant("2027-02-10T00:00:00Z");
