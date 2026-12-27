@@ -2204,4 +2204,58 @@ mod tests {
         assert!(found.candidates.is_empty());
         assert_eq!(found.unconfirmed_selectors, ["discover"]);
     }
+    fn r3_one_of_two_t3_logins_is_answered() -> PathBuf {
+        let (_dir, home) = fixture_home();
+        sign_in(&home, "access-a", "refresh-a", LATER);
+        sign_in_at(
+            &home,
+            "5b0a4c1e",
+            Some("other@example.com"),
+            "access-b",
+            "refresh-b",
+            LATER,
+        );
+        home
+    }
+
+    #[tokio::test]
+    async fn r3_s2_fault_of_two_t3_logins_one_is_silent_and_said_to_be_unknown() {
+        let home = r3_one_of_two_t3_logins_is_answered();
+        let answered = Google::new(vec![(
+            "access-a",
+            person("1234", "person@example.com", true),
+        )]);
+        assert_eq!(
+            reading_here(&home, &r3_env(&answered))
+                .await
+                .candidates
+                .len(),
+            1
+        );
+        let found = reading_here(&home, &r3_env(&Google::new(Vec::new()))).await;
+        assert_eq!(
+            found.candidates.len(),
+            1,
+            "the login Google answered about keeps its answer: {found:?}"
+        );
+        assert_eq!(
+            found.unconfirmed_selectors,
+            ["t3"],
+            "R3 S2: Google was silent about the second login and the agent says nothing about it: {found:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn r3_s2_neighbour_a_refused_login_is_no_gap() {
+        let (_dir, home) = fixture_home();
+        let file = sign_in(&home, "access-a", "refresh-a", LATER);
+        let raw = fs::read(&file).expect("sign-in");
+        refuse(&home, FOLDER, "refresh-a", &raw, (NOW - 60.0) * 1000.0);
+        let found = reading_here(&home, &r3_env(&Google::new(Vec::new()))).await;
+        assert!(found.candidates.is_empty());
+        assert!(
+            found.unconfirmed_selectors.is_empty(),
+            "a refused login is a definite no, not a gap: {found:?}"
+        );
+    }
 }

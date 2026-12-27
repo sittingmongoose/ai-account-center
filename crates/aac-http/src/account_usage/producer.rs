@@ -4818,4 +4818,48 @@ for line in sys.stdin:
         let rows = r3_second_reading(agy_inventory(Vec::new(), &[])).await;
         assert_eq!(antigravity_ids(&rows), ["antigravity:usage"]);
     }
+    #[tokio::test]
+    async fn r3_s2_fault_two_silent_readings_in_a_row_keep_the_account() {
+        let (page, _kept) = AgyPage::new(&[], vec![r3_other()], &[], AGY_OTHER_EMAIL);
+        let id = digest_id(AGY_OTHER_EMAIL, AGY_OTHER_SUBJECT);
+        assert!(antigravity_ids(&page.rows().await).contains(&id));
+        for (step, later) in [(1, 60_000), (2, 120_000)] {
+            agy_says(
+                &page.asks,
+                agy_inventory(Vec::new(), &["t3"]),
+                agy_reading(AGY_OTHER_EMAIL),
+            );
+            let ids = antigravity_ids(&page.rows_at(AGY_NOW as i64 + later).await);
+            assert!(
+                ids.contains(&id),
+                "R3 S2: silent reading {step} in a row dropped the account, the page shows {ids:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn r3_s2_neighbour_an_account_that_moved_to_agy_beside_a_gap_is_one_row() {
+        let (page, _kept) = AgyPage::new(&[], vec![r3_other()], &[], AGY_OTHER_EMAIL);
+        let id = digest_id(AGY_OTHER_EMAIL, AGY_OTHER_SUBJECT);
+        assert!(antigravity_ids(&page.rows().await).contains(&id));
+        agy_says(
+            &page.asks,
+            agy_inventory(
+                vec![agy_account(
+                    AGY_OTHER_EMAIL,
+                    AGY_OTHER_SUBJECT,
+                    &["discover"],
+                )],
+                &["t3"],
+            ),
+            agy_reading(AGY_OTHER_EMAIL),
+        );
+        let ids = antigravity_ids(&page.rows_at(AGY_NOW as i64 + 60_000).await);
+        assert_eq!(
+            ids.iter().filter(|seen| **seen == id).count(),
+            1,
+            "one row, never two: {ids:?}"
+        );
+        assert_eq!(ids, [id], "the account has its row and no other: {ids:?}");
+    }
 }
