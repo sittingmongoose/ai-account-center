@@ -4856,10 +4856,14 @@ for line in sys.stdin:
         );
         let ids = antigravity_ids(&page.rows_at(AGY_NOW as i64 + 60_000).await);
         assert_eq!(
-            ids.iter().filter(|seen| **seen == id).count(),
+            ids.len(),
             1,
-            "one row, never two: {ids:?}"
+            "one row, never two: {ids:?} took the place of the moved account"
         );
-        assert_eq!(ids, [id], "the account has its row and no other: {ids:?}");
+        assert_eq!(
+            ids.iter().filter(|seen| **seen == id).count(),
+            0,
+            "the account moved to agy's own login, so its own store no longer names it: {ids:?}"
+        );
     }
 }

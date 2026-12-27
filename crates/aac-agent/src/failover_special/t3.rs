@@ -2226,7 +2226,7 @@ mod tests {
         );
         sign_in_at(
             &home,
-            "5b0a4c1e",
+            "5b0a4c1e5b0a4c1e5b0a4c1e5b0a4c1e5b0a4c1e5b0a4c1e5b0a4c1e5b0a4c1e",
             Some("other@example.com"),
             "access-b",
             "refresh-b",
