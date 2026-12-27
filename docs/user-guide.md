@@ -146,9 +146,12 @@ rather than guessed. Such a row has no Sign in again, no Remove and no name of i
 own: **Add** on the page saves the account here, and from then on its saved row is
 the one to manage. The dashboard reads that computer's Antigravity entry in the
 list of accounts it keeps itself; when that list has no entry for the computer and
-no copy stands beside it, the row stays and says a sign-in is missing, so the
-provider never disappears from the page. A login that `agy` reports as signed out,
-that Google refuses outright, or that Google says belongs to another account, is
+no copy stands beside it, the row stays and says a sign-in is missing, so nothing
+else on the page takes that computer away. Removing that entry is the one thing
+that does: every Antigravity account found on that computer that no saved copy
+holds leaves the page, and no sign-in is changed. Those rows come back only when
+Antigravity is set up again for that computer. A login that `agy` reports as signed
+out, that Google refuses outright, or that Google says belongs to another account, is
 asked about again only after ten minutes or once its file has changed, so a dead
 login does not hold up the numbers of that computer. A login Google could not
 answer at all, because `agy` stopped responding, because Google could not be
