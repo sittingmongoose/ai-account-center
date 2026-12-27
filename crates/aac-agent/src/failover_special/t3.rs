@@ -2209,23 +2209,10 @@ mod tests {
         assert!(found.candidates.is_empty());
         assert_eq!(found.unconfirmed_selectors, ["discover"]);
     }
-    fn r3_one_of_two_t3_logins_is_answered() -> PathBuf {
-        let (_dir, home) = fixture_home();
-        sign_in(&home, "access-a", "refresh-a", LATER);
-        sign_in_at(
-            &home,
-            "5b0a4c1e",
-            Some("other@example.com"),
-            "access-b",
-            "refresh-b",
-            LATER,
-        );
-        home
-    }
-
     #[tokio::test]
     async fn r3_s2_fault_of_two_t3_logins_one_is_silent_and_said_to_be_unknown() {
-        let home = r3_one_of_two_t3_logins_is_answered();
+        let (_dir, home) = fixture_home();
+        sign_in(&home, "access-a", "refresh-a", LATER);
         let answered = Google::new(vec![(
             "access-a",
             person("1234", "person@example.com", true),
@@ -2236,6 +2223,14 @@ mod tests {
                 .candidates
                 .len(),
             1
+        );
+        sign_in_at(
+            &home,
+            "5b0a4c1e",
+            Some("other@example.com"),
+            "access-b",
+            "refresh-b",
+            LATER,
         );
         let found = reading_here(&home, &r3_env(&Google::new(Vec::new()))).await;
         assert_eq!(

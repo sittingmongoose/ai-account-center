@@ -572,13 +572,14 @@ impl Producer {
             )
             .map(|(found, hosts)| (rebind(found, &manual), hosts))
             .unwrap_or_default();
+            let entry_selector = super::failover::selector_of(&source.credential);
             let (found, hosts) = the_list(
                 found,
                 hosts,
                 remembered,
                 remembered_hosts,
                 &unread,
-                &source.selector,
+                &entry_selector,
             );
             let found: Vec<FoundAccount> = found
                 .into_iter()
@@ -846,9 +847,10 @@ impl Producer {
 #[cfg(test)]
 mod tests {
     use super::{
-        Copies, Discovered, FoundAccount, Keyed, Lists, UsageIdentity, bound_selectors,
-        one_row_per_identity, pinned_sources, rebind, settle_unread,
+        Copies, FoundAccount, Keyed, Lists, UsageIdentity, bound_selectors, one_row_per_identity,
+        pinned_sources, rebind, settle_unread,
     };
+    use crate::account_usage::coordinator::Discovered;
     use crate::account_usage::sources::{Credential, Source};
     use serde_json::json;
 
