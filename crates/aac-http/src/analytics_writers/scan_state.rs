@@ -3565,7 +3565,7 @@ impl Cache {
             std::mem::take(&mut self.srows),
             rows,
             srows,
-            &retain,
+            retain,
         );
         self.rows = kept_rows;
         self.srows = kept_srows;
@@ -3649,7 +3649,7 @@ impl Window {
             }
         }
         let only = aac_store::scan_row::only_session_of_file(srows.iter());
-        let mut keeps = |window: &mut Window, row: &ScanRow| {
+        let keeps = |window: &mut Window, row: &ScanRow| {
             window.inside(row)
                 || aac_store::scan_row::session_of_hour(row, &only).is_some_and(|session| {
                     staying
