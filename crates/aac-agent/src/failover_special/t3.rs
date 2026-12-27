@@ -2243,11 +2243,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn r3_l1_fault_an_unreadable_agy_login_keeps_the_answer_of_t3s_login() {
+    async fn r3_l1_fault_an_unreadable_agy_login_loses_its_own_answer() {
         let (_dir, home) = fixture_home();
-        sign_in(&home, "access-a", "refresh-a", LATER);
+        let native = agys_own_login(&home, "access-own", "refresh-own", LATER);
         let answered = Google::new(vec![(
-            "access-a",
+            "access-own",
             person("1234", "person@example.com", true),
         )]);
         assert_eq!(
@@ -2257,13 +2257,12 @@ mod tests {
                 .len(),
             1
         );
-        let native = agys_own_login(&home, "access-own", "refresh-own", LATER);
         fs::set_permissions(&native, fs::Permissions::from_mode(0o000)).expect("unreadable");
         let found = reading_here(&home, &r3_env(&Google::new(Vec::new()))).await;
         assert_eq!(
             found.candidates.len(),
             1,
-            "R3 L1: an agy login that cannot be read drops the answer of T3's login: {found:?}"
+            "R3 L1: a login that cannot be read drops its own answer: {found:?}"
         );
     }
 
