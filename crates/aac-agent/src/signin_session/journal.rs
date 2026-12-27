@@ -1592,7 +1592,7 @@ mod tests {
                     std::thread::sleep(std::time::Duration::from_millis(1));
                     continue;
                 }
-                if round % 2 == 0 {
+                if round % 2 == 0 && asked_of_this_one == 0 {
                     journal.request_cancel(&id).unwrap();
                 }
                 asked += 1;

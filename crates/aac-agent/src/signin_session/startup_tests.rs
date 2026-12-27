@@ -200,9 +200,9 @@ async fn a_session_beside_a_held_job_leaves_the_async_thread_free() {
         first_output_timeout_ms: 60_000,
         command: Command {
             file: "/bin/sh".into(),
-            args: vec!["-c".into(), "trap 'exit 3' TERM; sleep 60 & wait".into()],
+            args: vec!["-c".into(), "exec sleep 60".into()],
             env: BTreeMap::from([("PATH".into(), std::env::var("PATH").unwrap_or_default())]),
-            pty: false,
+            pty: true,
         },
     };
     let (stop, mut controls) = tokio::sync::mpsc::unbounded_channel::<aac_protocol::Control>();
