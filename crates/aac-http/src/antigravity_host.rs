@@ -119,12 +119,13 @@ impl Host {
         }
         let confirmed =
             aac_agent::failover_special::confirmed_native_login(&self.home, now as f64)?;
-        let identity = LiveIdentity::from_value(&serde_json::json!({
+        let mut identity = LiveIdentity::from_value(&serde_json::json!({
             "email": confirmed.email,
             "subject": confirmed.subject,
             "verifiedAt": confirmed.verified_at,
             "source": "provider-userinfo",
         }))?;
+        identity.read_at = aac_num::ecma::to_iso_string(now);
         if file_identity(&self.home)? != key {
             return None;
         }

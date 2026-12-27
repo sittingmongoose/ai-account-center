@@ -188,15 +188,19 @@ fn logins(home: &Path, tracker: &mut ReadTracker) -> Vec<Login> {
             Err(StrictErr::Failed) => tracker.record_failure(),
         }
     }
-    if found.len() < MAX_LOGINS
-        && let Ok(raw) = strict_read(home, Path::new(AGY_NATIVE), 16_384)
-        && let Some(value) = decode_strict_json_object(&raw)
-    {
-        found.push(Login {
-            place: NATIVE_PLACE.to_owned(),
-            raw,
-            value,
-        });
+    if found.len() < MAX_LOGINS {
+        match strict_read(home, Path::new(AGY_NATIVE), 16_384) {
+            Ok(raw) => match decode_strict_json_object(&raw) {
+                Some(value) => found.push(Login {
+                    place: NATIVE_PLACE.to_owned(),
+                    raw,
+                    value,
+                }),
+                None => tracker.record_failure(),
+            },
+            Err(StrictErr::Missing) => {}
+            Err(StrictErr::Failed) => tracker.record_failure(),
+        }
     }
     found
 }
