@@ -193,8 +193,9 @@ mod tests {
 
     #[test]
     fn a_queue_lease_that_is_refused_says_why() {
-        let err = open(std::path::Path::new("relative/root"), "logins")
-            .expect_err("a root that is not absolute is refused");
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path().canonicalize().expect("canonicalize");
+        let err = open(&root, "escape").expect_err("a scope the queue does not know is refused");
         assert_eq!(err.cause, Cause::Refused, "{err:?}");
         assert_eq!(
             err.detail.as_str(),
