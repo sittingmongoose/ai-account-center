@@ -1319,6 +1319,17 @@ public static partial class Checks
                 .SequenceEqual(new[] { "gemini-5h", "gemini-weekly", "3p-5h", "3p-weekly" });
         report.Checks["antigravity_no_quota_lone_marked_row_has_no_columns"] =
             MainWindow.Columns("antigravity", [noQuotaMarked]).Count == 0;
+        var banked = new DashboardAccount { Id = "agy-banked", Provider = "antigravity", Status = "ok", QuotaMethod = "agy-usage" };
+        banked.Windows.AddRange([
+            new QuotaWindow { Key = "gemini-weekly", Label = "Gemini Models · Weekly", UsedPercent = 32, WindowMinutes = 10080 },
+            new QuotaWindow { Key = "banked_resets", Label = "Weekly reset", Kind = "balance", Unit = "resets", Remaining = 2, Clears = ["gemini-weekly"] },
+            new QuotaWindow { Key = "banked_resets_2", Label = "Banked reset", Kind = "balance", Unit = "resets", Remaining = 1 },
+        ]);
+        report.Checks["antigravity_banked_resets_are_amounts_the_tray_shows"] =
+            Formatting.VisibleWindows(banked).Count(window => window.Key.StartsWith("banked_resets", StringComparison.Ordinal)) == 2
+            && !MainWindow.Meters(banked).Any(window => window.Key.StartsWith("banked_resets", StringComparison.Ordinal))
+            && MainWindow.CountWordsOf(banked, banked.Windows[1])?.Value == "2 resets left"
+            && MainWindow.CountWordsOf(banked, banked.Windows[2])?.Value == "1 reset left";
     }
 
     private sealed record TrayTable(string Now, TrayWords TrayWords, Dictionary<string, DashboardAccount> Rows, AntigravityCase[] Antigravity, UsageCase[] Usage);
