@@ -145,7 +145,13 @@ pub(crate) fn collect(
     credential_bytes: &[u8],
     now_ms: i64,
 ) -> Value {
-    let reply = ask(agents, collection, "agy-usage", profile.profile_id, credential_bytes);
+    let reply = ask(
+        agents,
+        collection,
+        "agy-usage",
+        profile.profile_id,
+        credential_bytes,
+    );
     snapshot(profile, reply.as_ref(), now_ms)
 }
 

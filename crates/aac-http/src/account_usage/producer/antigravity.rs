@@ -776,7 +776,8 @@ pub(super) mod tests {
     }
 
     #[tokio::test]
-    async fn the_hosts_own_answer_travels_to_the_served_row_and_to_usage_json_and_holds_for_the_hour() {
+    async fn the_hosts_own_answer_travels_to_the_served_row_and_to_usage_json_and_holds_for_the_hour()
+     {
         let (_dir, root) = fixture_root();
         let home = root.join("home");
         std::fs::create_dir_all(&home).expect("fixture home");
@@ -797,7 +798,9 @@ pub(super) mod tests {
         }));
         let computers = Computers::new(&root, down());
 
-        let row = computers.shown(quota_row("ok", Some(&iso(read_at)), 12.0)).await;
+        let row = computers
+            .shown(quota_row("ok", Some(&iso(read_at)), 12.0))
+            .await;
         assert_eq!(
             row["windows"].as_array().unwrap().len(),
             1,
@@ -828,14 +831,7 @@ pub(super) mod tests {
             "the list was not asked for exactly once"
         );
         assert!(
-            banked::carried(
-                computers
-                    .producer
-                    .saved_observation(&key)
-                    .await
-                    .as_ref()
-            )
-            .is_some(),
+            banked::carried(computers.producer.saved_observation(&key).await.as_ref()).is_some(),
             "the account's own record did not gain the list"
         );
 

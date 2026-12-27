@@ -198,7 +198,8 @@ pub fn reset_rows_of(account: Acc, windows: &[Win]) -> R<Vec<ResetRow>> {
                 } else {
                     granted
                 },
-                state: if provider == "antigravity" && w.get("claimable") != Some(&Value::Bool(true))
+                state: if provider == "antigravity"
+                    && w.get("claimable") != Some(&Value::Bool(true))
                 {
                     "saved".into()
                 } else {

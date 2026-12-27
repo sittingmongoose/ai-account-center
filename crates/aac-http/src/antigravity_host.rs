@@ -79,7 +79,10 @@ impl Host {
     /// A test's own agent: it answers each verb for a profile instead of a computer.
     #[cfg(test)]
     pub(crate) fn stand_in(&self, answer: Arc<dyn Fn(&str, &str) -> Option<Value> + Send + Sync>) {
-        *self.stand_in.lock().unwrap_or_else(|poison| poison.into_inner()) = Some(answer);
+        *self
+            .stand_in
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner()) = Some(answer);
     }
 
     fn ask_verb(&self, verb: &'static str, profile_id: &str, credential: &[u8]) -> Option<Value> {

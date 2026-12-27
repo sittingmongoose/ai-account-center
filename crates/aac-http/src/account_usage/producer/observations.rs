@@ -19,7 +19,9 @@ fn write_newer(
     key: &str,
     record: Value,
 ) -> Option<Value> {
-    let _one = one_writer().lock().unwrap_or_else(|poison| poison.into_inner());
+    let _one = one_writer()
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
     let name = format!("{key}.json");
     let saved = super::super::provider_caches::load(
         root,
@@ -139,12 +141,11 @@ impl Producer {
             let owners = self.owners.clone();
             let root = self.root.clone();
             let name = key.clone();
-            let kept = tokio::task::spawn_blocking(move || {
-                write_newer(&owners, &root, &name, record)
-            })
-            .await
-            .ok()
-            .flatten();
+            let kept =
+                tokio::task::spawn_blocking(move || write_newer(&owners, &root, &name, record))
+                    .await
+                    .ok()
+                    .flatten();
             if let Some(entry) = entries.get_mut(&key) {
                 if let Some(kept) = kept {
                     entry.record = Some(kept);
@@ -168,7 +169,9 @@ impl Producer {
         let mut entries = self.observations.entries.lock().await;
         let current = self.stored(&mut entries, &key).await;
         if record["saved"].is_object()
-            && record["saved"].get(crate::account_usage::banked::SLOT).is_none()
+            && record["saved"]
+                .get(crate::account_usage::banked::SLOT)
+                .is_none()
             && let Some(slot) = crate::account_usage::banked::carried(current.as_ref())
         {
             record["saved"][crate::account_usage::banked::SLOT] = slot;
@@ -201,7 +204,11 @@ impl Producer {
             "kind": crate::account_usage::banked::IDENTITY_KIND,
             "key": identity_key
         });
-        let key = super::identity_key(&self.root, crate::account_usage::banked::PROVIDER, &identity);
+        let key = super::identity_key(
+            &self.root,
+            crate::account_usage::banked::PROVIDER,
+            &identity,
+        );
         let mut entries = self.observations.entries.lock().await;
         let mut record = self
             .stored(&mut entries, &key)

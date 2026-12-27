@@ -1359,14 +1359,8 @@ fn banked_account(live: &Value) -> Value {
     let mut row = live.clone();
     let object = row.as_object_mut().expect("antigravity row");
     object.insert("id".into(), json!("antigravity:profile:banked-two"));
-    object.insert(
-        "label".into(),
-        json!("banked-two@antigravity.example.test"),
-    );
-    object.insert(
-        "email".into(),
-        json!("banked-two@antigravity.example.test"),
-    );
+    object.insert("label".into(), json!("banked-two@antigravity.example.test"));
+    object.insert("email".into(), json!("banked-two@antigravity.example.test"));
     if let Some(capabilities) = object
         .get_mut("capabilities")
         .and_then(Value::as_object_mut)

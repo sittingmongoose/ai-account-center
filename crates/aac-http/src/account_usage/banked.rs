@@ -118,7 +118,10 @@ fn record_name(root: &Path, identity_key: &str) -> String {
 /// True when this account's saved list is older than an hour, absent, or its last try failed
 /// longer than an hour ago.
 pub(crate) fn due(root: &Path, identity_key: &str, now_ms: i64) -> bool {
-    due_at(carried(stored(root, identity_key).as_ref()).as_ref(), now_ms)
+    due_at(
+        carried(stored(root, identity_key).as_ref()).as_ref(),
+        now_ms,
+    )
 }
 
 /// The slot an observation record carries, if it carries one.
@@ -156,10 +159,7 @@ pub(crate) fn join(record: &mut Value, read: Option<Read>, now_ms: i64) -> bool 
     };
     let before = carried(Some(record));
     let kept = match read {
-        Read::Ok {
-            resets,
-            read_at_ms,
-        } => json!({"readAtMs": read_at_ms, "resets": resets}),
+        Read::Ok { resets, read_at_ms } => json!({"readAtMs": read_at_ms, "resets": resets}),
         Read::NoList { read_at_ms } => json!({"readAtMs": read_at_ms, "resets": []}),
         Read::Failed { code: "busy" } => return false,
         Read::Failed { code } => {
@@ -243,8 +243,7 @@ fn rows_of(slot: &Value, now_ms: i64) -> Vec<Value> {
         if let Some(reason) = row.get("reason").and_then(Value::as_str) {
             window.insert("reason".into(), Value::String(reason.to_owned()));
         }
-        if let Some(expires) = expires_at_ms.and_then(iso)
-        {
+        if let Some(expires) = expires_at_ms.and_then(iso) {
             window.insert("expiresAt".into(), Value::String(expires));
         }
         if let Some(sampled) = &sampled {
@@ -265,9 +264,7 @@ fn banked_key(window: &Value) -> bool {
 /// The row's windows with this account's banked rows in place of any older ones, keeping every
 /// other window as it is. No slot, or an entry whose expiry has passed, is not shown.
 pub(crate) fn put(row: &mut Value, slot: Option<&Value>, now_ms: i64) -> bool {
-    let rows = slot
-        .map(|slot| rows_of(slot, now_ms))
-        .unwrap_or_default();
+    let rows = slot.map(|slot| rows_of(slot, now_ms)).unwrap_or_default();
     let Some(object) = row.as_object_mut() else {
         return false;
     };
@@ -330,8 +327,14 @@ mod tests {
     fn a_list_is_kept_with_the_time_it_was_read_and_waits_an_hour() {
         let mut record = listed();
         let slot = carried(Some(&record));
-        assert!(!due_at(slot.as_ref(), READ_AT + HOUR - 1), "inside the hour it waits");
-        assert!(due_at(slot.as_ref(), READ_AT + HOUR), "after the hour it asks again");
+        assert!(
+            !due_at(slot.as_ref(), READ_AT + HOUR - 1),
+            "inside the hour it waits"
+        );
+        assert!(
+            due_at(slot.as_ref(), READ_AT + HOUR),
+            "after the hour it asks again"
+        );
         assert_eq!(
             carried(Some(&record)).expect("slot")["resets"]
                 .as_array()
@@ -339,7 +342,10 @@ mod tests {
                 .len(),
             2
         );
-        assert!(!join(&mut record, None, READ_AT + 1), "a later round that did not ask kept it");
+        assert!(
+            !join(&mut record, None, READ_AT + 1),
+            "a later round that did not ask kept it"
+        );
         assert_eq!(carried(Some(&record)).expect("slot")["readAtMs"], READ_AT);
     }
 
@@ -365,9 +371,7 @@ mod tests {
         let failed_at = READ_AT + HOUR + 1;
         join(
             &mut record,
-            Some(Read::Failed {
-                code: "timeout",
-            }),
+            Some(Read::Failed { code: "timeout" }),
             failed_at,
         );
         let slot = carried(Some(&record)).expect("slot");
@@ -395,7 +399,10 @@ mod tests {
         );
         let slot = carried(Some(&record)).expect("slot");
         assert_eq!(slot.get("failedAtMs"), None, "{slot}");
-        assert!(due_at(Some(&slot), busy_at), "busy took the account out of its hour");
+        assert!(
+            due_at(Some(&slot), busy_at),
+            "busy took the account out of its hour"
+        );
     }
 
     #[test]
@@ -414,8 +421,15 @@ mod tests {
         assert_eq!(slot["readAtMs"], gone_at);
         let mut row = json!({"windows": []});
         assert!(put(&mut row, Some(&slot), gone_at));
-        assert_eq!(row["windows"], json!([]), "a list that is gone is not shown");
-        assert!(!due_at(Some(&slot), gone_at + 1), "the empty read still waits its hour");
+        assert_eq!(
+            row["windows"],
+            json!([]),
+            "a list that is gone is not shown"
+        );
+        assert!(
+            !due_at(Some(&slot), gone_at + 1),
+            "the empty read still waits its hour"
+        );
     }
 
     #[test]
@@ -519,7 +533,10 @@ mod tests {
             .filter_map(|window| window["key"].as_str())
             .collect();
         assert_eq!(keys, ["banked_resets", "banked_resets_2"]);
-        assert!(put(&mut row, None, READ_AT), "a row without a list loses its rows");
+        assert!(
+            put(&mut row, None, READ_AT),
+            "a row without a list loses its rows"
+        );
         assert_eq!(row["windows"], json!([]));
     }
 
@@ -527,7 +544,11 @@ mod tests {
     fn the_record_carries_the_slot_and_a_record_without_one_carries_nothing() {
         let record = listed();
         assert!(carried(Some(&record)).is_some());
-        assert_eq!(carried(Some(&json!({"saved": null}))), None, "no saved record");
+        assert_eq!(
+            carried(Some(&json!({"saved": null}))),
+            None,
+            "no saved record"
+        );
         assert_eq!(carried(None), None);
         assert_eq!(
             carried(Some(&json!({"saved": {(SLOT): []}}))),

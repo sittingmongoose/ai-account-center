@@ -56,6 +56,12 @@ pub fn stop_live_runs() {
     STOP.store(true, Ordering::Release);
 }
 
+/// Whether this process has been asked to stop its live runs, so a read of another verb stops
+/// its own program too instead of waiting out its budget.
+pub(crate) fn stop_requested() -> bool {
+    STOP.load(Ordering::Acquire)
+}
+
 pub fn remaining_timeout_ms(budget_secs: f64, elapsed_secs: f64) -> u64 {
     if !budget_secs.is_finite() || !elapsed_secs.is_finite() {
         return 200;
@@ -327,7 +333,11 @@ pub(crate) struct StagedAgyHome {
 }
 
 impl StagedAgyHome {
-    pub(crate) fn create(home: &Path, runtime_dir: Option<&Path>, token_bytes: &[u8]) -> Result<Self, ()> {
+    pub(crate) fn create(
+        home: &Path,
+        runtime_dir: Option<&Path>,
+        token_bytes: &[u8],
+    ) -> Result<Self, ()> {
         if token_bytes.is_empty() || token_bytes.len() > MAX_ACCESS_TOKEN_BYTES {
             return Err(());
         }

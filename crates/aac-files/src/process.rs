@@ -83,7 +83,25 @@ pub fn names_home_of(pid: u32, root: &std::path::Path, job: &str) -> bool {
     if job.is_empty() {
         return false;
     }
-    let suffix = format!("-{job}");
+    names_below(pid, root, |name| name.ends_with(format!("-{job}").as_str()))
+}
+
+/// Whether this program names, in its own environment or its own command line, a path below
+/// `root` at all: the folder a program of ours was staged in, whatever its last part is called.
+/// False where the platform keeps no `/proc`.
+#[cfg(target_os = "linux")]
+pub fn names_path_below(pid: u32, root: &std::path::Path) -> bool {
+    names_below(pid, root, |_| true)
+}
+
+/// The same question where the platform keeps no `/proc`: nothing can be proven.
+#[cfg(not(target_os = "linux"))]
+pub fn names_path_below(_pid: u32, _root: &std::path::Path) -> bool {
+    false
+}
+
+#[cfg(target_os = "linux")]
+fn names_below(pid: u32, root: &std::path::Path, wanted: impl Fn(&str) -> bool) -> bool {
     let names = |file: &str| {
         std::fs::read(format!("/proc/{pid}/{file}"))
             .unwrap_or_default()
@@ -95,12 +113,10 @@ pub fn names_home_of(pid: u32, root: &std::path::Path, job: &str) -> bool {
                     std::path::Path::new(named)
                         .strip_prefix(root)
                         .is_ok_and(|below| {
-                            below.components().any(|component| {
-                                component
-                                    .as_os_str()
-                                    .to_str()
-                                    .is_some_and(|name| name.ends_with(suffix.as_str()))
-                            })
+                            !below.as_os_str().is_empty()
+                                && below.components().any(|component| {
+                                    component.as_os_str().to_str().is_some_and(&wanted)
+                                })
                         })
                 })
             })

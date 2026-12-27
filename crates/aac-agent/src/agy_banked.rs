@@ -12,8 +12,8 @@ use crate::agy_usage::{
 use aac_core::{Cause, Failure};
 use aac_files::antigravity_store::parse_credential;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use serde_json::{Map, Value, json};
 use fs2::FileExt;
+use serde_json::{Map, Value, json};
 use std::{
     io::Read,
     path::{Path, PathBuf},
@@ -34,6 +34,9 @@ pub const MAX_RESETS: usize = 32;
 const MAX_SERVER_FILE_BYTES: usize = 64 * 1024;
 const MAX_ACCESS_TOKEN_BYTES: usize = 16_384;
 const SERVER_FILE: &str = "cli-server.json";
+const SERVER_DIR: [&str; 2] = [".gemini", "antigravity-cli"];
+const MAX_COUNT: u64 = 1_000;
+const WAIT_POLL: Duration = Duration::from_millis(25);
 const LOCK_FILE: &str = "agy-banked.lock";
 const START_BUDGET: Duration = Duration::from_secs(15);
 const CALL_BUDGET: Duration = Duration::from_secs(10);
@@ -62,19 +65,14 @@ pub enum BankedOutcome {
     },
 }
 
-fn words(text: &str, limit: usize) -> Option<String> {
-    let kept: String = text
-        .chars()
-        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, ' ' | '_' | '-' | '.' | ':' | '/' | ','))
-        .take(limit)
-        .collect();
-    let kept = kept.split_whitespace().collect::<Vec<_>>().join(" ");
-    (!kept.is_empty()).then_some(kept)
+fn words(text: &str) -> Option<String> {
+    aac_status::reset_inventory::provider_words(text)
 }
 
 fn reset_id(value: &Value) -> Option<String> {
     let text = value.as_str()?;
-    (1..=256).contains(&text.len())
+    (1..=256)
+        .contains(&text.len())
         .then_some(text)
         .filter(|text| {
             text.bytes()
@@ -115,7 +113,7 @@ fn reason(value: &Value) -> Option<String> {
     if lowered.ends_with("unspecified") {
         return None;
     }
-    words(text, 48)
+    words(text)
 }
 
 fn millis(value: &Value) -> Option<i64> {
@@ -143,12 +141,17 @@ fn one_reset(raw: &Value, read_at_ms: i64) -> Result<Option<Value>, ()> {
         .get("claimable")
         .and_then(Value::as_bool)
         .unwrap_or(false);
-    let remaining = row
+    let remaining = match row
         .get("remainingCount")
         .or_else(|| row.get("remaining_count"))
-        .and_then(Value::as_u64)
-        .filter(|n| *n <= 1000)
-        .unwrap_or(0);
+    {
+        None | Some(Value::Null) => 0,
+        Some(Value::Number(count)) => count
+            .as_u64()
+            .filter(|count| *count <= MAX_COUNT)
+            .ok_or(())?,
+        Some(_) => return Err(()),
+    };
     let mut kept = Map::new();
     kept.insert("resetId".into(), Value::String(id));
     kept.insert("remaining".into(), Value::from(remaining));
@@ -170,7 +173,7 @@ fn one_reset(raw: &Value, read_at_ms: i64) -> Result<Option<Value>, ()> {
         .get("displayLabel")
         .or_else(|| row.get("display_label"))
         .and_then(Value::as_str)
-        .and_then(|text| words(text, 64))
+        .and_then(words)
     {
         kept.insert("label".into(), Value::String(label));
     }
@@ -201,7 +204,10 @@ pub fn parse_summary(summary: &Value, read_at_ms: i64) -> BankedOutcome {
     let Some(rows) = raw.as_array() else {
         return BankedOutcome::Failed { code: "shape" };
     };
-    if rows.is_empty() || rows.len() > MAX_RESETS {
+    if rows.len() > MAX_RESETS {
+        return BankedOutcome::Failed { code: "shape" };
+    }
+    if rows.is_empty() {
         return BankedOutcome::NoList { read_at_ms };
     }
     let mut resets = Vec::with_capacity(rows.len());
@@ -215,10 +221,7 @@ pub fn parse_summary(summary: &Value, read_at_ms: i64) -> BankedOutcome {
     if resets.is_empty() {
         return BankedOutcome::NoList { read_at_ms };
     }
-    BankedOutcome::Ok {
-        resets,
-        read_at_ms,
-    }
+    BankedOutcome::Ok { resets, read_at_ms }
 }
 
 /// The computer's one banked read lock. A decorated file cannot be locked twice, so a second read
@@ -303,42 +306,102 @@ fn published(path: &Path) -> Option<Published> {
     (!csrf.chars().any(|c| c.is_control())).then_some(Published { port, csrf })
 }
 
-fn find_published(root: &Path) -> Option<PathBuf> {
-    let mut queue = vec![(root.to_path_buf(), 0u8)];
-    while let Some((dir, depth)) = queue.pop() {
-        if depth > 5 {
-            continue;
-        }
-        let entries = std::fs::read_dir(&dir).ok()?;
-        for entry in entries.flatten() {
-            let path = entry.path();
-            let Ok(meta) = std::fs::symlink_metadata(&path) else {
-                continue;
-            };
-            if meta.file_type().is_symlink() {
-                continue;
-            }
-            if meta.is_dir() {
-                queue.push((path, depth + 1));
-            } else if meta.is_file() && entry.file_name() == SERVER_FILE {
-                return Some(path);
-            }
-        }
+/// The one place agy's own server publishes its port and its CSRF token inside a staged home.
+fn published_path(home: &Path) -> PathBuf {
+    let mut path = home.to_path_buf();
+    for part in SERVER_DIR {
+        path.push(part);
     }
-    None
+    path.push(SERVER_FILE);
+    path
 }
 
-fn wait_published(staged: &StagedAgyHome, deadline: Instant) -> Option<Published> {
+/// The program id the server file names, when it names one.
+fn pid_at(path: &Path) -> Option<u32> {
+    let bytes = std::fs::read(path).ok()?;
+    if bytes.is_empty() || bytes.len() > MAX_SERVER_FILE_BYTES {
+        return None;
+    }
+    let value: Value = serde_json::from_slice(&bytes).ok()?;
+    value
+        .get("pid")?
+        .as_u64()
+        .and_then(|pid| u32::try_from(pid).ok())
+        .filter(|pid| *pid > 1)
+}
+
+/// A server left behind by a read that was cut short (its agent was killed), ended before the next
+/// one starts. Only a program whose own environment or command line names a home below `parent`
+/// is touched: every staged read of ours lives there.
+fn end_leftover_servers(parent: &Path) {
+    let Ok(entries) = std::fs::read_dir(parent) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let home = entry.path();
+        if !home.is_dir() {
+            continue;
+        }
+        let Some(pid) = pid_at(&published_path(&home)) else {
+            continue;
+        };
+        if !aac_files::process::names_path_below(pid, parent) {
+            continue;
+        }
+        end_group(pid);
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !aac_files::process::is_dead(pid) && Instant::now() < deadline {
+            std::thread::sleep(WAIT_POLL);
+        }
+    }
+}
+
+#[cfg(unix)]
+fn end_group(pid: u32) {
+    crate::signin_session::process::signal_group(pid, nix::sys::signal::Signal::SIGKILL);
+}
+
+#[cfg(not(unix))]
+fn end_group(_pid: u32) {}
+
+/// Wait for the server to say on its own output that it runs, then read the file at its one known
+/// path. Nothing of what it prints is kept, and an output that closes at once means it died.
+fn wait_published(
+    home: &Path,
+    stdout: Option<std::process::ChildStdout>,
+    deadline: Instant,
+) -> Option<Published> {
+    let mut out = stdout?;
+    let (sender, started) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut buffer = [0u8; 1024];
+        let mut first = true;
+        loop {
+            match out.read(&mut buffer) {
+                Ok(0) => return,
+                Ok(_) if first => {
+                    first = false;
+                    if sender.send(()).is_err() {
+                        return;
+                    }
+                }
+                Ok(_) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(_) => return,
+            }
+        }
+    });
+    let left = deadline.saturating_duration_since(Instant::now());
+    started.recv_timeout(left).ok()?;
+    let file = published_path(home);
     loop {
-        if let Some(path) = find_published(staged.path())
-            && let Some(found) = published(&path)
-        {
+        if let Some(found) = published(&file) {
             return Some(found);
         }
-        if Instant::now() >= deadline {
+        if crate::agy_usage::stop_requested() || Instant::now() >= deadline {
             return None;
         }
-        std::thread::sleep(POLL);
+        std::thread::sleep(WAIT_POLL);
     }
 }
 
@@ -346,7 +409,7 @@ fn spawn_server(staged: &StagedAgyHome, binary: &Path) -> Option<Server> {
     let mut cmd: Command = staged_command(staged, binary);
     cmd.args(["server", "run"])
         .stdin(Stdio::null())
-        .stdout(Stdio::null())
+        .stdout(Stdio::piped())
         .stderr(Stdio::null());
     #[cfg(unix)]
     {
@@ -357,9 +420,7 @@ fn spawn_server(staged: &StagedAgyHome, binary: &Path) -> Option<Server> {
 }
 
 fn url(port: u16) -> String {
-    format!(
-        "http://127.0.0.1:{port}/exa.language_server_pb.LanguageServerService/{SUMMARY_METHOD}"
-    )
+    format!("http://127.0.0.1:{port}/exa.language_server_pb.LanguageServerService/{SUMMARY_METHOD}")
 }
 
 async fn ask(port: u16, csrf: &str, budget: Duration) -> Result<Value, BankedOutcome> {
@@ -386,11 +447,19 @@ async fn ask(port: u16, csrf: &str, budget: Duration) -> Result<Value, BankedOut
     if !answer.status().is_success() {
         return Err(BankedOutcome::Failed { code: "status" });
     }
-    let body = answer
-        .text()
+    let mut answer = answer;
+    let mut body = Vec::new();
+    while let Some(chunk) = answer
+        .chunk()
         .await
-        .map_err(|_| BankedOutcome::Failed { code: "call" })?;
-    serde_json::from_str::<Value>(&body).map_err(|_| BankedOutcome::Failed { code: "shape" })
+        .map_err(|_| BankedOutcome::Failed { code: "call" })?
+    {
+        if body.len() + chunk.len() > crate::agy_usage::OUTPUT_LIMIT {
+            return Err(BankedOutcome::Failed { code: "oversized" });
+        }
+        body.extend_from_slice(&chunk);
+    }
+    serde_json::from_slice::<Value>(&body).map_err(|_| BankedOutcome::Failed { code: "shape" })
 }
 
 /// One read of the account's banked resets: one server, one call, one stop.
@@ -401,7 +470,15 @@ pub async fn read_once(
     token_bytes: &[u8],
     read_at_ms: i64,
 ) -> BankedOutcome {
-    read_once_within(binary, home, runtime_dir, token_bytes, read_at_ms, VERB_BUDGET).await
+    read_once_within(
+        binary,
+        home,
+        runtime_dir,
+        token_bytes,
+        read_at_ms,
+        VERB_BUDGET,
+    )
+    .await
 }
 
 /// One read with an explicit budget, so a caller's deadline bounds the whole server lifetime.
@@ -419,25 +496,41 @@ pub async fn read_once_within(
         };
     }
     let Ok(parent) = staged_parent_dir(home, runtime_dir) else {
-        return BankedOutcome::Failed {
-            code: "staging",
-        };
+        return BankedOutcome::Failed { code: "staging" };
     };
-    let _one = match OneAtATime::take(&parent) {
-        Ok(one) => one,
-        Err(code) => return code,
+    let lock_parent = parent.clone();
+    let taken = tokio::task::spawn_blocking(move || match OneAtATime::take(&lock_parent) {
+        Ok(one) => {
+            end_leftover_servers(&lock_parent);
+            Ok(one)
+        }
+        Err(code) => Err(code),
+    })
+    .await;
+    let _one = match taken {
+        Ok(Ok(one)) => one,
+        Ok(Err(code)) => return code,
+        Err(_) => {
+            return BankedOutcome::Failed { code: "lock" };
+        }
     };
+    if crate::agy_usage::stop_requested() {
+        return BankedOutcome::Failed { code: "stopped" };
+    }
     let Ok(staged) = StagedAgyHome::create(home, runtime_dir, token_bytes) else {
-        return BankedOutcome::Failed {
-            code: "staging",
-        };
+        return BankedOutcome::Failed { code: "staging" };
     };
     let deadline = Instant::now() + budget;
     let Some(mut server) = spawn_server(&staged, binary) else {
         return BankedOutcome::Failed { code: "spawn" };
     };
     let start_deadline = (Instant::now() + START_BUDGET).min(deadline);
-    let Some(found) = wait_published(&staged, start_deadline) else {
+    let stdout = server.child.stdout.take();
+    let staged_home = staged.path().to_path_buf();
+    let waiting =
+        tokio::task::spawn_blocking(move || wait_published(&staged_home, stdout, start_deadline));
+    let found = waiting.await.ok().flatten();
+    let Some(found) = found.filter(|_| !crate::agy_usage::stop_requested()) else {
         server.stop();
         return BankedOutcome::Failed { code: "start" };
     };
@@ -462,10 +555,7 @@ fn now_ms() -> i64 {
 
 fn reply(outcome: BankedOutcome) -> Value {
     match outcome {
-        BankedOutcome::Ok {
-            resets,
-            read_at_ms,
-        } => json!({
+        BankedOutcome::Ok { resets, read_at_ms } => json!({
             "status": "ok",
             "quotaMethod": METHOD,
             "readAtMs": read_at_ms,
@@ -551,7 +641,15 @@ pub async fn run_verb(args: &Value, deadline_ms: u64) -> Result<Value, Failure> 
         .map(PathBuf::from)
         .filter(|path| path.is_absolute());
     let read_at = now_ms();
-    let outcome = read_once_within(&binary, &home, runtime_dir.as_deref(), &token_bytes, read_at, budget).await;
+    let outcome = read_once_within(
+        &binary,
+        &home,
+        runtime_dir.as_deref(),
+        &token_bytes,
+        read_at,
+        budget,
+    )
+    .await;
     Ok(reply(outcome))
 }
 
@@ -571,7 +669,8 @@ mod tests {
     #[test]
     fn a_summary_with_a_list_becomes_rows_with_their_own_time() {
         let read = 1_798_900_000_000;
-        let BankedOutcome::Ok { resets, read_at_ms } = parse_summary(&summary(json!([one()])), read)
+        let BankedOutcome::Ok { resets, read_at_ms } =
+            parse_summary(&summary(json!([one()])), read)
         else {
             panic!("a list was not kept");
         };
@@ -612,6 +711,45 @@ mod tests {
             parse_summary(&summary(json!([{"displayLabel": "no id"}])), 5),
             BankedOutcome::Failed { code: "shape" }
         );
+    }
+
+    #[test]
+    fn more_entries_than_a_list_can_hold_is_unreadable_not_empty() {
+        let many: Vec<Value> = (0..=MAX_RESETS)
+            .map(|n| json!({"resetId": format!("r{n}"), "remainingCount": 1, "claimable": true}))
+            .collect();
+        assert_eq!(
+            parse_summary(&summary(Value::Array(many)), 5),
+            BankedOutcome::Failed { code: "shape" },
+            "a list longer than this read can carry is unreadable, never an empty answer"
+        );
+    }
+
+    #[test]
+    fn a_count_above_a_thousand_or_below_zero_makes_the_answer_unreadable() {
+        for count in [json!(1_001), json!(-1), json!(1.5), json!("two")] {
+            let rows = json!([{"resetId": "a", "remainingCount": count, "claimable": true}]);
+            assert_eq!(
+                parse_summary(&summary(rows), 5),
+                BankedOutcome::Failed { code: "shape" },
+                "a count of {count} became a number instead of an unreadable answer"
+            );
+        }
+        let rows = json!([{"resetId": "a", "remainingCount": 1_000, "claimable": true}]);
+        assert!(
+            matches!(parse_summary(&summary(rows), 5), BankedOutcome::Ok { .. }),
+            "a thousand resets is a count this read can carry"
+        );
+    }
+
+    #[test]
+    fn a_reset_without_a_count_or_a_claimable_word_is_zero_and_not_claimable() {
+        let rows = json!([{"resetId": "a"}]);
+        let BankedOutcome::Ok { resets, .. } = parse_summary(&summary(rows), 5) else {
+            panic!("a reset Google left its zero values out of was dropped");
+        };
+        assert_eq!(resets[0]["remaining"], 0);
+        assert_eq!(resets[0]["claimable"], false);
     }
 
     #[test]
