@@ -20,6 +20,7 @@ const controls = {
   'settings picture': ['hdr', 'brilliance', 'resolve', 'sustain', 'diagnostics'],
   'settings tuning': ['mode', 'tabletop', 'viewingEye', 'mirror', 'gestures'],
 };
+const scenes = ['columns', 'deck', 'heat', 'port', 'ribbon', 'ring', 'skyline', 'stack'];
 const pageOf = key => Object.keys(controls).find(page => controls[page].includes(key))?.split(' ');
 const charts = {
   trend: ['Estimated cost'], donut: ['Model share of tokens'], models: ['Estimated cost by model'],
@@ -105,10 +106,8 @@ async function fixture(t, page, { width = 669, height = 869, theme = 'light', re
       answers.push(json);
       await route.fulfill({ json });
     });
-  } else {
-    await t.app.stub('/api/accounts/dashboard', DASHBOARD);
-    await serveView(t, url => usage(url.searchParams.get('range') || '7d'));
-  }
+  } else await t.app.stub('/api/accounts/dashboard', DASHBOARD);
+  await serveView(t, url => usage(url.searchParams.get('range') || '7d'));
   await t.goto('/app/' + page + '?e2e&motion&safe=' + (t.args.insets || '0,0,34,0'), { settleMs: 300 });
   await t.page.locator(page === 'home' ? '.home :is(.hrow, .hcard)' : '.ax-page .kpi').first().waitFor({ timeout: 30000 });
   if (page === 'analytics') await composedForItsBoxes(t);
@@ -208,6 +207,59 @@ export const tests = {
     await enter(t);
     await click(t, 'exit');
     await t.page.locator('.hx').waitFor({ state: 'detached' });
+  },
+
+  async 'Hologram Home and Analytics lead through all eight scenes before one returns'(t) {
+    for (const page of ['home', 'analytics']) {
+      const asked = [];
+      await fixture(t, page, { usage: range => {
+        asked.push(range);
+        return analyticsFixture({ range, accounts: ACCOUNTS });
+      } });
+      await t.equal(page + ' reads usage numbers for its own charts only', asked.length > 0, page === 'analytics');
+      await enter(t);
+      await t.page.locator(field('chartList') + ' .hx-row', { has: t.page.getByText('Estimated cost by model', { exact: true }) })
+        .waitFor({ state: 'attached', timeout: 30000 });
+      const shown = [];
+      for (let step = 0; step < scenes.length; step++) {
+        if (step) await click(t, 'after');
+        const kind = await t.page.locator('.hx[open]').getAttribute('data-kind');
+        await settled(t, kind);
+        shown.push(await text(t, 'chartName') === 'Estimated cost by model' ? 'port' : kind);
+        await look(t, page + '-turn-' + (step + 1), 'The scene for turn ' + (step + 1) + ' on ' + page + ': ' + shown.at(-1));
+        await wake(t);
+      }
+      await t.equal(page + ' shows each scene once in eight turns', shown.toSorted().join(' '), scenes.join(' '));
+      await click(t, 'exit');
+      await t.page.locator('.hx').waitFor({ state: 'detached' });
+    }
+  },
+
+  async 'Hologram Home offers the filters of a usage chart and opens its page, also without readings'(t) {
+    await fixture(t, 'home', { usage: range => analyticsFixture({
+      range, accounts: ACCOUNTS, hourlyPattern: range === '24h' ? () => 0 : undefined,
+    }) });
+    await enter(t);
+    const filters = t.page.locator('.hx[open] [data-page="more"] [data-open="filters"]');
+    await onPage(t, ['more'], () => t.equal('A chart of accounts has no filters', filters.isVisible(), false));
+    await openChart(t, 'trend');
+    await settled(t, 'ribbon');
+    await onPage(t, ['more', 'filters'], async () => {
+      await pick(t, 'range', '30d');
+      await t.until('The usage chart on Home follows its range', () =>
+        document.querySelector('.hx [data-ui=range]').parentElement.querySelector('b').textContent === '30 days',
+      null, { hard: true, timeout: 15000 });
+    });
+    await openChart(t, 'donut');
+    await settled(t, 'ring');
+    await onPage(t, ['more', 'filters'], () => pick(t, 'range', '24h'));
+    await t.until('A range without use leaves the chart empty', () =>
+      document.querySelector('.hx [data-ui=empty]').textContent === 'No readings in this view', null, { hard: true, timeout: 15000 });
+    await t.equal('The empty chart keeps its place', await text(t, 'chartName'), charts.donut[0]);
+    await press(t, 'inspect');
+    await t.page.locator('.ax-page .kpi').first().waitFor({ timeout: 30000 });
+    await t.page.locator('.hx').waitFor({ state: 'detached' });
+    await t.equal('Full page leads to Analytics', new URL(t.page.url()).pathname, '/app/analytics');
   },
 
   async 'The page behind a scene keeps its width and its place, free or locked by Details'(t) {

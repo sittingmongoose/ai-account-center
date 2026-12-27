@@ -173,7 +173,7 @@ export function panel(page) {
           ${tile('replay', 'replay', 'Replay', 'Plays the opening again')}
           ${tile('expand', 'expand', 'Expand', 'Shows this reading big in front')}
           ${way('detail', 'detail', 'Details', 'All facts about this reading')}
-          ${analytics ? way('filters', 'filters', 'Filters', 'Range, provider and account') : ''}
+          ${way('filters', 'filters', 'Filters', 'Range, provider and account')}
           ${way('style', 'style', 'Style', 'Four looks, and the grid')}
           ${tile('inspect', 'page', 'Full page', 'The normal AAC page')}
         </div>
@@ -289,6 +289,7 @@ export function panel(page) {
       </div>
     </section>`;
   const ui = Object.fromEntries([...dialog.querySelectorAll('[data-ui]')].map(el => [el.dataset.ui, el]));
+  ui.filtersOpen = dialog.querySelector('[data-open=filters]');
   const pages = Object.fromEntries([...dialog.querySelectorAll('[data-page]')].map(el => [el.dataset.page, el]));
   const refreshChoice = el => {
     el.parentElement.querySelector('b').textContent = el.selectedOptions[0]?.textContent || '–';
