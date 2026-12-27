@@ -1018,7 +1018,7 @@ mod tests {
         releaser.join().unwrap();
         println!("REV2 ordinary write beside a long hold: waited {waited:?} {answer:?}");
         assert!(
-            matches!(answer, Err(failure) if failure.cause == Cause::Busy),
+            matches!(&answer, Err(failure) if failure.cause == Cause::Busy),
             "an ordinary write gives up busy after its own limit, {waited:?}: {answer:?}"
         );
         assert!(
@@ -1062,7 +1062,7 @@ mod tests {
         println!("REV2 a refused id: waited {waited:?} cancel {cancel:?} write {wrote:?}");
         assert!(matches!(cancel, Ok(None)), "{cancel:?}");
         assert!(
-            matches!(wrote, Err(failure) if failure.cause == Cause::Refused),
+            matches!(&wrote, Err(failure) if failure.cause == Cause::Refused),
             "an id that is not a job id is refused, never waited for: {wrote:?}"
         );
         assert!(
