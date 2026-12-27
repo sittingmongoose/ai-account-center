@@ -230,8 +230,7 @@ impl Jobs {
                 return unknown();
             };
             let Some(record) = jobs.get_mut(&id).and_then(Option::as_mut) else {
-                drop(jobs);
-                return self.cancel_elsewhere(native, &id, secure).await;
+                return unknown();
             };
             if finished(&record.job.state) {
                 return answer(record.job.clone(), secure);
@@ -281,47 +280,6 @@ impl Jobs {
         match ended.unwrap_or_else(|_| self.unconfirmed(native, &id)) {
             Some(job) => answer(job, secure),
             None => unknown(),
-        }
-    }
-
-    async fn cancel_elsewhere(&self, native: &NativeOwners, id: &str, secure: bool) -> Reply {
-        let asked = journal(&native.agents, json!({"action":"get","jobId":id})).await;
-        let known = asked
-            .as_ref()
-            .and_then(|reply| reply.get("job"))
-            .is_some_and(|job| !job.is_null());
-        if !known {
-            return unknown();
-        }
-        let closed = control_reply(&native.agents, id, json!({"cancel":true}))
-            .await
-            .as_ref()
-            .filter(|reply| reply["cancelled"] == true)
-            .and_then(|reply| reply.get("job"))
-            .and_then(|job| recovered_job(job, id));
-        if let Some(job) = closed {
-            native.events.publish(DashboardEvent::SigninJob {
-                job: Box::new(job.clone()),
-            });
-            return answer(job, secure);
-        }
-        let _ = journal(&native.agents, json!({"action":"cancel","jobId":id})).await;
-        let after = journal(&native.agents, json!({"action":"get","jobId":id})).await;
-        match after
-            .as_ref()
-            .and_then(|reply| reply.get("job"))
-            .and_then(|job| recovered_job(job, id))
-        {
-            Some(job) => {
-                native.events.publish(DashboardEvent::SigninJob {
-                    job: Box::new(job.clone()),
-                });
-                answer(job, secure)
-            }
-            None => super::no_store(response(
-                200,
-                restarted_placeholder(id, storage::iso(now())),
-            )),
         }
     }
 
@@ -445,16 +403,12 @@ async fn journal(agents: &Agents, mut args: Value) -> Option<Value> {
         .await
 }
 
-async fn control_reply(agents: &Agents, id: &str, input: Value) -> Option<Value> {
-    let reply = agents.control(id, input.to_string().as_bytes()).await;
-    let bytes = axum::body::to_bytes(reply.into_body(), 4096).await.ok()?;
-    serde_json::from_slice::<Value>(&bytes).ok()
-}
-
 async fn control(agents: &Agents, id: &str, input: Value, field: &str) -> bool {
-    control_reply(agents, id, input)
-        .await
-        .is_some_and(|reply| reply[field] == true)
+    let reply = agents.control(id, input.to_string().as_bytes()).await;
+    let Ok(bytes) = axum::body::to_bytes(reply.into_body(), 4096).await else {
+        return false;
+    };
+    serde_json::from_slice::<Value>(&bytes).is_ok_and(|reply| reply[field] == true)
 }
 
 fn recovered_job(value: &Value, id: &str) -> Option<DashboardSignInJob> {

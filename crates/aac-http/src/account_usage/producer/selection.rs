@@ -16,9 +16,6 @@ struct Keyed {
     row: Value,
 }
 
-/// The accounts the saved copies hold, by identity and by profile. A copy is never an entry
-/// of the account list, so this is where the page learns which accounts already have a row
-/// of their own, whichever computer listed them.
 #[derive(Default)]
 pub(super) struct Copies {
     identities: BTreeSet<String>,
@@ -65,17 +62,12 @@ impl Copies {
     }
 }
 
-/// Why a provider's list may not be the current one: an entry's own problem, and whether the
-/// saved copies' rows stand for the provider.
 #[derive(Default)]
 pub(super) struct Lists {
     pub(super) problem: Option<(&'static str, &'static str)>,
     pub(super) copies_stand_in: bool,
 }
 
-/// The selector an entry the person saved is listed under, or None when the entry is not
-/// one. An entry discovery made for itself is not saved, so it never counts, and a saved
-/// Antigravity copy is no entry at all.
 fn saved_selector(source: &Source) -> Option<String> {
     match &source.credential {
         Credential::AacKey { .. } if sources::is_discovered_key_record(source) => None,
@@ -84,10 +76,6 @@ fn saved_selector(source: &Source) -> Option<String> {
     }
 }
 
-/// An Antigravity row names an account only when the tool that holds the login listed it:
-/// no file of ours says which account a reading belongs to. A source that lists nothing
-/// still says something is missing, so its row stays, except when the tool was asked and
-/// listed no account at all, or a saved copy already holds what the source would name.
 fn listed_only_by_its_tool(kind: &str) -> bool {
     kind == "antigravity-subject"
 }
@@ -141,9 +129,6 @@ fn settle_unread(
     found
 }
 
-/// The list the page keeps: what the computer read now, and every remembered account it did
-/// not read now while the store that listed it has a gap. An account leaves the list only
-/// when the store that listed it was read whole and no longer lists it.
 fn the_list(
     found: Vec<FoundAccount>,
     hosts: Vec<UsageHost>,
@@ -227,8 +212,6 @@ fn remembered_selector(selector: &str) -> Option<String> {
     .then(|| selector.to_owned())
 }
 
-/// The account a record written before selectors and addresses were kept reads as the
-/// account an unconfirmed login stands for: the discover selector and no address.
 fn remembered_account(row: &Value, identity: UsageIdentity, bound: bool) -> Option<FoundAccount> {
     let selector = match row.get("selector") {
         None | Some(Value::Null) => "discover".to_owned(),

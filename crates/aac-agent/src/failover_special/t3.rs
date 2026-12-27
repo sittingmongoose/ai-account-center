@@ -565,9 +565,6 @@ pub(super) async fn prove(home: &Path, ccs: &Path, env: &SpecialEnv<'_>) {
     prove_within(home, ccs, env, PROVE_BUDGET).await;
 }
 
-/// The answers this computer keeps: those of T3's own logins and of the credentials the sign-ins
-/// still staged for it, in one list, and whether every one of them could be read. A staged
-/// credential that is half written or cannot be read says the list is not whole.
 fn kept_keys(home: &Path, ccs: &Path) -> (Vec<String>, bool) {
     let mut tracker = ReadTracker::default();
     let mut keys: Vec<String> = logins(home, &mut tracker)
