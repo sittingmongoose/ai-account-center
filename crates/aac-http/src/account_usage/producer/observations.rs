@@ -42,9 +42,9 @@ fn write_newer(
                 saved.len() == 1 && saved.contains_key(crate::account_usage::banked::SLOT)
             })
         };
-        if only_the_list(&kept) && !only_the_list(&saved) {
-            kept = saved;
-        } else if order(&saved).unwrap_or(i64::MIN) > order(&kept).unwrap_or(i64::MIN) {
+        if (only_the_list(&kept) && !only_the_list(&saved))
+            || order(&saved).unwrap_or(i64::MIN) > order(&kept).unwrap_or(i64::MIN)
+        {
             kept = saved;
         }
         if let Some(slot) = mine

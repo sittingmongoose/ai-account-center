@@ -108,12 +108,21 @@ fn pid_in(path: &Path) -> Option<u32> {
 fn dead_within(pid: u32, limit: Duration) -> bool {
     let started = std::time::Instant::now();
     while started.elapsed() < limit {
-        if aac_files::process::is_dead(pid) {
+        if not_running(pid) {
             return true;
         }
         std::thread::sleep(Duration::from_millis(25));
     }
+    not_running(pid)
+}
+
+fn not_running(pid: u32) -> bool {
     aac_files::process::is_dead(pid)
+        || std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| {
+            stat.rsplit(')')
+                .next()
+                .is_some_and(|rest| rest.trim_start().starts_with('Z'))
+        })
 }
 
 fn summary_with_list() -> Value {

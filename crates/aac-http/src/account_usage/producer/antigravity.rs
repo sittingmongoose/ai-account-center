@@ -356,8 +356,8 @@ impl Producer {
     ) -> Value {
         match reading::grade(Some(&row), None) {
             Grade::Fresh => {
-                let mut record = reading::saved_record(
-                    &key,
+                let record = reading::saved_record(
+                    key,
                     &account.identity,
                     &reading_of(&row),
                     json!({"email": account.email}),
@@ -396,7 +396,7 @@ impl Producer {
             Some(Search::Reading(found)) => {
                 recovered = fallback_row(&row, &found);
                 if let Some(shown) = recovered.as_ref().filter(|_| found.grade == Grade::Fresh) {
-                    let mut record = reading::saved_record(
+                    let record = reading::saved_record(
                         key,
                         &account.identity,
                         &reading_of(shown),
