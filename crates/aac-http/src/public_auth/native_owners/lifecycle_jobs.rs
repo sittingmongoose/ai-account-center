@@ -709,6 +709,9 @@ impl Jobs {
                 Some("failure") if frame["failure"]["cause"] == "cancelled" => {
                     return (failure(initial, ErrorCode::WriteFailed), false);
                 }
+                Some("failure") if frame["failure"]["cause"] == "busy" => {
+                    return (failure(initial, ErrorCode::StillRunning), false);
+                }
                 _ => break,
             }
         }
@@ -865,6 +868,10 @@ case $request in *'"platform":"mac"'*) platform=mac ;; esac
 job() {
   printf '{"job":{"id":"%s","provider":"%s","kind":"%s","mode":"%s","accountId":%s,"profileName":"%s","platform":"%s","state":"%s","verification":null,"result":null,"error":%s,"startedAt":"2026-12-23T00:00:00.000Z","updatedAt":"2026-12-23T00:00:00.000Z","expiresAt":"2026-12-23T00:15:00.000Z"},"installPending":%s}' "$id" "$(word provider)" "$(word kind)" "$(word mode)" "$account" "$(word profileName)" "$platform" "$1" "$2" "$3"
 }
+if [ -f "$here/start-refused" ]; then
+  printf '{"type":"failure","protocol":1,"id":"%s","failure":{"cause":"%s","reason":null,"detail":"fixture","retry":{"kind":"never"},"at":null}}\n' "$id" "$(cat "$here/start-refused")"
+  exit 1
+fi
 if [ -f "$here/running" ] && kill -0 "$(cat "$here/running")" 2>/dev/null; then
   result '{"conflict":{"code":"job_running","jobId":null}}'
   exit
@@ -1419,6 +1426,32 @@ exit 1
                 ("failed".into(), Some("still_running".into()))
             );
         }
+
+        async fn r3_start_refused_as(cause: &str) -> Option<String> {
+            let mut door = FrontDoor::open();
+            std::fs::write(door.package.path().join("start-refused"), cause).unwrap();
+            let id = door.start().await;
+            let (state, code) = door.next(&id).await;
+            assert_eq!(state, "failed");
+            code
+        }
+
+        #[tokio::test(flavor = "multi_thread")]
+        async fn r3_a_start_beside_a_held_job_asks_to_try_again() {
+            assert_eq!(
+                r3_start_refused_as("busy").await.as_deref(),
+                Some("still_running")
+            );
+        }
+
+        #[tokio::test(flavor = "multi_thread")]
+        async fn r3_neighbour_a_start_that_could_not_be_written_says_so() {
+            assert_eq!(
+                r3_start_refused_as("not_writable").await.as_deref(),
+                Some("write_failed")
+            );
+        }
+
         async fn r3_get(line: &str) -> (u16, Value) {
             let door = FrontDoor::open();
             std::fs::write(door.package.path().join("journal-get"), format!("{line}\n")).unwrap();
