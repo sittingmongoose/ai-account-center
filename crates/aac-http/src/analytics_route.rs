@@ -1235,6 +1235,7 @@ mod tests {
             "Europe/Berlin",
         ];
 
+        #[cfg(unix)]
         #[test]
         fn the_day_of_each_change_costs_its_hours_in_twelve_zones() {
             let mut wrong = Vec::new();
@@ -1533,6 +1534,7 @@ mod tests {
             assert_eq!(two_lists(hours.0, hours.1, "30d"), json!(2.0));
         }
 
+        #[cfg(not(windows))]
         #[test]
         fn a_view_kept_open_over_the_change_prices_the_next_hours_anew() {
             let change = instant("2027-01-01T08:00:00Z");

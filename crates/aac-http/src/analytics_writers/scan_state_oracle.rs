@@ -21,7 +21,7 @@ impl OracleWindow {
         row.hour
             .as_deref()
             .and_then(|hour| {
-                aac_views::js::parse_date(&format!("{hour}:00Z"))
+                aac_views::js::parse_date(&format!("{}:00Z", hour.replace(' ', "T")))
                     .ok()
                     .flatten()
             })
@@ -255,12 +255,11 @@ impl Oracle {
             }
         }
         let belongs = |row: &ScanRow| -> Option<(String, String)> {
-            let session = row
-                .session
-                .as_deref()
-                .filter(|session| !session.is_empty())
-                .map(str::to_owned)
-                .or_else(|| only.get(&*row.file).cloned().flatten())?;
+            let session = match row.session.as_deref() {
+                Some(session) if !session.is_empty() => Some(session.to_owned()),
+                Some(_) => None,
+                None => only.get(&*row.file).cloned().flatten(),
+            }?;
             Some((row.kind.to_string(), session))
         };
         let keeps = |row: &ScanRow, session: bool| -> bool {
