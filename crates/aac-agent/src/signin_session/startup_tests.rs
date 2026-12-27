@@ -201,7 +201,7 @@ async fn a_session_beside_a_held_job_leaves_the_async_thread_free() {
         command: Command {
             file: "/bin/sh".into(),
             args: vec!["-c".into(), "exec sleep 60".into()],
-            env: BTreeMap::new(),
+            env: BTreeMap::from([("PATH".into(), std::env::var("PATH").unwrap_or_default())]),
             pty: false,
         },
     };
@@ -248,8 +248,11 @@ async fn a_session_beside_a_held_job_leaves_the_async_thread_free() {
     };
     let (ended, longest) = tokio::join!(session, watch);
     drop(stop);
-    let (_, stopped) = ended.expect("the session ends");
-    assert!(stopped, "the cancel asked through the journal stops it");
+    let (value, stopped) = ended.expect("the session ends");
+    assert!(
+        stopped,
+        "the cancel asked through the journal stops it: {value}"
+    );
     assert!(
         longest < Duration::from_millis(250),
         "the async thread stood still for {longest:?}"

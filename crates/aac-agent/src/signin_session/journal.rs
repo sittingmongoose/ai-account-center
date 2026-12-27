@@ -1543,7 +1543,8 @@ mod tests {
         let now = crate::signin_session::verb::now_ms();
         let mut job = r3_running(id);
         assert!(matches!(journal.begin(&job, now), Ok(Begun::Started)));
-        for _ in 0..5 {
+        let asked = std::thread::spawn(|| std::io::stdin().read_line(&mut String::new()));
+        while !asked.is_finished() {
             journal.record(&job).unwrap();
         }
         job.job["state"] = json!("succeeded");
@@ -1569,9 +1570,12 @@ mod tests {
                 ])
                 .env(R3_ROOT, dir.path())
                 .env(R3_ROUND, &id)
+                .stdin(std::process::Stdio::piped())
                 .stdout(std::process::Stdio::null())
                 .spawn()
                 .unwrap();
+            let mut go_on = job.stdin.take();
+            let mut asked_of_this_one = 0;
             let mut seen = false;
             let mut over = false;
             while !over {
@@ -1589,6 +1593,10 @@ mod tests {
                     journal.request_cancel(&id).unwrap();
                 }
                 asked += 1;
+                asked_of_this_one += 1;
+                if asked_of_this_one == 3 {
+                    drop(go_on.take());
+                }
                 match journal.get(&id, now) {
                     Ok(value) => assert!(
                         matches!(
