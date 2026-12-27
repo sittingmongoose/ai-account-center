@@ -3633,12 +3633,17 @@ impl Window {
         retain: impl Fn(&ScanRow) -> bool,
     ) -> (Vec<ScanRow>, Vec<ScanRow>, bool) {
         let held = (rows.len(), srows.len());
+        let retain = &retain;
         let mut srows: Vec<ScanRow> = srows
             .into_iter()
             .filter(|row| retain(row) && self.session(row))
             .collect();
         let kept_sessions = srows.len();
-        srows.extend(incoming_srows.into_iter().filter(|row| self.session(row)));
+        srows.extend(
+            incoming_srows
+                .into_iter()
+                .filter(|row| retain(row) && self.session(row)),
+        );
         let mut staying: HashMap<Arc<str>, HashSet<Arc<str>>> = HashMap::new();
         for row in &srows {
             if let Some(session) = row.session.as_deref().filter(|session| !session.is_empty()) {
@@ -3662,7 +3667,11 @@ impl Window {
             .filter(|row| retain(row) && keeps(self, row))
             .collect();
         let kept_hours = rows.len();
-        rows.extend(incoming_rows.into_iter().filter(|row| keeps(self, row)));
+        rows.extend(
+            incoming_rows
+                .into_iter()
+                .filter(|row| retain(row) && keeps(self, row)),
+        );
         let dropped = kept_sessions != held.1 || kept_hours != held.0;
         (rows, srows, dropped)
     }
