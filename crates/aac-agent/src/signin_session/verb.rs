@@ -387,7 +387,7 @@ pub fn one_shot(action: Action) -> Result<Value, Failure> {
     match action {
         Action::Get { job_id, ccs } => {
             let journal = Journal::open(&ccs)?;
-            Ok(journal.get(&job_id, now_ms()))
+            journal.get(&job_id, now_ms())
         }
         Action::List { ccs } => {
             let journal = Journal::open(&ccs)?;

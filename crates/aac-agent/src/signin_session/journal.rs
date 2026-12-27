@@ -112,15 +112,6 @@ fn recovery_job(job: &Value) -> Value {
     })
 }
 
-#[cfg(test)]
-type Hook = Box<dyn FnOnce()>;
-
-#[cfg(test)]
-thread_local! {
-    static BETWEEN_READ_AND_WRITE: std::cell::RefCell<Option<Hook>> =
-        const { std::cell::RefCell::new(None) };
-}
-
 /// The journal under one CCS root.
 pub struct Journal {
     root: PathBuf,
@@ -162,38 +153,61 @@ impl Journal {
         }
         let mut wanted = entry.clone();
         wanted.job = recovery_job(&entry.job);
-        aac_files::wait_while_busy(within, || {
+        self.decide(id, within, move |held| {
             let mut merged = wanted.clone();
-            if let Some(existing) = self.read(id) {
+            if let Some(existing) = held {
                 merged.cancel_requested |= existing.cancel_requested;
                 merged.relay = merged.relay.or(existing.relay);
                 merged.cli = merged.cli.or(existing.cli);
             }
-            let bytes = serde_json::to_vec(&merged)
-                .map_err(|_| Failure::new(Cause::Bug, "journal encoding failed"))?;
-            #[cfg(test)]
-            if let Some(hook) = BETWEEN_READ_AND_WRITE.with(|slot| slot.borrow_mut().take()) {
-                hook();
-            }
-            self.store(id).and_then(|store| store.write(&bytes))
+            Ok(((), Some(merged)))
         })
     }
 
-    /// Read one entry; a damaged or absent file reads as absent.
-    pub fn read(&self, job_id: &str) -> Option<Entry> {
+    /// Read, decide and write under one claim: the caller's decision sees the entry the
+    /// claim holds, and everything it writes goes out before the claim is let go. A claim
+    /// another writer holds is waited for up to `within`; a decision that answers `None`
+    /// writes nothing.
+    fn decide<T>(
+        &self,
+        job_id: &str,
+        within: std::time::Duration,
+        mut decision: impl FnMut(Option<Entry>) -> Result<(T, Option<Entry>), Failure>,
+    ) -> Result<T, Failure> {
         if !valid_job_id(job_id) {
-            return None;
+            return decision(None).map(|(answer, _)| answer);
         }
-        let store = self.store(job_id).ok()?;
-        let bytes = store.read().ok()?;
-        let mut entry: Entry = serde_json::from_slice(&bytes).ok()?;
-        let unprojected = entry.job["verification"] != Value::Null
-            || entry.job["result"]["email"].as_str().is_some();
-        entry.job = recovery_job(&entry.job);
-        if unprojected && let Ok(bytes) = serde_json::to_vec(&entry) {
-            let _ = store.write(&bytes);
+        aac_files::wait_while_busy(within, || {
+            let store = self.store(job_id)?;
+            let (answer, written) = decision(held_entry(&store))?;
+            if let Some(entry) = written {
+                let bytes = serde_json::to_vec(&entry)
+                    .map_err(|_| Failure::new(Cause::Bug, "journal encoding failed"))?;
+                store.write(&bytes)?;
+            }
+            Ok(answer)
+        })
+    }
+
+    /// Read one entry, waiting out another writer's brief hold as an ordinary write does.
+    /// A damaged or absent file reads as absent; a claim still held is not absent, and
+    /// [`Journal::read_within`] is what tells the two apart.
+    pub fn read(&self, job_id: &str) -> Option<Entry> {
+        self.read_within(job_id, BUSY_WITHIN).ok().flatten()
+    }
+
+    fn read_within(
+        &self,
+        job_id: &str,
+        within: std::time::Duration,
+    ) -> Result<Option<Entry>, Failure> {
+        if !valid_job_id(job_id) {
+            return Ok(None);
         }
-        Some(entry)
+        aac_files::wait_while_busy(within, || {
+            let store = self.store(job_id)?;
+            Ok(held_entry(&store))
+        })
     }
 
     /// Every readable entry, bounded; damaged files are skipped.
@@ -316,16 +330,14 @@ impl Journal {
 
     /// `get`: the journaled job, null for an issued id past retention, or the restarted
     /// placeholder for an id this journal never issued.
-    pub fn get(&self, job_id: &str, now_ms: i64) -> Value {
+    pub fn get(&self, job_id: &str, now_ms: i64) -> Result<Value, Failure> {
         self.recover(now_ms);
         self.prune(now_ms);
-        if let Some(entry) = self.read(job_id) {
-            return json!({ "job": entry.job });
+        match self.read_within(job_id, BUSY_WITHIN)? {
+            Some(entry) => Ok(json!({ "job": entry.job })),
+            None if self.was_issued(job_id) => Ok(json!({ "job": Value::Null })),
+            None => Ok(json!({ "job": restarted_placeholder(job_id, now_ms) })),
         }
-        if self.was_issued(job_id) {
-            return json!({ "job": Value::Null });
-        }
-        json!({ "job": restarted_placeholder(job_id, now_ms) })
     }
 
     /// `list`: the running jobs, and the ended ones the journal still holds.
@@ -343,15 +355,16 @@ impl Journal {
     /// Set the cancel flag the owning session polls. The owner's journal writes hold the
     /// same lease, so a busy claim is waited out for five seconds instead of failing the cancel.
     pub fn request_cancel(&self, job_id: &str) -> Result<Option<Entry>, Failure> {
-        let Some(mut entry) = self.read(job_id) else {
-            return Ok(None);
-        };
-        if entry.finished() {
-            return Ok(Some(entry));
-        }
-        entry.cancel_requested = true;
-        self.record_within(&entry, CANCEL_WITHIN)?;
-        Ok(Some(entry))
+        self.decide(job_id, CANCEL_WITHIN, |held| {
+            let Some(mut entry) = held else {
+                return Ok((None, None));
+            };
+            if entry.finished() {
+                return Ok((Some(entry), None));
+            }
+            entry.cancel_requested = true;
+            Ok((Some(entry.clone()), Some(entry)))
+        })
     }
 
     /// `settle`: the front door's install outcome for an install-pending job.
@@ -363,30 +376,46 @@ impl Journal {
         error: Option<ErrorCode>,
         now_ms: i64,
     ) -> Result<Value, Failure> {
-        let Some(mut entry) = self.read(job_id) else {
-            return Err(Failure::new(Cause::Refused, "unknown sign-in job"));
-        };
-        if !entry.install_pending || entry.finished() {
-            return Err(Failure::new(
-                Cause::Refused,
-                "sign-in job is not installing",
-            ));
-        }
-        if !state.finished() {
-            return Err(Failure::new(Cause::Refused, "invalid settle state"));
-        }
-        entry.job["state"] = json!(state.word());
-        entry.job["verification"] = Value::Null;
-        entry.job["result"] = result.unwrap_or(Value::Null);
-        entry.job["error"] = error
+        let state_word = state.word();
+        let result_value = result.unwrap_or(Value::Null);
+        let error_value = error
             .map(|code| json!({"code": code.word(), "message": code.message()}))
             .unwrap_or(Value::Null);
-        entry.job["updatedAt"] = json!(crate::signin_session::jobs::iso(now_ms));
-        entry.finished_at = Some(now_ms);
-        entry.install_pending = false;
-        self.record(&entry)?;
-        Ok(json!({ "job": entry.job }))
+        self.decide(job_id, BUSY_WITHIN, |held| {
+            let Some(mut entry) = held else {
+                return Err(Failure::new(Cause::Refused, "unknown sign-in job"));
+            };
+            if !entry.install_pending || entry.finished() {
+                return Err(Failure::new(
+                    Cause::Refused,
+                    "sign-in job is not installing",
+                ));
+            }
+            if !state.finished() {
+                return Err(Failure::new(Cause::Refused, "invalid settle state"));
+            }
+            entry.job["state"] = json!(state_word);
+            entry.job["verification"] = Value::Null;
+            entry.job["result"] = result_value.clone();
+            entry.job["error"] = error_value.clone();
+            entry.job["updatedAt"] = json!(crate::signin_session::jobs::iso(now_ms));
+            entry.finished_at = Some(now_ms);
+            entry.install_pending = false;
+            Ok((json!({ "job": entry.job.clone() }), Some(entry)))
+        })
     }
+}
+
+fn held_entry(store: &aac_files::OwnedStore) -> Option<Entry> {
+    let bytes = store.read().ok()?;
+    let mut entry: Entry = serde_json::from_slice(&bytes).ok()?;
+    let unprojected =
+        entry.job["verification"] != Value::Null || entry.job["result"]["email"].as_str().is_some();
+    entry.job = recovery_job(&entry.job);
+    if unprojected && let Ok(bytes) = serde_json::to_vec(&entry) {
+        let _ = store.write(&bytes);
+    }
+    Some(entry)
 }
 
 fn kill_stray(entry: &Entry) {
@@ -491,9 +520,9 @@ mod tests {
         journal
             .record(&entry(id, "starting", std::process::id(), None))
             .unwrap();
-        let got = journal.get(id, now);
+        let got = journal.get(id, now).unwrap();
         assert_eq!(got["job"]["state"], "starting");
-        let unknown = journal.get("job_ffffffffffffffff", now);
+        let unknown = journal.get("job_ffffffffffffffff", now).unwrap();
         assert_eq!(unknown["job"]["error"]["code"], "server_restarted");
         assert_eq!(unknown["job"]["startedAt"], Value::Null);
         let mut finished = entry(
@@ -504,7 +533,7 @@ mod tests {
         );
         finished.install_pending = false;
         journal.record(&finished).unwrap();
-        assert_eq!(journal.get(id, now)["job"], Value::Null);
+        assert_eq!(journal.get(id, now).unwrap()["job"], Value::Null);
     }
 
     #[test]
@@ -525,7 +554,7 @@ mod tests {
         journal
             .record(&entry(id, "waiting", u32::MAX, None))
             .unwrap();
-        let got = journal.get(id, now);
+        let got = journal.get(id, now).unwrap();
         assert_eq!(got["job"]["state"], "failed");
         assert_eq!(got["job"]["error"]["code"], "server_restarted");
         assert_eq!(got["job"]["verification"], Value::Null);
@@ -710,6 +739,11 @@ mod tests {
         }
     }
 
+    fn rev2_held(root: &std::path::Path, id: &str) -> aac_files::OwnedStore {
+        aac_files::registry::claim_as_agent("signin-jobs", root, Some(&format!("{id}.json")))
+            .unwrap()
+    }
+
     fn cancel_while_the_job_is_held(
         held_for: std::time::Duration,
     ) -> (Result<bool, Failure>, std::time::Duration) {
@@ -719,20 +753,10 @@ mod tests {
         journal
             .record(&entry(id, "waiting", std::process::id(), None))
             .unwrap();
-        let root = dir.path().to_path_buf();
-        BETWEEN_READ_AND_WRITE.with(|slot| {
-            *slot.borrow_mut() = Some(Box::new(move || {
-                let held = aac_files::registry::claim_as_agent(
-                    "signin-jobs",
-                    &root,
-                    Some("job_0123456789abcdef.json"),
-                )
-                .unwrap();
-                std::thread::spawn(move || {
-                    std::thread::sleep(held_for);
-                    drop(held);
-                });
-            }));
+        let held = rev2_held(dir.path(), id);
+        std::thread::spawn(move || {
+            std::thread::sleep(held_for);
+            drop(held);
         });
         let started = std::time::Instant::now();
         let answer = journal.request_cancel(id).map(|entry| entry.is_some());
@@ -740,7 +764,6 @@ mod tests {
         println!("R1 held {held_for:?} waited {waited:?} answer {answer:?}");
         (answer, waited)
     }
-
     #[test]
     fn r1_a_cancel_outlasts_a_job_held_for_one_and_a_half_seconds() {
         let held = std::time::Duration::from_millis(1500);
@@ -775,6 +798,182 @@ mod tests {
         );
     }
 
+    #[test]
+    fn rev2_a_cancel_that_meets_a_held_job_waits_for_it() {
+        let dir = private_dir();
+        let journal = Journal::open(dir.path()).unwrap();
+        let id = "job_0123456789abcdef";
+        journal
+            .record(&entry(id, "waiting", std::process::id(), None))
+            .unwrap();
+        let held = rev2_held(dir.path(), id);
+        let releaser = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(1500));
+            drop(held);
+        });
+        let started = std::time::Instant::now();
+        let answer = journal.request_cancel(id).map(|entry| entry.is_some());
+        let waited = started.elapsed();
+        releaser.join().unwrap();
+        let flag = journal.read(id).unwrap().cancel_requested;
+        println!("REV2 held first: waited {waited:?} answer {answer:?} flag {flag}");
+        assert!(
+            matches!(answer, Ok(true)) && flag,
+            "a cancel that meets a held job waits up to five seconds for it: waited {waited:?}, answer {answer:?}, flag recorded {flag}"
+        );
+    }
+
+    #[test]
+    fn rev2_a_cancel_of_a_free_job_is_recorded_and_an_unknown_job_is_none() {
+        let dir = private_dir();
+        let journal = Journal::open(dir.path()).unwrap();
+        let id = "job_0123456789abcdef";
+        journal
+            .record(&entry(id, "waiting", std::process::id(), None))
+            .unwrap();
+        assert!(matches!(journal.request_cancel(id), Ok(Some(_))));
+        assert!(journal.read(id).unwrap().cancel_requested);
+        assert!(matches!(
+            journal.request_cancel("job_ffffffffffffffff"),
+            Ok(None)
+        ));
+    }
+
+    fn rev2_job_writes_then_lets_go(write: impl FnOnce(&mut Entry)) -> (Option<Entry>, Entry) {
+        let dir = private_dir();
+        let journal = Journal::open(dir.path()).unwrap();
+        let id = "job_0123456789abcdef";
+        journal
+            .record(&entry(id, "waiting", std::process::id(), None))
+            .unwrap();
+        let held = rev2_held(dir.path(), id);
+        let mut written = entry(id, "waiting", std::process::id(), None);
+        write(&mut written);
+        held.write(&serde_json::to_vec(&written).unwrap()).unwrap();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(150));
+            drop(held);
+        });
+        let answer = journal.request_cancel(id).unwrap();
+        (answer, journal.read(id).unwrap())
+    }
+
+    #[test]
+    fn rev2_a_cancel_keeps_the_end_the_job_wrote_while_it_waited() {
+        let (answer, after) = rev2_job_writes_then_lets_go(|entry| {
+            entry.job["state"] = json!("succeeded");
+            entry.finished_at = Some(1_763_424_000_000);
+        });
+        assert!(answer.unwrap().finished());
+        assert_eq!(after.job["state"], "succeeded");
+        assert!(after.finished() && !after.cancel_requested);
+    }
+
+    #[test]
+    fn rev2_a_cancel_keeps_the_install_the_job_announced_while_it_waited() {
+        let (_, after) = rev2_job_writes_then_lets_go(|entry| entry.install_pending = true);
+        assert!(after.install_pending && after.cancel_requested);
+    }
+
+    #[test]
+    fn rev2_a_settle_that_meets_a_held_job_waits_for_it() {
+        let dir = private_dir();
+        let journal = Journal::open(dir.path()).unwrap();
+        let now = 1_763_424_000_000i64;
+        let id = "job_0123456789abcdef";
+        let mut installing = entry(id, "verifying", std::process::id(), None);
+        installing.install_pending = true;
+        journal.record(&installing).unwrap();
+        let held = rev2_held(dir.path(), id);
+        let releaser = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(150));
+            drop(held);
+        });
+        let started = std::time::Instant::now();
+        let answer = journal.settle(id, State::Succeeded, None, None, now);
+        let waited = started.elapsed();
+        releaser.join().unwrap();
+        println!("REV2 settle beside a held job: waited {waited:?} answer {answer:?}");
+        assert!(
+            answer.is_ok(),
+            "a settle that meets a held job waits for it: waited {waited:?}, answer {answer:?}"
+        );
+        let after = journal.read(id).unwrap();
+        assert!(
+            after.finished() && !after.install_pending,
+            "the settle was written: {after:?}"
+        );
+    }
+
+    #[test]
+    fn rev2_a_settle_of_a_free_job_is_recorded() {
+        let dir = private_dir();
+        let journal = Journal::open(dir.path()).unwrap();
+        let now = 1_763_424_000_000i64;
+        let id = "job_0123456789abcdef";
+        let mut installing = entry(id, "verifying", std::process::id(), None);
+        installing.install_pending = true;
+        journal.record(&installing).unwrap();
+        let settled = journal
+            .settle(id, State::Succeeded, None, None, now)
+            .unwrap();
+        assert_eq!(settled["job"]["state"], "succeeded");
+        assert!(matches!(
+            journal.settle(id, State::Succeeded, None, None, now),
+            Err(failure) if failure.cause == Cause::Refused
+        ));
+    }
+
+    #[test]
+    fn rev2_a_get_of_a_briefly_held_job_answers_it() {
+        let dir = private_dir();
+        let journal = Journal::open(dir.path()).unwrap();
+        let now = 1_763_424_000_000i64;
+        let id = "job_0123456789abcdef";
+        journal
+            .record(&entry(id, "waiting", std::process::id(), None))
+            .unwrap();
+        let held = rev2_held(dir.path(), id);
+        let releaser = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(150));
+            drop(held);
+        });
+        let answer = journal.get(id, now);
+        releaser.join().unwrap();
+        println!("REV2 get beside a held job: {answer:?}");
+        let value = answer.expect("a briefly held job is read, not called gone");
+        assert_eq!(value["job"]["state"], "waiting", "{value}");
+    }
+
+    #[test]
+    fn rev2_a_get_of_a_job_held_past_the_wait_is_busy_not_gone() {
+        let dir = private_dir();
+        let journal = Journal::open(dir.path()).unwrap();
+        let now = 1_763_424_000_000i64;
+        let id = "job_0123456789abcdef";
+        journal
+            .record(&entry(id, "waiting", std::process::id(), None))
+            .unwrap();
+        let held = rev2_held(dir.path(), id);
+        let releaser = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(1500));
+            drop(held);
+        });
+        let answer = journal.get(id, now);
+        releaser.join().unwrap();
+        println!("REV2 get of a held job: {answer:?}");
+        match answer {
+            Ok(value) => assert_eq!(
+                value["job"]["state"], "waiting",
+                "a held job is never answered as gone or restarted: {value}"
+            ),
+            Err(failure) => assert_eq!(
+                failure.cause,
+                Cause::Busy,
+                "a job still held is busy, never gone: {failure:?}"
+            ),
+        }
+    }
     #[test]
     fn cancel_flag_is_recorded() {
         isolated(
@@ -817,7 +1016,7 @@ mod tests {
                 &dir.path().join(format!("signin-jobs/{id}.json")),
                 &numbers_only(&id, provider, relay.id(), tool.id()),
             );
-            let got = journal.get(&id, now);
+            let got = journal.get(&id, now).unwrap();
             assert_eq!(got["job"]["state"], "failed", "{provider}");
             assert_eq!(
                 got["job"]["error"]["code"], "server_restarted",
@@ -900,7 +1099,7 @@ mod tests {
             installing.install_pending = true;
             installing.front_door = Some(front_door);
             journal.record(&installing).unwrap();
-            assert_eq!(journal.get(id, now)["job"]["state"], state, "{id}");
+            assert_eq!(journal.get(id, now).unwrap()["job"]["state"], state, "{id}");
         }
     }
 
@@ -938,7 +1137,7 @@ mod tests {
                 )
                 .unwrap();
             } else {
-                assert_eq!(journal.get(id, now)["job"]["state"], "failed");
+                assert_eq!(journal.get(id, now).unwrap()["job"]["state"], "failed");
             }
             assert!(!ended_by_a_signal(relay), "{id}: the relay's number");
             assert!(!ended_by_a_signal(tool), "{id}: the tool's number");
@@ -966,7 +1165,10 @@ mod tests {
         left.relay = Some(ProcessMark::of(relay.id()));
         left.cli = Some(ProcessMark::of(tool.id()));
         journal.record(&left).unwrap();
-        assert_eq!(journal.get(id, 1_763_424_000_000)["job"]["state"], "failed");
+        assert_eq!(
+            journal.get(id, 1_763_424_000_000).unwrap()["job"]["state"],
+            "failed"
+        );
         assert!(ended_by_a_signal(relay), "the relay");
         assert!(ended_by_a_signal(tool), "the tool");
     }
