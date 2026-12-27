@@ -542,18 +542,46 @@ dashboard's user needs that alias to be reachable without a prompt.
 
 ## Antigravity on Ubuntu
 
-`ai-account-center antigravity signin <profile>` adds or signs in again a saved
-profile of the Antigravity CLI (`agy`) on the Linux dashboard computer. It
-accepts the login `agy` 1.6.4 writes and confirms the account through the same
-step the page uses, so it needs no `id_token` in the file.
 Antigravity limits are read only through `agy usage`, run by the AAC agent on
-the dashboard computer; AI Account Center never calls Google's internal
+the dashboard computer. AI Account Center never calls Google's internal
 Antigravity APIs, and the Antigravity plan text, Google AI credits and project
-fields are no longer shown anywhere. Sign-in health comes from the local token
-file and the `agy usage` result. AI Account Center does not switch the live
-login: when you re-sign a saved profile, the live login is renewed in place if
-it is the same account. Account switching and the managed Antigravity runtime
-were removed (see [activation (retired)](activate-in-place.md)).
+fields are no longer shown anywhere.
+
+### See an account
+
+Home shows one row for each saved Antigravity profile and one for the live
+login, with the 5-hour window when the account has one and the weekly window
+otherwise. The live login on Ubuntu is marked Active.
+
+### Sign in again
+
+**Sign in again** starts `agy login --no-browser` on the computer that keeps
+that row's login. The account must be the one the row names; another account is
+refused and nothing is saved over it. When the live login is that same account,
+it is renewed in place.
+
+### Add another account
+
+**Add** starts the same sign-in for a new saved profile. A copy is kept only for
+an account confirmed moments before the save.
+
+### Remove one
+
+Deleting a saved profile deletes its saved login, with no trash. The live login
+cannot be removed from the page.
+
+### A row that cannot be read
+
+A login `agy` reports as signed out, or on a plan without quota, is shown as
+that, and the old reading is dropped rather than shown as current. When
+Antigravity's own login on Ubuntu cannot be read and no saved copy stands in,
+the entry's row stays beside the other accounts, so that you can see something
+could not be read. A saved copy stands in only while its reading is fresh.
+
+On the dashboard computer,
+`ai-account-center antigravity signin <profile>` does the same work. It accepts
+the login `agy` 1.6.4 writes and confirms the account through the step the page
+uses, so it needs no `id_token` in the file.
 
 ## Platforms
 
