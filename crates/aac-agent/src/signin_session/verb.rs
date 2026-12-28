@@ -543,9 +543,6 @@ pub async fn run_session(
         return Ok((json!({ "conflict": conflict }), false));
     }
 
-    #[cfg(target_os = "linux")]
-    let _ = nix::sys::prctl::set_child_subreaper(true);
-
     let pid_slot: Arc<Mutex<Option<u32>>> = Arc::new(Mutex::new(None));
     let spawner: jobs::Spawner = {
         let slot = pid_slot.clone();
@@ -727,6 +724,9 @@ pub async fn interactive(
     else {
         return Err(refused("start is interactive"));
     };
+
+    #[cfg(target_os = "linux")]
+    let _ = nix::sys::prctl::set_child_subreaper(true);
 
     let (control_tx, mut controls) = tokio::sync::mpsc::unbounded_channel();
     let mut control_tx = Some(control_tx);

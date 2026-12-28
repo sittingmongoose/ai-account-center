@@ -316,3 +316,10 @@ async fn neighbour_a_start_with_an_id_keeps_that_id() {
     assert_eq!(record["id"], given, "{record}");
     assert_eq!(record["error"]["code"], "tool_missing", "{record}");
 }
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_session_leaves_the_process_it_runs_in_as_it_was() {
+    let _ = answered_and_journaled(None).await;
+    assert_eq!(nix::sys::prctl::get_child_subreaper(), Ok(false));
+}
