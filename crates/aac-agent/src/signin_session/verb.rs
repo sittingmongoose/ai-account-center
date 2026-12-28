@@ -365,17 +365,10 @@ fn new_job_id() -> String {
     use std::hash::{BuildHasher, Hasher};
     let now = UtcMs::now().map(|t| t.get()).unwrap_or(0);
     let pid = std::process::id();
-    let mut bytes = Vec::with_capacity(16);
-    for seed in 0..2u64 {
-        let state = RandomState::new();
-        let mut hasher = state.build_hasher();
-        hasher.write_u64(now);
-        hasher.write_u64(u64::from(pid));
-        hasher.write_u64(seed);
-        bytes.extend_from_slice(&hasher.finish().to_le_bytes());
-    }
-    let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
-    format!("job_{hex}")
+    let mut hasher = RandomState::new().build_hasher();
+    hasher.write_u64(now);
+    hasher.write_u64(u64::from(pid));
+    format!("job_{:016x}", hasher.finish())
 }
 
 pub(super) fn now_ms() -> i64 {

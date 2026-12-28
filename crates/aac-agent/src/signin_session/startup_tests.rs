@@ -258,3 +258,61 @@ async fn a_session_beside_a_held_job_leaves_the_async_thread_free() {
         "the async thread stood still for {longest:?}"
     );
 }
+
+async fn answered_and_journaled(id: Option<&str>) -> (String, serde_json::Value) {
+    use crate::signin_session::{jobs, journal::Journal, verb};
+
+    let dir = tempfile::tempdir_in(aac_test_support::temp_root_without_links()).expect("root");
+    let spec = jobs::Spec {
+        provider: "codex".into(),
+        kind: jobs::Kind::DeviceCode,
+        mode: "add".into(),
+        account_id: None,
+        profile_name: Some("work".into()),
+        platform: "ubuntu".into(),
+        allowed_origins: Vec::new(),
+        timeout_ms: 60_000,
+        first_output_timeout_ms: 60_000,
+        command: Command {
+            file: "/nonexistent/aac-signin-fixture-cli".into(),
+            args: Vec::new(),
+            env: BTreeMap::new(),
+            pty: false,
+        },
+    };
+    let (_stop, mut controls) = tokio::sync::mpsc::unbounded_channel();
+    let (progress, _seen) = tokio::sync::mpsc::unbounded_channel();
+    let (answer, _) = verb::run_session(
+        spec,
+        dir.path().to_path_buf(),
+        id.map(str::to_owned),
+        None,
+        &mut controls,
+        progress,
+    )
+    .await
+    .expect("the sign-in starts");
+    let started = answer["job"]["id"]
+        .as_str()
+        .expect("the job's id")
+        .to_owned();
+    let journal = Journal::open(dir.path()).expect("the journal");
+    let record = journal.get(&started, verb::now_ms()).expect("the record");
+    (started, record["job"].clone())
+}
+
+#[tokio::test]
+async fn a_start_without_an_id_is_journaled_under_the_id_it_answers() {
+    let (answered, record) = answered_and_journaled(None).await;
+    assert_eq!(record["id"], answered.as_str(), "{record}");
+    assert_eq!(record["error"]["code"], "tool_missing", "{record}");
+}
+
+#[tokio::test]
+async fn neighbour_a_start_with_an_id_keeps_that_id() {
+    let given = "job_0123456789abcdef";
+    let (answered, record) = answered_and_journaled(Some(given)).await;
+    assert_eq!(answered, given);
+    assert_eq!(record["id"], given, "{record}");
+    assert_eq!(record["error"]["code"], "tool_missing", "{record}");
+}
