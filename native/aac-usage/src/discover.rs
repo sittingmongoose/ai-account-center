@@ -893,8 +893,13 @@ pub fn presence(home: &Path, env: &Env, instances: &[T3Instance], budget: Durati
             signals.push("t3_instance");
         }
         let (mut files, mut newest, mut cut) = (0usize, 0i64, false);
+        let mut whole = !spec.dirs.is_empty();
         for (directory, accept) in &spec.dirs {
-            if is_link(directory) || !is_dir(directory) {
+            if is_link(directory) {
+                whole = false;
+                continue;
+            }
+            if !is_dir(directory) {
                 continue;
             }
             let (count, last, truncated) = count_files(directory, accept.as_ref(), deadline);
@@ -902,6 +907,7 @@ pub fn presence(home: &Path, env: &Env, instances: &[T3Instance], budget: Durati
             newest = newest.max(last);
             cut |= truncated;
         }
+        whole &= !cut;
         if signals.is_empty() && files == 0 {
             continue;
         }
@@ -913,6 +919,9 @@ pub fn presence(home: &Path, env: &Env, instances: &[T3Instance], budget: Durati
         });
         if cut {
             entry["partial"] = Value::Bool(true);
+        }
+        if whole {
+            entry["listingWhole"] = Value::Bool(true);
         }
         result.insert(spec.tool.to_string(), entry);
     }

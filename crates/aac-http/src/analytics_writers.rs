@@ -943,10 +943,20 @@ fn presence_state(answer: &Answer, kind: &str) -> Option<(&'static str, Option<&
         return None;
     }
     match tool.get("cause").and_then(Value::as_str) {
+        Some("no_local_usage_records") if never_used(tool) => Some(("no_usage", None)),
         Some("no_local_usage_records") => Some(("no_reader", Some("no_local_usage_records"))),
         Some("no_reader_yet") => Some(("no_reader", Some("no_reader_yet"))),
         _ => Some(("installed_no_logs", None)),
     }
+}
+
+fn never_used(tool: &Value) -> bool {
+    tool.get("listingWhole") == Some(&Value::Bool(true))
+        && tool
+            .get("counts")
+            .and_then(|counts| counts.get("filesFound"))
+            .and_then(Value::as_u64)
+            == Some(0)
 }
 
 fn source_state(
@@ -9915,12 +9925,16 @@ mod shaped_tests {
         let answer = Answer::from_value(&answer);
         let (state, cause) = source_state(&answer, "cursor", false);
         assert_eq!((state, cause), ("no_usage", None));
-        let source = scan_source_state(&answer, "cursor", "odroid", 1_790_000_000_000, state, cause);
+        let source =
+            scan_source_state(&answer, "cursor", "odroid", 1_790_000_000_000, state, cause);
         assert_eq!(
             report::report_state(&source, false),
             ("no_usage".to_string(), None),
             "the store carries no gap"
         );
-        assert_eq!(report::report_state(&source, true), ("ok".to_string(), None));
+        assert_eq!(
+            report::report_state(&source, true),
+            ("ok".to_string(), None)
+        );
     }
 }
