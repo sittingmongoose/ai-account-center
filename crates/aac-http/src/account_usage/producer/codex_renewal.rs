@@ -75,6 +75,10 @@ pub(super) fn refused(reply: &(Option<Value>, Option<String>)) -> bool {
     row_needs_reauth(false, reply.1.as_deref(), reply.0.as_ref())
 }
 
+fn not_read_again() -> Value {
+    json!({"outcome": "failed", "reason": "not-read-again"})
+}
+
 pub(super) struct Renewed {
     pub(super) reply: (Option<Value>, Option<String>),
     pub(super) inventory: Option<Value>,
@@ -120,7 +124,7 @@ impl Producer {
                 reply,
                 inventory: None,
                 login: login.clone(),
-                renewal: Some(answer),
+                renewal: Some(not_read_again()),
             };
         };
         match super::codex_instances::own_login(&Some(fresh.clone()), pin) {
@@ -136,31 +140,30 @@ impl Producer {
                 reply,
                 inventory: Some(fresh),
                 login: login.clone(),
-                renewal: Some(answer),
+                renewal: Some(not_read_again()),
             },
         }
     }
 
     pub(super) async fn codex_renewal_round(&self, now: i64) {
-        let Some(pins) = self.codex_pins().await else {
-            return;
-        };
-        if pins.is_empty() {
-            return;
-        }
-        for scope in self.codex_renewal_scopes().await {
-            let Some(inventory) = self.inventory_of(&scope).await else {
-                continue;
-            };
-            for pin in pins.values() {
-                if facts_of_identity(Some(&inventory), &pin.identity)
-                    .iter()
-                    .any(|login| due(login, now))
-                {
-                    self.codex_renewed(&scope, pin, false).await;
+        if let Some(pins) = self.codex_pins().await
+            && !pins.is_empty()
+        {
+            for scope in self.codex_renewal_scopes().await {
+                let Some(inventory) = self.inventory_of(&scope).await else {
+                    continue;
+                };
+                for pin in pins.values() {
+                    if facts_of_identity(Some(&inventory), &pin.identity)
+                        .iter()
+                        .any(|login| due(login, now))
+                    {
+                        self.codex_renewed(&scope, pin, false).await;
+                    }
                 }
             }
         }
+        println!("aac-http codex renewal round done");
     }
 
     async fn inventory_of(&self, scope: &Scope) -> Option<Value> {
@@ -237,7 +240,7 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     fn owners() -> aac_files::registry::Owners {
-        aac_files::registry::Owners::defaults(aac_files::registry::rows().expect("registry"))
+        super::super::tests::collection_owners()
     }
 
     #[test]
@@ -888,5 +891,344 @@ for line in sys.stdin:
             let row = row_when_the_renewal_call(Ok(answer.clone())).await;
             assert_eq!(row["status"] == "needs_sign_in", asks, "{answer}: {row}");
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_login_two_folders_hold_says_why_it_was_not_renewed() {
+        let row =
+            row_when_the_renewal_call(Ok(json!({"outcome": "failed", "reason": "shared"}))).await;
+        let said = row["message"].as_str().unwrap_or_default();
+        assert!(
+            said.contains("two folders on that computer hold one login"),
+            "{row}"
+        );
+        assert!(said.contains("Sign in again repairs it"), "{row}");
+        assert_ne!(row["status"], "needs_sign_in", "{row}");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_renewal_answered_for_another_reason_does_not_blame_two_folders() {
+        let row =
+            row_when_the_renewal_call(Ok(json!({"outcome": "failed", "reason": "busy"}))).await;
+        let said = row["message"].as_str().unwrap_or_default();
+        assert!(!said.contains("two folders"), "{row}");
+        assert!(!said.contains("Sign in again"), "{row}");
+    }
+
+    #[cfg(target_os = "linux")]
+    fn outstanding_sample() -> Value {
+        let stamp = |millis: i64| {
+            chrono::DateTime::from_timestamp_millis(millis)
+                .map(|at| at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true))
+                .unwrap_or_default()
+        };
+        let mut answer = sample("ubuntu");
+        answer["sampledAt"] = json!(stamp(now() - 1_000));
+        answer["fetchedAt"] = json!(stamp(now() - 1_000));
+        answer["windows"][0]["resetAt"] = json!(stamp(now() + 3_600_000));
+        answer
+    }
+
+    #[cfg(target_os = "linux")]
+    async fn reading_row(producer: &Producer, identity: &str) -> Value {
+        use crate::account_usage::producer::SavedCodex;
+        let pins = std::collections::BTreeMap::from([("work".to_owned(), pin(identity))]);
+        producer
+            .instance_codex_rows(
+                vec![SavedCodex {
+                    name: "work".into(),
+                    last_used: String::new(),
+                    label: None,
+                }],
+                codex_instances::Mode::Instance(pins),
+                now(),
+            )
+            .await
+            .remove(0)
+    }
+
+    #[cfg(target_os = "linux")]
+    async fn after_a_good_reading(answer: Result<Value, &'static str>) -> (Value, Value, usize) {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        let half = Half::new(now() + 5 * DAY_MS, true);
+        let mut producer = half.producer();
+        let real = half.answers(true, &[]);
+        let refusing = Arc::new(AtomicBool::new(false));
+        let asked = Arc::new(AtomicUsize::new(0));
+        let (flag, count) = (refusing.clone(), asked.clone());
+        producer.ask_fixture = Some(Arc::new(move |platform, alias, verb, args| match verb {
+            "codex-renew" => {
+                count.fetch_add(1, Ordering::SeqCst);
+                answer.clone()
+            }
+            "failover-collect" if !flag.load(Ordering::SeqCst) => Ok(json!({
+                "version": 1,
+                "action": "collect",
+                "candidate": args["candidate"],
+                "failureCode": Value::Null,
+                "sample": outstanding_sample(),
+            })),
+            _ => real(platform, alias, verb, args),
+        }));
+        let good = reading_row(&producer, &half.identity).await;
+        assert_eq!(good["status"], "ok", "the reading before: {good}");
+        refusing.store(true, Ordering::SeqCst);
+        let second = reading_row(&producer, &half.identity).await;
+        let third = reading_row(&producer, &half.identity).await;
+        (second, third, asked.load(Ordering::SeqCst))
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_kept_reading_carries_the_renewed_but_refused_sentence() {
+        let (second, third, asked) =
+            after_a_good_reading(Ok(json!({"outcome":"failed","reason":"renewed-before"}))).await;
+        for row in [&second, &third] {
+            let said = row["message"].as_str().unwrap_or_default();
+            assert_eq!(row["status"], "cached", "{row}");
+            assert!(
+                said.contains("OpenAI refuses AAC's reading although Codex renewed the login"),
+                "{row}"
+            );
+        }
+        assert_eq!(asked, 2, "each refused pass asks again");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_kept_reading_after_a_busy_renewal_keeps_the_plain_words() {
+        let (second, _, _) =
+            after_a_good_reading(Ok(json!({"outcome":"failed","reason":"busy"}))).await;
+        let said = second["message"].as_str().unwrap_or_default();
+        assert_eq!(second["status"], "cached", "{second}");
+        assert!(
+            said.contains("The Codex usage read failed or was skipped"),
+            "{second}"
+        );
+        assert!(!said.contains("Codex renewed the login"), "{second}");
+    }
+
+    #[cfg(target_os = "linux")]
+    async fn renewed_then(relisting_answers: bool) -> (Value, usize) {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        let half = Half::new(now() + 5 * DAY_MS, false);
+        let mut producer = half.producer();
+        let real = half.answers(false, &[]);
+        let renewed = Arc::new(AtomicBool::new(false));
+        let reads = Arc::new(AtomicUsize::new(0));
+        let (flag, count) = (renewed.clone(), reads.clone());
+        producer.ask_fixture = Some(Arc::new(move |platform, alias, verb, args| {
+            if verb == "failover-inventory" && flag.load(Ordering::SeqCst) && !relisting_answers {
+                return Err("fixture transport");
+            }
+            if verb == "failover-collect" {
+                count.fetch_add(1, Ordering::SeqCst);
+            }
+            let mut answered = (*real)(platform, alias, verb, args);
+            if verb == "failover-collect"
+                && let Ok(reply) = answered.as_mut()
+                && reply["sample"].is_object()
+            {
+                reply["sample"] = outstanding_sample();
+            }
+            if verb == "codex-renew" {
+                flag.store(true, Ordering::SeqCst);
+            }
+            answered
+        }));
+        let row = reading_row(&producer, &half.identity).await;
+        assert_ne!(half.renewed(), half.before, "Codex renewed the file");
+        (row, reads.load(Ordering::SeqCst))
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_renewal_whose_second_listing_is_lost_is_a_plain_failed_reading() {
+        let (row, reads) = renewed_then(false).await;
+        assert_eq!(reads, 1, "only the reading before the renewal was made");
+        let said = row["message"].as_str().unwrap_or_default();
+        assert!(!said.contains("OpenAI refuses"), "{row}");
+        assert_ne!(row["status"], "needs_sign_in", "{row}");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_renewal_that_is_read_again_is_the_reading() {
+        let (row, reads) = renewed_then(true).await;
+        assert_eq!((row["status"].as_str(), reads), (Some("ok"), 2), "{row}");
+    }
+
+    #[cfg(target_os = "linux")]
+    fn write_home_file(path: &std::path::Path, text: &str) {
+        use std::os::unix::fs::PermissionsExt;
+        let folder = path.parent().expect("folder");
+        std::fs::create_dir_all(folder).expect("folder");
+        std::fs::set_permissions(folder, std::fs::Permissions::from_mode(0o700)).expect("mode");
+        std::fs::write(path, text).expect("file");
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).expect("mode");
+    }
+
+    #[cfg(target_os = "linux")]
+    async fn row_for(half: &Half) -> Value {
+        let mut producer = half.producer();
+        let real = half.answers(false, &[]);
+        producer.ask_fixture = Some(Arc::new(move |platform, alias, verb, args| {
+            if alias.is_some() {
+                return Err("fixture computer unavailable");
+            }
+            if verb == "failover-collect" {
+                return Ok(
+                    json!({"version":1,"action":"collect","candidate":args["candidate"],
+                    "failureCode":Value::Null,"sample":outstanding_sample()}),
+                );
+            }
+            real(platform, alias, verb, args)
+        }));
+        reading_row(&producer, &half.identity).await
+    }
+
+    #[cfg(target_os = "linux")]
+    async fn beside_the_good_login(file: &str, text: Option<&str>) -> Value {
+        let half = Half::new(now() + 5 * DAY_MS, false);
+        if let Some(text) = text {
+            write_home_file(&half.home.join(file), text);
+        }
+        row_for(&half).await
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn damage_control_no_second_file() {
+        let row = beside_the_good_login(".codex/auth.json", None).await;
+        assert_eq!(row["status"], "ok", "{row}");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn damage_in_the_terminal_home_hides_no_reading() {
+        let row = beside_the_good_login(".codex/auth.json", Some("{\"tokens\":")).await;
+        assert_eq!(row["status"], "ok", "{row}");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn damage_in_another_t3_folder_hides_no_reading() {
+        let row = beside_the_good_login(".codex-t3/broken/auth.json", Some("{\"tokens\":")).await;
+        assert_eq!(row["status"], "ok", "{row}");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn an_api_key_terminal_home_hides_no_reading() {
+        let row = beside_the_good_login(
+            ".codex/auth.json",
+            Some("{\"auth_mode\":\"apikey\",\"OPENAI_API_KEY\":\"INVENTED-KEY\"}"),
+        )
+        .await;
+        assert_eq!(row["status"], "ok", "{row}");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn the_only_login_damaged_says_it_cannot_be_read() {
+        let half = Half::new(now() + 5 * DAY_MS, false);
+        write_home_file(&half.auth, "{\"tokens\":");
+        let row = row_for(&half).await;
+
+        assert!(
+            row["message"]
+                .as_str()
+                .is_some_and(|text| text.contains("cannot be read")),
+            "{row}"
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_login_damaged_after_a_good_reading_keeps_that_reading() {
+        let half = Half::new(now() + 5 * DAY_MS, false);
+        let first = row_for(&half).await;
+        assert_eq!(first["status"], "ok", "{first}");
+        write_home_file(&half.auth, "{\"tokens\":");
+        let second = row_for(&half).await;
+        assert_eq!(second["status"], "cached", "{second}");
+    }
+
+    #[cfg(target_os = "linux")]
+    fn ended_terminal(half: &Half) {
+        let login = login_at(now() - 30 * DAY_MS).replace("SYNTHETIC-NEVER-EXPOSE-REFRESH", "");
+        write_home_file(&half.home.join(".codex/auth.json"), &login);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn note_control_the_row_carries_the_other_home() {
+        let half = Half::new(now() + 5 * DAY_MS, false);
+        ended_terminal(&half);
+        let row = row_for(&half).await;
+        assert_eq!(row["otherHome"]["kind"], "terminal", "{row}");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn damage_elsewhere_hides_no_note_on_the_row() {
+        let half = Half::new(now() + 5 * DAY_MS, false);
+        ended_terminal(&half);
+        write_home_file(
+            &half.home.join(".codex-t3/broken/auth.json"),
+            "{\"tokens\":",
+        );
+        let row = row_for(&half).await;
+        assert_eq!(row["otherHome"]["kind"], "terminal", "{row}");
+    }
+
+    #[cfg(target_os = "linux")]
+    async fn renewed_then_listed_without(account_gone: bool) -> Value {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let half = Half::new(now() + 5 * DAY_MS, false);
+        let mut producer = half.producer();
+        let real = half.answers(false, &[]);
+        let renewed = Arc::new(AtomicBool::new(false));
+        let flag = renewed.clone();
+        producer.ask_fixture = Some(Arc::new(move |platform, alias, verb, args| {
+            if verb == "failover-inventory" && flag.load(Ordering::SeqCst) && account_gone {
+                return Ok(json!({"version":1,"action":"inventory","candidates":[]}));
+            }
+            let mut answered = real(platform, alias, verb, args);
+            if verb == "failover-collect"
+                && let Ok(reply) = answered.as_mut()
+                && reply["sample"].is_object()
+            {
+                reply["sample"] = outstanding_sample();
+            }
+            if verb == "codex-renew" {
+                flag.store(true, Ordering::SeqCst);
+            }
+            answered
+        }));
+        reading_row(&producer, &half.identity).await
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_login_gone_from_the_second_listing_is_a_plain_failure() {
+        let row = renewed_then_listed_without(true).await;
+        assert!(
+            !row["message"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("OpenAI refuses"),
+            "{row}"
+        );
+        assert_ne!(row["status"], "needs_sign_in", "{row}");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn neighbour_the_second_listing_holds_it() {
+        let row = renewed_then_listed_without(false).await;
+        assert_eq!(row["status"], "ok", "{row}");
     }
 }

@@ -1998,9 +1998,10 @@
     },
     {
       "file": "crates/aac-http/tests/it/codex_signin.rs",
-      "kind": "internal",
-      "evidence": [],
-      "behaviourTest": "uncovered"
+      "kind": "helper",
+      "evidence": [
+        "helper"
+      ]
     },
     {
       "file": "crates/aac-http/tests/it/config_settings_routes.rs",
@@ -4717,6 +4718,12 @@
     },
     {
       "file": "web-dashboard/tests/browser/checks/claude-signins.check.mjs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
+      "file": "web-dashboard/tests/browser/checks/codex-other-home.check.mjs",
       "kind": "internal",
       "evidence": [],
       "behaviourTest": "uncovered"

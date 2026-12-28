@@ -1,6 +1,10 @@
 use crate::{
     codex_reset::installed_codex,
-    failover::{SignInHome, codex_login_damaged, codex_login_file, codex_sign_in_home},
+    failover::{
+        SignInHome, aac_may_write_here, codex_login_file, codex_sign_in_home,
+        the_home_a_page_named_while_it_still_offers_that_account, the_object_in, what_a_home_holds,
+        what_the_file_holds,
+    },
 };
 use aac_core::{
     Cause, Failure, UtcMs,
@@ -36,14 +40,18 @@ struct Args {
     job_id: String,
     identity: String,
     email: String,
+    home_key: Option<String>,
     home_dir: Option<PathBuf>,
     ccs_dir: Option<PathBuf>,
+    shares_the_address: Option<bool>,
 }
 
 struct SignIn {
     job: String,
     identity: String,
     email: String,
+    home_key: Option<String>,
+    shares_the_address: bool,
     home: PathBuf,
     ccs: PathBuf,
 }
@@ -76,6 +84,8 @@ pub(crate) fn run(args: &Value) -> Result<Value, Failure> {
         job: args.job_id,
         identity: args.identity,
         email: args.email,
+        home_key: args.home_key,
+        shares_the_address: args.shares_the_address == Some(true),
         home,
         ccs,
     };
@@ -95,7 +105,22 @@ pub(crate) fn run(args: &Value) -> Result<Value, Failure> {
 
 impl SignIn {
     fn target(&self) -> Result<PathBuf, ErrorCode> {
-        match codex_sign_in_home(&self.home, &self.ccs, &self.identity, &self.email) {
+        if let Some(key) = self.home_key.as_deref() {
+            return the_home_a_page_named_while_it_still_offers_that_account(
+                &self.home,
+                &self.ccs,
+                key,
+                &self.identity,
+            )
+            .ok_or(ErrorCode::InstanceMissing);
+        }
+        match codex_sign_in_home(
+            &self.home,
+            &self.ccs,
+            &self.identity,
+            &self.email,
+            self.shares_the_address,
+        ) {
             SignInHome::Found(folder) => Ok(folder),
             SignInHome::Unknown => Err(ErrorCode::InstanceMissing),
             SignInHome::Unreadable => Err(ErrorCode::LoginsUnreadable),
@@ -114,8 +139,14 @@ impl SignIn {
             Some(&self.identity),
             UtcMs::now()?.get(),
         )?;
-        if let Err(code) = self.target() {
-            return Ok(refused(code));
+        match self.target() {
+            Ok(folder) => {
+                if !aac_may_write_here(&what_a_home_holds(&folder, &self.ccs), Some(&self.identity))
+                {
+                    return Ok(refused(ErrorCode::InstanceMissing));
+                }
+            }
+            Err(code) => return Ok(refused(code)),
         }
         let path = std::env::var_os("PATH");
         let Some(codex) = installed_codex(&self.home, path.as_deref()) else {
@@ -161,12 +192,15 @@ impl SignIn {
             Ok(folder) => folder,
             Err(code) => return refused(code),
         };
-        let replaced = profile_writes::replace_codex_login(&target, |current| match current {
-            None => Some(staged),
-            Some(current) if codex_login_damaged(current) => Some(staged),
-            Some(current) => codex_login_file(current)
-                .filter(|current| current.identity == self.identity)
-                .and_then(|_| with_saved_accounts(staged, current)),
+        let replaced = profile_writes::replace_codex_login(&target, |current| {
+            let holds = what_the_file_holds(current);
+            if !aac_may_write_here(&holds, Some(&self.identity)) {
+                return None;
+            }
+            match current {
+                Some(current) => Some(with_saved_accounts(staged.clone(), current)),
+                None => Some(staged.clone()),
+            }
         });
         match replaced {
             Ok(true) => json!({"status": "ok", "email": login.email, "plan": login.plan}),
@@ -176,16 +210,20 @@ impl SignIn {
     }
 }
 
-fn with_saved_accounts(staged: Vec<u8>, current: &[u8]) -> Option<Vec<u8>> {
-    let current: Value = serde_json::from_slice(current).ok()?;
-    let Some(others) = current.get("other_sessions") else {
-        return Some(staged);
+fn with_saved_accounts(staged: Vec<u8>, current: &[u8]) -> Vec<u8> {
+    let Some(saved) =
+        the_object_in(current).and_then(|current| current.get("other_sessions").cloned())
+    else {
+        return staged;
     };
-    let mut login: Value = serde_json::from_slice(&staged).ok()?;
-    login
-        .as_object_mut()?
-        .insert("other_sessions".into(), others.clone());
-    serde_json::to_vec_pretty(&login).ok()
+    let Some(mut login) = serde_json::from_slice::<Value>(&staged).ok() else {
+        return staged;
+    };
+    let Some(object) = login.as_object_mut() else {
+        return staged;
+    };
+    object.insert("other_sessions".into(), saved);
+    serde_json::to_vec_pretty(&login).unwrap_or(staged)
 }
 
 #[cfg(all(test, unix))]

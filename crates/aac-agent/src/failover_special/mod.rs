@@ -139,15 +139,15 @@ impl SpecialAdapter {
 
 #[cfg(unix)]
 fn sweep_left_signins(ccs: &Path) {
+    sweep_left_sign_ins(ccs, aac_files::profile_staging::SignInTool::Antigravity);
+}
+
+#[cfg(unix)]
+pub(crate) fn sweep_left_sign_ins(ccs: &Path, tool: aac_files::profile_staging::SignInTool) {
     let Ok(now) = aac_core::UtcMs::now() else {
         return;
     };
-    let _ = aac_files::profile_staging::sweep_signins(
-        ccs,
-        aac_files::profile_staging::SignInTool::Antigravity,
-        None,
-        now.get(),
-    );
+    let _ = aac_files::profile_staging::sweep_signins(ccs, tool, None, now.get());
 }
 
 fn parse_special_provider(provider: &str) -> Option<ProviderId> {

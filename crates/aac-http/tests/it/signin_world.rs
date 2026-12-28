@@ -7,7 +7,7 @@ use reqwest::{Client, StatusCode, header};
 use serde_json::{Value, json};
 use std::{
     fs,
-    io::Read,
+    io::{Read, Write},
     net::{Ipv4Addr, TcpListener},
     os::unix::fs::{DirBuilderExt, PermissionsExt},
     path::{Path, PathBuf},
@@ -25,6 +25,7 @@ use tokio_tungstenite::{
 };
 
 const LIMIT: Duration = Duration::from_secs(90);
+const ROUND_DONE: &str = "codex renewal round done";
 const USERNAME: &str = "fixture";
 const PASSWORD: &str = "fixture-password";
 const ACCOUNT: &str = "account-work";
@@ -177,6 +178,8 @@ struct Launch {
 }
 
 struct Dashboard {
+    rounds: std::sync::Arc<std::sync::Mutex<usize>>,
+    round_line: std::sync::Arc<tokio::sync::Notify>,
     process: Child,
     events: WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>,
     client: Client,
@@ -231,6 +234,10 @@ impl Launch {
             command.env("AAC_DASHBOARD_COMPUTER", "none");
         }
         let mut dashboard = command.spawn().unwrap();
+        let rounds = std::sync::Arc::new(std::sync::Mutex::new(0));
+        let round_line = std::sync::Arc::new(tokio::sync::Notify::new());
+        let sink = rounds.clone();
+        let told = round_line.clone();
         let mut lines = BufReader::new(dashboard.stdout.take().unwrap()).lines();
         within("the listener and the first maintenance pass", async {
             let mut awaited = vec!["public listening on", "account maintenance pass done"];
@@ -243,7 +250,14 @@ impl Launch {
             panic!("the dashboard ended before it was ready");
         })
         .await;
-        tokio::spawn(async move { while let Ok(Some(_)) = lines.next_line().await {} });
+        tokio::spawn(async move {
+            while let Ok(Some(line)) = lines.next_line().await {
+                if line.contains(ROUND_DONE) {
+                    *sink.lock().unwrap() += 1;
+                    told.notify_waiters();
+                }
+            }
+        });
 
         let base = format!("http://127.0.0.1:{port}");
         let client = Client::builder().no_proxy().timeout(LIMIT).build().unwrap();
@@ -275,6 +289,8 @@ impl Launch {
         let (events, _) = connect_async(socket).await.unwrap();
 
         Dashboard {
+            rounds,
+            round_line,
             process: dashboard,
             events,
             client,
@@ -402,6 +418,10 @@ pub(crate) struct World {
 
 impl World {
     pub(crate) async fn open(login_on: LoginOn) -> Self {
+        Self::open_with(login_on, CODEX, login("old")).await
+    }
+
+    pub(crate) async fn open_with(login_on: LoginOn, codex: &str, instance_login: String) -> Self {
         let scope = tempfile::tempdir().unwrap();
         let root = scope.path().canonicalize().unwrap();
         let dashboard_home = root.join("dashboard");
@@ -456,7 +476,7 @@ impl World {
         folder(installed.parent().unwrap());
         fs::copy(&agent, &installed).unwrap();
 
-        program(&login_home.join(".local/bin/codex"), CODEX);
+        program(&login_home.join(".local/bin/codex"), codex);
         program(&login_home.join(".local/bin/muse"), MUSE);
         for name in ["approve", "alive"] {
             fifo(&login_home.join(name));
@@ -488,7 +508,7 @@ impl World {
                 )
             }
         };
-        private(&instance.join("auth.json"), &login("old"));
+        private(&instance.join("auth.json"), &instance_login);
         private(&login_home.join(".t3/userdata/settings.json"), &settings);
 
         let identity = aac_core::sha256_hex(
@@ -573,6 +593,19 @@ impl World {
         }
     }
 
+    pub(crate) async fn wait_for_round(&self, count: usize, waited: Duration) -> bool {
+        let deadline = tokio::time::Instant::now() + waited;
+        loop {
+            let told = self.dashboard.round_line.notified();
+            if *self.dashboard.rounds.lock().unwrap() >= count {
+                return true;
+            }
+            if tokio::time::timeout_at(deadline, told).await.is_err() {
+                return *self.dashboard.rounds.lock().unwrap() >= count;
+            }
+        }
+    }
+
     pub(crate) async fn stop_the_dashboard(&mut self) {
         if self.launch.numbering.is_none() {
             within("the dashboard's end", self.dashboard.process.kill())
@@ -633,6 +666,46 @@ impl World {
             .await;
         assert_eq!(status, StatusCode::OK, "{body}");
         assert_eq!(body["state"], "verifying", "{body}");
+    }
+
+    pub(crate) fn set_the_shared_login(&self, text: &str) {
+        private(&self.login_home.join(".codex/auth.json"), text);
+    }
+
+    pub(crate) fn agent_value(&self, verb: &str, args: Value) -> Value {
+        let request = json!({"protocol":1,"verb":verb,"id":"test","deadlineMs":30000,"args":args});
+        let mut child = std::process::Command::new(
+            self.login_home
+                .join(".cache/ai-account-center/bin/aac-agent"),
+        )
+        .env_clear()
+        .env("HOME", &self.login_home)
+        .env("PATH", "/usr/bin:/bin")
+        .env("CODEX_HOME", self.login_home.join(".codex"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+        writeln!(child.stdin.take().unwrap(), "{request}").unwrap();
+        let output = child.wait_with_output().unwrap();
+        let text = String::from_utf8(output.stdout).unwrap();
+        let event: Value = serde_json::from_str(text.lines().last().unwrap()).unwrap();
+        assert_eq!(event["type"], "result", "{event}");
+        event["value"].clone()
+    }
+
+    pub(crate) async fn get(&self, path: &str) -> Value {
+        let reply = self
+            .dashboard
+            .client
+            .get(format!("{}{path}", self.dashboard.base))
+            .header(header::COOKIE, &self.dashboard.cookie)
+            .send()
+            .await
+            .unwrap();
+        let body = reply.bytes().await.unwrap();
+        serde_json::from_slice(&body).unwrap_or(Value::Null)
     }
 
     pub(crate) async fn post(&self, path: &str) -> (StatusCode, Value) {

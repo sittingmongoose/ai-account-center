@@ -78,7 +78,11 @@ pub(super) fn computer_configured(here: Option<&str>, root: &Path) -> bool {
             .is_ok_and(|route| route.os != "windows")
 }
 
-pub(super) async fn locate(native: &NativeOwners, name: &str) -> Result<Instance, Reply> {
+pub(super) async fn locate(
+    native: &NativeOwners,
+    name: &str,
+    home_key: Option<String>,
+) -> Result<Instance, Reply> {
     let unavailable = || {
         error(
             500,
@@ -91,12 +95,12 @@ pub(super) async fn locate(native: &NativeOwners, name: &str) -> Result<Instance
     let account = format!("codex:{name}");
     let cache = usage.cache.clone();
     let wanted = name.to_owned();
-    let (pin, row_host) = tokio::task::spawn_blocking(move || {
-        let pin = login_rollback::read_switch(&root)
+    let (pin, pins, row_host) = tokio::task::spawn_blocking(move || {
+        let mut pins = login_rollback::read_switch(&root)
             .ok()?
-            .and_then(|switch| switch.codex)
-            .and_then(|mut pins| pins.remove(&wanted));
-        Some((pin, lifecycle_held::row_host(&cache, &account)))
+            .and_then(|switch| switch.codex)?;
+        let pin = pins.remove(&wanted);
+        Some((pin, pins, lifecycle_held::row_host(&cache, &account)))
     })
     .await
     .ok()
@@ -111,9 +115,9 @@ pub(super) async fn locate(native: &NativeOwners, name: &str) -> Result<Instance
     })?;
     let host = row_host.unwrap_or_else(|| usage.producer.codex_home_computer().to_owned());
     let named = Selector::usage("ubuntu", Some(&host));
-    let (computer, platform) = if usage.producer.is_this_computer(&named) {
+    let (computer, platform, elsewhere) = if usage.producer.is_this_computer(&named) {
         let platform = platform(crate::dashboard_host::this_os())?;
-        (Selector::usage(platform, None), platform)
+        (Selector::usage(platform, None), platform, None)
     } else {
         let root = native.agents.root().to_owned();
         let route = tokio::task::spawn_blocking(move || {
@@ -123,17 +127,50 @@ pub(super) async fn locate(native: &NativeOwners, name: &str) -> Result<Instance
         .map_err(|_| unavailable())?
         .map_err(|why| computer_unavailable(why.message()))?;
         let platform = platform(&route.os)?;
-        (Selector::usage(platform, Some(&route.id)), platform)
+        (
+            Selector::usage(platform, Some(&route.id)),
+            platform,
+            Some(route.id),
+        )
     };
+    let shared_address = pins.values().any(|other| {
+        other.identity != pin.identity && other.email.eq_ignore_ascii_case(&pin.email)
+    });
+    if let Some(key) = &home_key {
+        usage
+            .producer
+            .codex_homes(platform, elsewhere.as_deref())
+            .await
+            .and_then(|inventory| {
+                inventory["homes"]
+                    .as_array()?
+                    .iter()
+                    .find(|home| home["key"].as_str() == Some(key.as_str()))
+                    .and_then(|home| {
+                        home["offers"].as_array()?.iter().find(|offer| {
+                            offer["identity"].as_str() == Some(pin.identity.as_str())
+                        })
+                    })
+                    .cloned()
+            })
+            .ok_or_else(|| {
+                error(
+                    409,
+                    "codex_home_not_offered",
+                    "This home no longer offers a sign-in to this Codex account. Reload and try again.",
+                )
+            })?;
+    }
+    let mut account = json!({"identity": pin.identity, "email": pin.email});
+    if let Some(home_key) = home_key {
+        account["homeKey"] = json!(home_key);
+    }
+    if shared_address {
+        account["sharesTheAddress"] = json!(true);
+    }
     Ok(Instance {
         name: name.to_owned(),
         platform,
-        held: Held::new(
-            VERB,
-            true,
-            computer,
-            native.agents.root(),
-            json!({"identity": pin.identity, "email": pin.email}),
-        ),
+        held: Held::new(VERB, true, computer, native.agents.root(), account),
     })
 }
