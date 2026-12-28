@@ -191,10 +191,21 @@ fn one_reset(raw: &Value, read_at_ms: i64) -> Result<Option<Value>, ()> {
     Ok(Some(Value::Object(kept)))
 }
 
+/// Whether an answer has the summary's own shape. Google leaves its empty parts out, so an empty
+/// summary has one too; an answer that only carries other parts is not a summary without a list.
+fn is_summary(body: &Value) -> bool {
+    const PARTS: [&str; 4] = ["groups", "description", "bankedResets", "banked_resets"];
+    body.as_object()
+        .is_some_and(|parts| parts.is_empty() || PARTS.iter().any(|part| parts.contains_key(*part)))
+}
+
 /// Read the list out of one quota summary answer. An entry whose expiry has passed is dropped; an
 /// entry with a part that cannot be read makes the whole answer `shape`.
 pub fn parse_summary(summary: &Value, read_at_ms: i64) -> BankedOutcome {
     let body = summary.get("response").unwrap_or(summary);
+    if !is_summary(body) {
+        return BankedOutcome::Failed { code: "shape" };
+    }
     let raw = body
         .get("bankedResets")
         .or_else(|| body.get("banked_resets"));
@@ -673,11 +684,15 @@ fn verb_home(args: &Map<String, Value>) -> Option<PathBuf> {
 }
 
 /// What a banked request names: whose login, and which program on which computer's home.
-pub(crate) struct Asked {
-    pub(crate) binary: PathBuf,
-    pub(crate) home: PathBuf,
-    pub(crate) runtime_dir: Option<PathBuf>,
-    pub(crate) token: Vec<u8>,
+pub struct Asked {
+    /// The `agy` program that runs the server.
+    pub binary: PathBuf,
+    /// The home the private staged homes belong to.
+    pub home: PathBuf,
+    /// The computer's private runtime directory, when it has one.
+    pub runtime_dir: Option<PathBuf>,
+    /// The saved login, as agy keeps it.
+    pub token: Vec<u8>,
 }
 
 /// Read a banked request that may carry `own` fields besides the common ones. The inner error is
@@ -791,6 +806,7 @@ mod tests {
             json!({"response": {"bankedResets": null}}),
             json!({"response": {"bankedResets": []}}),
             json!({"groups": []}),
+            json!({"response": {}}),
         ] {
             assert_eq!(
                 parse_summary(&body, 5),
@@ -798,6 +814,40 @@ mod tests {
                 "{body}"
             );
         }
+    }
+
+    const RECORDED: &str = r#"{"response":{"groups":[{"displayName":"Weekly","description":"Invented weekly group","buckets":[{"bucketId":"weekly","displayName":"Weekly","window":"168h0m0s","remainingFraction":0.25,"resetTime":"2027-01-02T00:00:00Z"}]},{"displayName":"Daily","description":"Invented daily group","buckets":[{"bucketId":"daily","displayName":"Daily","window":"24h0m0s","remainingFraction":0.5,"resetTime":"2026-12-27T00:00:00Z"}]}],"description":"Invented quota summary","bankedResets":[{"resetId":"reset-invented-one","displayLabel":"Invented weekly reset","expireTime":"2027-01-05T00:00:00Z","claimable":true,"remainingCount":2,"bucketIds":["weekly"]},{"resetId":"reset-invented-two","displayLabel":"Invented daily reset","expireTime":"2027-01-02T12:00:00Z","ineligibleReason":"QUOTA_SUMMARY_BANKED_RESET_INELIGIBLE_REASON_USAGE_BELOW_THRESHOLD","remainingCount":1,"bucketIds":["daily"]}]}}"#;
+
+    #[test]
+    fn the_recorded_answer_gives_its_two_resets_and_its_two_limits() {
+        let recorded = serde_json::from_str(RECORDED).expect("recorded");
+        let BankedOutcome::Ok {
+            resets, windows, ..
+        } = parse_summary(&recorded, 1_798_300_000_000)
+        else {
+            panic!("the recorded answer was not read");
+        };
+        let ids: Vec<_> = resets.iter().map(|reset| &reset["resetId"]).collect();
+        assert_eq!(ids, ["reset-invented-one", "reset-invented-two"]);
+        assert_eq!(resets[1]["reason"], "usage-below-threshold");
+        let used: Vec<_> = windows
+            .iter()
+            .map(|window| (window["key"].as_str(), window["usedPercent"].as_f64()))
+            .collect();
+        assert_eq!(
+            used,
+            [(Some("weekly"), Some(75.0)), (Some("daily"), Some(50.0))]
+        );
+    }
+
+    #[test]
+    fn the_shape_of_a_claims_answer_is_unreadable_as_a_list() {
+        let recorded: Value = serde_json::from_str(RECORDED).expect("recorded");
+        let claims = json!({"response": {"quotaSummary": recorded["response"]}});
+        assert_eq!(
+            parse_summary(&claims, 5),
+            BankedOutcome::Failed { code: "shape" }
+        );
     }
 
     #[test]

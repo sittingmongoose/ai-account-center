@@ -161,11 +161,17 @@ async fn one_read_answers_the_list_and_leaves_no_server_and_no_home() {
         Duration::from_secs(20),
     )
     .await;
-    let BankedOutcome::Ok { resets, read_at_ms } = outcome else {
+    let BankedOutcome::Ok {
+        resets,
+        windows,
+        read_at_ms,
+    } = outcome
+    else {
         panic!("the list was not read: {outcome:?}");
     };
     assert_eq!(read_at_ms, READ_AT);
     assert_eq!(resets.len(), 2);
+    assert_eq!(windows, Vec::<Value>::new());
     assert_eq!(resets[0]["resetId"], "reset-one");
     assert_eq!(resets[1]["reason"], "usage-below-threshold");
     let text = serde_json::to_string(&resets).unwrap();
@@ -178,60 +184,66 @@ async fn one_read_answers_the_list_and_leaves_no_server_and_no_home() {
     assert_eq!(staged_left(&home), 0, "a staged home was left behind");
 }
 
-#[tokio::test]
-async fn a_second_read_on_the_same_computer_is_refused_while_the_first_runs() {
+async fn second_read_beside(first_lasts: Duration, second_waits: Duration) -> BankedOutcome {
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path().join("home");
     fs::create_dir_all(&home).unwrap();
     let started_file = dir.path().join("started");
-    let bin = fake_agy(dir.path(), &started_script(&started_file));
-    let first_bin = bin.clone();
+    let slow = fake_agy(dir.path(), &started_script(&started_file));
     let first_home = home.clone();
-    let token = credential_bytes();
-    let first = std::thread::spawn(move || {
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap();
-        runtime.block_on(read_once_within(
-            &first_bin,
+    let first = tokio::spawn(async move {
+        read_once_within(
+            &slow,
             &first_home,
             None,
-            &token,
+            &credential_bytes(),
             READ_AT,
-            Duration::from_secs(4),
-        ))
+            first_lasts,
+        )
+        .await
     });
-    for _ in 0..200 {
-        if started_file.exists() {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(25));
+    while !started_file.exists() {
+        assert!(
+            !first.is_finished(),
+            "the first read never started a server"
+        );
+        tokio::time::sleep(Duration::from_millis(5)).await;
     }
-    assert!(
-        started_file.exists(),
-        "the first read never said it started a server"
+    let second_dir = dir.path().join("second");
+    let port = answer_on(&dir.path().join("port"), summary_with_list());
+    fs::create_dir_all(&second_dir).unwrap();
+    let quick = fake_agy(
+        &second_dir,
+        &publishing_script(port, &second_dir.join("pid"), &second_dir.join("started")),
     );
     let second = read_once_within(
-        &bin,
+        &quick,
         &home,
         None,
         &credential_bytes(),
         READ_AT,
-        Duration::from_secs(2),
+        second_waits,
     )
     .await;
-    assert_eq!(second, BankedOutcome::Failed { code: "busy" });
-    let first = first.join().unwrap();
-    assert!(
-        matches!(
-            first,
-            BankedOutcome::Failed {
-                code: "start" | "timeout"
-            }
-        ),
-        "the first read answered {first:?}"
+    assert_eq!(
+        first.await.unwrap(),
+        BankedOutcome::Failed { code: "start" }
     );
+    second
+}
+
+#[tokio::test]
+async fn a_second_read_on_the_same_computer_is_busy_when_the_first_outlasts_its_wait() {
+    assert_eq!(
+        second_read_beside(Duration::from_secs(3), Duration::from_millis(500)).await,
+        BankedOutcome::Failed { code: "busy" }
+    );
+}
+
+#[tokio::test]
+async fn a_second_read_on_the_same_computer_waits_for_the_first_and_then_reads() {
+    let second = second_read_beside(Duration::from_secs(1), Duration::from_secs(20)).await;
+    assert!(matches!(second, BankedOutcome::Ok { .. }), "{second:?}");
 }
 
 #[tokio::test]

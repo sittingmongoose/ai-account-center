@@ -1,9 +1,10 @@
-//! The `agy-banked-claim` claim against a stand-in for agy's own local server: one server reads and
-//! sends, a second one proves, and a lost answer stays unconfirmed.
+//! The `agy-banked-claim` verb against a stand-in for agy's own local server: one server reads the
+//! list and sends at most one claim for exactly the confirmed entry.
 #![allow(clippy::unwrap_used)]
 #![cfg(target_os = "linux")]
 
-use aac_agent::agy_reset::{CLAIM_BUDGET, ClaimOutcome, claim_once_within};
+use aac_agent::agy_banked::{Asked, BankedOutcome, read_once_within};
+use aac_agent::agy_reset::{ClaimOutcome, Confirmed, claim_once, run_verb};
 use serde_json::{Value, json};
 use std::fs;
 use std::io::{Read, Write};
@@ -11,11 +12,15 @@ use std::net::{TcpListener, TcpStream};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 const CSRF: &str = "invented-csrf-token-value-123456";
-const NOW: i64 = 1_798_300_000_000;
 const RESET: &str = "reset-invented-one";
+const OTHER_RESET: &str = "reset-invented-two";
 const REQUEST: &str = "request-invented-one";
+const EXPIRES: &str = "2099-01-05T00:00:00Z";
+const EXPIRES_MS: i64 = 4_071_254_400_000;
+const BUDGET: Duration = Duration::from_secs(20);
 
 fn credential_bytes() -> Vec<u8> {
     json!({
@@ -31,27 +36,18 @@ fn credential_bytes() -> Vec<u8> {
     .into_bytes()
 }
 
-fn summary(rows: Value) -> Value {
-    json!({"response": {"quotaSummary": {"bankedResets": rows}}})
-}
-
-fn two_left() -> Value {
-    summary(json!([
-        {"resetId": RESET, "displayLabel": "Invented weekly reset", "remainingCount": 2,
-         "claimable": true, "expireTime": "2027-01-05T00:00:00Z", "bucketIds": ["weekly"]},
-        {"resetId": "reset-invented-two", "displayLabel": "Invented daily reset", "remainingCount": 1,
-         "claimable": false, "expireTime": "2027-01-02T00:00:00Z",
+fn list(left: u64) -> Value {
+    json!({"response": {"groups": [], "bankedResets": [
+        {"resetId": RESET, "displayLabel": "Invented weekly reset", "remainingCount": left,
+         "claimable": true, "expireTime": EXPIRES, "bucketIds": ["weekly"]},
+        {"resetId": OTHER_RESET, "displayLabel": "Invented daily reset", "remainingCount": 1,
+         "expireTime": EXPIRES,
          "ineligibleReason": "QUOTA_SUMMARY_BANKED_RESET_INELIGIBLE_REASON_USAGE_BELOW_THRESHOLD"}
-    ]))
+    ]}})
 }
 
-fn one_left() -> Value {
-    summary(json!([
-        {"resetId": RESET, "displayLabel": "Invented weekly reset", "remainingCount": 1,
-         "expireTime": "2027-01-05T00:00:00Z", "bucketIds": ["weekly"]},
-        {"resetId": "reset-invented-two", "displayLabel": "Invented daily reset", "remainingCount": 1,
-         "claimable": false, "expireTime": "2027-01-02T00:00:00Z"}
-    ]))
+fn claimed() -> Value {
+    json!({"response": {"quotaSummary": list(1)["response"]}})
 }
 
 #[derive(Default)]
@@ -107,7 +103,12 @@ fn head_of(stream: &mut TcpStream) -> Option<String> {
     Some(text)
 }
 
+const NO_ANSWER: &str = "";
+
 fn answer(stream: &mut TcpStream, status: &str, body: Option<&Value>) {
+    if status == NO_ANSWER {
+        return;
+    }
     let payload = body.map(Value::to_string).unwrap_or_default();
     let reply = match body {
         Some(_) => format!(
@@ -197,196 +198,277 @@ fn stand(summaries: Vec<Value>, claims: Vec<(&'static str, Option<Value>)>) -> S
     Stand { port, seen }
 }
 
-fn fake_agy(dir: &Path, port: u16, starts: &Path) -> PathBuf {
+fn fake_agy(dir: &Path, port: u16) -> PathBuf {
     let bin_dir = dir.join("bin");
     fs::create_dir_all(&bin_dir).unwrap();
     fs::set_permissions(&bin_dir, fs::Permissions::from_mode(0o755)).unwrap();
     let bin = bin_dir.join("agy");
     let body = format!(
-        "#!/bin/sh\nif [ \"$1\" != \"server\" ] || [ \"$2\" != \"run\" ]; then\n  echo 'unexpected argument' >&2\n  exit 2\nfi\necho \"$$\" >> \"{}\"\ncat > \"$HOME/.gemini/antigravity-cli/cli-server.json\" <<'JSON'\n{{\"port\":{port},\"csrfToken\":\"{CSRF}\",\"pid\":1,\"version\":\"1.6.4\"}}\nJSON\necho 'Server listening'\nsleep 60\n",
-        starts.display()
+        r#"#!/bin/sh
+if [ "$1" != server ] || [ "$2" != run ]; then echo 'unexpected argument' >&2; exit 2; fi
+for other in $(cat "{dir}/starts" 2>/dev/null); do kill -0 "$other" 2>/dev/null && echo two >> "{dir}/overlaps"; done
+echo "$$" >> "{dir}/starts"
+echo 'Authenticated as person@example.test' >&2
+cat > "$HOME/.gemini/antigravity-cli/cli-server.json" <<'JSON'
+{{"port":{port},"csrfToken":"{CSRF}","pid":1,"version":"1.6.4"}}
+JSON
+echo 'Server listening'
+sleep 60
+"#,
+        dir = dir.display()
     );
     aac_test_support::write_executable(&bin, &body, 0o700).unwrap();
     bin
 }
 
-fn home_of(dir: &Path) -> PathBuf {
-    let home = dir.join("home");
-    fs::create_dir_all(&home).unwrap();
-    home
+struct World {
+    dir: tempfile::TempDir,
+    server: Stand,
+    asked: Asked,
 }
 
-async fn claim(bin: &Path, home: &Path, tag: &str) -> ClaimOutcome {
-    claim_once_within(
-        bin,
-        home,
-        None,
-        &credential_bytes(),
-        RESET,
-        tag,
-        NOW,
-        CLAIM_BUDGET,
-    )
-    .await
-}
-
-#[tokio::test]
-async fn a_good_claim_is_proved_by_a_second_server_showing_one_less() {
-    let dir = tempfile::tempdir().unwrap();
-    let home = home_of(dir.path());
-    let starts = dir.path().join("starts");
-    let claims_answer = one_left();
-    let server = stand(
-        vec![two_left(), one_left()],
-        vec![("200 OK", Some(claims_answer))],
-    );
-    let bin = fake_agy(dir.path(), server.port, &starts);
-    let outcome = claim(&bin, &home, REQUEST).await;
-    assert_eq!(outcome, ClaimOutcome::Sent { left: 1 });
-    assert_eq!(server.claims().len(), 1, "the claim is sent once");
-    let sent: Value = serde_json::from_str(&server.claims()[0]).unwrap();
-    assert_eq!(sent["resetId"], json!(RESET));
-    assert_eq!(sent["requestId"], json!(REQUEST));
-    assert_eq!(
-        server.reads(),
-        2,
-        "one read before the send and one after it"
-    );
-    let started = fs::read_to_string(&starts).unwrap();
-    assert_eq!(
-        started.lines().count(),
-        2,
-        "the proof comes from its own server, not the one that claimed"
-    );
-}
-
-#[tokio::test]
-async fn an_unknown_id_is_refused_before_anything_is_sent() {
-    let dir = tempfile::tempdir().unwrap();
-    let home = home_of(dir.path());
-    let starts = dir.path().join("starts");
-    let server = stand(vec![two_left()], vec![("200 OK", Some(one_left()))]);
-    let bin = fake_agy(dir.path(), server.port, &starts);
-    let outcome = claim_once_within(
-        &bin,
-        &home,
-        None,
-        &credential_bytes(),
-        "reset-not-in-the-list",
-        REQUEST,
-        NOW,
-        CLAIM_BUDGET,
-    )
-    .await;
-    assert_eq!(
-        outcome,
-        ClaimOutcome::NotSent {
-            code: "unknown-reset",
-            reason: None
-        }
-    );
-    assert!(server.claims().is_empty(), "nothing was sent");
-    assert_eq!(fs::read_to_string(&starts).unwrap().lines().count(), 1);
-}
-
-#[tokio::test]
-async fn a_reset_the_list_says_is_not_claimable_is_refused_with_its_reason() {
-    let dir = tempfile::tempdir().unwrap();
-    let home = home_of(dir.path());
-    let starts = dir.path().join("starts");
-    let server = stand(vec![two_left()], vec![("200 OK", Some(one_left()))]);
-    let bin = fake_agy(dir.path(), server.port, &starts);
-    let outcome = claim_once_within(
-        &bin,
-        &home,
-        None,
-        &credential_bytes(),
-        "reset-invented-two",
-        REQUEST,
-        NOW,
-        CLAIM_BUDGET,
-    )
-    .await;
-    assert_eq!(
-        outcome,
-        ClaimOutcome::NotSent {
-            code: "not-claimable",
-            reason: Some("usage-below-threshold".to_owned())
-        }
-    );
-    assert!(server.claims().is_empty());
-}
-
-#[tokio::test]
-async fn an_entry_that_expired_before_the_send_is_refused_not_sent() {
-    let dir = tempfile::tempdir().unwrap();
-    let home = home_of(dir.path());
-    let starts = dir.path().join("starts");
-    let late = summary(json!([
-        {"resetId": RESET, "displayLabel": "Invented weekly reset", "remainingCount": 2,
-         "claimable": true, "expireTime": "2026-01-05T00:00:00Z"}
-    ]));
-    let server = stand(vec![late], vec![("200 OK", Some(one_left()))]);
-    let bin = fake_agy(dir.path(), server.port, &starts);
-    let outcome = claim(&bin, &home, REQUEST).await;
-    assert_eq!(
-        outcome,
-        ClaimOutcome::NotSent {
-            code: "expired",
-            reason: None
-        }
-    );
-    assert!(server.claims().is_empty());
-}
-
-#[tokio::test]
-async fn the_providers_own_refusal_is_not_a_spend() {
-    let dir = tempfile::tempdir().unwrap();
-    let home = home_of(dir.path());
-    let starts = dir.path().join("starts");
-    let refusal = json!({"code": "invalid_argument",
-        "message": "invalid_argument: request failed (code 400): invented: reset is not claimable (error ID: invented)"});
-    let server = stand(
-        vec![two_left(), two_left()],
-        vec![("400 Bad Request", Some(refusal))],
-    );
-    let bin = fake_agy(dir.path(), server.port, &starts);
-    let outcome = claim(&bin, &home, REQUEST).await;
-    match outcome {
-        ClaimOutcome::Refused { code, words } => {
-            assert_eq!(code, "invalid_argument");
-            assert!(!words.is_empty(), "the provider's sentence is kept");
-        }
-        other => panic!("a refused claim answered {other:?}"),
+impl World {
+    fn new(lists: Vec<Value>, claims: Vec<(&'static str, Option<Value>)>) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        fs::create_dir_all(&home).unwrap();
+        let server = stand(lists, claims);
+        let asked = Asked {
+            binary: fake_agy(dir.path(), server.port),
+            home,
+            runtime_dir: None,
+            token: credential_bytes(),
+        };
+        Self { dir, server, asked }
     }
-    assert_eq!(server.claims().len(), 1);
+
+    async fn claim(&self, confirmed: &Confirmed) -> ClaimOutcome {
+        claim_once(&self.asked, confirmed, BUDGET).await
+    }
+
+    fn lines(&self, name: &str) -> usize {
+        fs::read_to_string(self.dir.path().join(name)).map_or(0, |text| text.lines().count())
+    }
+}
+
+fn confirmed(reset_id: &str, left: u64) -> Confirmed {
+    Confirmed {
+        reset_id: reset_id.into(),
+        left,
+        expires_at_ms: Some(EXPIRES_MS),
+        request_id: REQUEST.into(),
+    }
+}
+
+async fn answered(status: &'static str, body: Option<Value>) -> (ClaimOutcome, usize) {
+    let world = World::new(vec![list(2)], vec![(status, body)]);
+    let outcome = world.claim(&confirmed(RESET, 2)).await;
+    (outcome, world.server.claims().len())
+}
+
+fn refusal(code: &str) -> Option<Value> {
+    Some(json!({"code": code, "message": "invented refusal for person@example.test"}))
+}
+
+#[tokio::test]
+async fn the_confirmed_entry_is_claimed_once_with_its_own_request_id_on_one_server() {
+    let world = World::new(vec![list(2)], vec![("200 OK", Some(claimed()))]);
+    let outcome = world.claim(&confirmed(RESET, 2)).await;
+    assert_eq!(outcome, ClaimOutcome::Accepted);
+    let claims = world.server.claims();
+    assert_eq!(claims.len(), 1);
     assert_eq!(
-        fs::read_to_string(&starts).unwrap().lines().count(),
-        1,
-        "a refusal is not proved by a second server"
+        serde_json::from_str::<Value>(&claims[0]).unwrap(),
+        json!({"resetId": RESET, "requestId": REQUEST})
+    );
+    assert_eq!((world.server.reads(), world.lines("starts")), (1, 1));
+}
+
+#[tokio::test]
+async fn an_entry_that_is_not_exactly_the_confirmed_one_is_never_sent() {
+    let another_expiry = Confirmed {
+        expires_at_ms: Some(EXPIRES_MS + 1_000),
+        ..confirmed(RESET, 2)
+    };
+    let no_expiry = Confirmed {
+        expires_at_ms: None,
+        ..confirmed(RESET, 2)
+    };
+    for (entry, code) in [
+        (confirmed("reset-not-in-the-list", 2), "gone"),
+        (confirmed(RESET, 3), "changed"),
+        (confirmed(RESET, 1), "changed"),
+        (another_expiry, "changed"),
+        (no_expiry, "changed"),
+        (confirmed(OTHER_RESET, 1), "not-claimable"),
+    ] {
+        let world = World::new(vec![list(2)], vec![("200 OK", Some(claimed()))]);
+        let outcome = world.claim(&entry).await;
+        assert_eq!(outcome, ClaimOutcome::NotSent(code), "{entry:?}");
+        assert!(world.server.claims().is_empty(), "{entry:?} was sent");
+    }
+}
+
+#[tokio::test]
+async fn a_list_that_is_empty_expired_or_unreadable_sends_nothing() {
+    let mut expired = list(2);
+    expired["response"]["bankedResets"][0]["expireTime"] = json!("2026-01-05T00:00:00Z");
+    let mut unreadable = list(2);
+    unreadable["response"]["bankedResets"][0]["remainingCount"] = json!("two");
+    for (answer, code) in [
+        (json!({"response": {"groups": []}}), "gone"),
+        (expired, "gone"),
+        (unreadable, "shape"),
+    ] {
+        let world = World::new(vec![answer], vec![("200 OK", Some(claimed()))]);
+        assert_eq!(
+            world.claim(&confirmed(RESET, 2)).await,
+            ClaimOutcome::NotSent(code)
+        );
+        assert!(world.server.claims().is_empty(), "{code}");
+    }
+}
+
+#[tokio::test]
+async fn googles_own_refusals_are_told_apart_and_spend_nothing() {
+    for (status, code, word) in [
+        ("404 Not Found", "not_found", "gone"),
+        ("400 Bad Request", "invalid_argument", "refused"),
+        ("400 Bad Request", "failed_precondition", "refused"),
+        ("403 Forbidden", "permission_denied", "refused"),
+        (
+            "429 Too Many Requests",
+            "resource_exhausted",
+            "rate-limited",
+        ),
+        ("401 Unauthorized", "unauthenticated", "signed-out"),
+    ] {
+        assert_eq!(
+            answered(status, refusal(code)).await,
+            (ClaimOutcome::Refused(word), 1),
+            "{code}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_server_that_does_not_know_the_claim_sent_nothing_on() {
+    let unknown = (ClaimOutcome::NotSent("unsupported"), 1);
+    assert_eq!(answered("404 Not Found", None).await, unknown);
+    assert_eq!(
+        answered("501 Not Implemented", refusal("unimplemented")).await,
+        unknown
     );
 }
 
 #[tokio::test]
-async fn an_answer_that_never_comes_is_unconfirmed_and_not_retried() {
-    let dir = tempfile::tempdir().unwrap();
-    let home = home_of(dir.path());
-    let starts = dir.path().join("starts");
-    let server = stand(vec![two_left()], vec![("204 No Content", None)]);
-    let bin = fake_agy(dir.path(), server.port, &starts);
-    let outcome = claim(&bin, &home, REQUEST).await;
-    match outcome {
-        ClaimOutcome::Lost { .. } | ClaimOutcome::Unconfirmed => {}
-        other => panic!("a lost answer answered {other:?}"),
+async fn an_answer_that_leaves_it_open_is_unanswered_and_never_sent_again() {
+    for (status, body) in [
+        (NO_ANSWER, None),
+        ("500 Internal Server Error", refusal("internal")),
+        ("503 Service Unavailable", refusal("unavailable")),
+        ("504 Gateway Timeout", refusal("deadline_exceeded")),
+        ("409 Conflict", refusal("aborted")),
+        ("200 OK", Some(json!("not an answer"))),
+        ("307 Temporary Redirect", None),
+    ] {
+        assert_eq!(
+            answered(status, body).await,
+            (ClaimOutcome::Unanswered, 1),
+            "{status}"
+        );
     }
-    assert_eq!(
-        server.claims().len(),
-        1,
-        "the same request id is never retried"
+}
+
+#[tokio::test]
+async fn two_claims_of_one_entry_at_once_spend_one_and_run_one_server_at_a_time() {
+    let world = World::new(
+        vec![list(2), list(1)],
+        vec![("200 OK", Some(claimed())), ("200 OK", Some(claimed()))],
     );
-    assert_eq!(
-        fs::read_to_string(&starts).unwrap().lines().count(),
+    let entry = confirmed(RESET, 2);
+    let (one, two) = tokio::join!(world.claim(&entry), world.claim(&entry));
+    let mut outcomes = [format!("{one:?}"), format!("{two:?}")];
+    outcomes.sort();
+    assert_eq!(outcomes, ["Accepted", "NotSent(\"changed\")"]);
+    assert_eq!(world.server.claims().len(), 1);
+    assert_eq!((world.lines("starts"), world.lines("overlaps")), (2, 0));
+}
+
+#[tokio::test]
+async fn a_claim_and_a_read_wait_for_each_other_and_never_run_two_servers() {
+    let world = World::new(vec![list(2)], vec![("200 OK", Some(claimed()))]);
+    let entry = confirmed(RESET, 2);
+    let read = read_once_within(
+        &world.asked.binary,
+        &world.asked.home,
+        None,
+        &world.asked.token,
         1,
-        "one server read the list and sent the claim"
+        BUDGET,
     );
+    let (read, claim) = tokio::join!(read, world.claim(&entry));
+    assert!(matches!(read, BankedOutcome::Ok { .. }), "{read:?}");
+    assert_eq!(claim, ClaimOutcome::Accepted);
+    assert_eq!((world.lines("starts"), world.lines("overlaps")), (2, 0));
+}
+
+#[tokio::test]
+async fn a_claim_that_waits_past_its_limit_is_busy_and_not_sent() {
+    let world = World::new(vec![list(2)], vec![("200 OK", Some(claimed()))]);
+    let parent = world.asked.home.join(".cache/ai-account-center/agy-usage");
+    fs::create_dir_all(&parent).unwrap();
+    for part in [
+        ".cache",
+        ".cache/ai-account-center",
+        ".cache/ai-account-center/agy-usage",
+    ] {
+        fs::set_permissions(
+            world.asked.home.join(part),
+            fs::Permissions::from_mode(0o700),
+        )
+        .unwrap();
+    }
+    let held = aac_files::lock_file(&parent.join("agy-banked.lock")).unwrap();
+    let entry = confirmed(RESET, 2);
+    let waited = claim_once(&world.asked, &entry, Duration::from_millis(400)).await;
+    assert_eq!(waited, ClaimOutcome::NotSent("busy"));
+    assert_eq!(world.lines("starts"), 0);
+    drop(held);
+    assert_eq!(world.claim(&entry).await, ClaimOutcome::Accepted);
+}
+
+#[tokio::test]
+async fn the_verb_answers_with_fixed_words_only_and_refuses_an_inexact_request() {
+    let world = World::new(
+        vec![list(2)],
+        vec![("400 Bad Request", refusal("invalid_argument"))],
+    );
+    let request = json!({
+        "profileId": "fixture",
+        "credentialBase64": base64_of(&world.asked.token),
+        "home": world.asked.home,
+        "agyBinary": world.asked.binary,
+        "resetId": RESET, "left": 2, "expiresAtMs": EXPIRES_MS, "requestId": REQUEST
+    });
+    let answer = run_verb(&request, 22_000).await.unwrap();
+    assert_eq!(answer, json!({"outcome": "refused", "reason": "refused"}));
+    for (field, value) in [
+        ("resetId", json!("two words")),
+        ("requestId", json!("")),
+        ("left", json!("2")),
+        ("expiresAtMs", json!("soon")),
+        ("other", json!(1)),
+    ] {
+        let mut inexact = request.clone();
+        inexact[field] = value;
+        let failure = run_verb(&inexact, 22_000).await.unwrap_err();
+        assert_eq!(failure.cause, aac_core::Cause::Refused, "{field}");
+    }
+    assert_eq!(world.server.claims().len(), 1);
+}
+
+fn base64_of(bytes: &[u8]) -> String {
+    use base64::Engine as _;
+    base64::engine::general_purpose::STANDARD.encode(bytes)
 }
