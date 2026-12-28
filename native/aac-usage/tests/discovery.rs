@@ -670,15 +670,8 @@ fn ten_thousand_files_hold_the_presence_walk() {
     let spent = started.elapsed();
     let peak = fs::read_to_string("/proc/self/status")
         .ok()
-        .and_then(|text| {
-            text.lines()
-                .find(|line| line.starts_with("VmHWM"))
-                .map(str::to_string)
-        })
+        .and_then(|text| text.lines().find(|line| line.starts_with("VmHWM")).map(str::to_string))
         .unwrap_or_default();
-    println!(
-        "RESULT 10k-files {spent:?} {} peak {peak}",
-        tools["cursor"]["counts"]
-    );
+    println!("RESULT 10k-files {spent:?} {} peak {peak}", tools["cursor"]["counts"]);
     assert_eq!(tools["cursor"]["counts"]["filesFound"], 0);
 }
