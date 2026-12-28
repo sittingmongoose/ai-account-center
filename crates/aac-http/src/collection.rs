@@ -28,7 +28,7 @@ struct Verb {
     cap: usize,
 }
 
-const VERBS: [Verb; 6] = [
+const VERBS: [Verb; 8] = [
     Verb {
         name: "quota-read",
         deadline_ms: 15_000,
@@ -57,6 +57,16 @@ const VERBS: [Verb; 6] = [
     Verb {
         name: "codex-renew",
         deadline_ms: crate::account_usage::producer::codex_renewal::DEADLINE_MS,
+        cap: MAX_FRAME_BYTES,
+    },
+    Verb {
+        name: aac_agent::agy_banked::VERB,
+        deadline_ms: 45_000,
+        cap: MAX_FRAME_BYTES,
+    },
+    Verb {
+        name: aac_agent::agy_reset::VERB,
+        deadline_ms: 90_000,
         cap: MAX_FRAME_BYTES,
     },
 ];
@@ -437,6 +447,10 @@ mod tests {
             assert_eq!(request.verb, verb);
         }
         assert!(spec("codex-renew-but-not-yet").is_none());
+        let list = spec(aac_agent::agy_banked::VERB).expect("the banked list is a collection verb");
+        let claim =
+            spec(aac_agent::agy_reset::VERB).expect("the banked claim is a collection verb");
+        assert!(list.deadline_ms >= 30_000 && claim.deadline_ms >= 60_000);
     }
 
     #[tokio::test(start_paused = true)]
