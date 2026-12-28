@@ -343,3 +343,65 @@ fn a_read_only_check_without_a_local_claim_keeps_its_success_in_dated_history() 
         assert!(rows[0].at_ms > 0.);
     });
 }
+
+#[test]
+fn a_check_that_closes_a_claim_without_its_answer_says_how_on_a_page_that_did_not_send_it() {
+    let key = |c: &str| c.repeat(64);
+    let evidence = |revision: &str, attempt: serde_json::Value| {
+        let pending = attempt["pending"] == true;
+        serde_json::json!({
+            "canonicalAccountKey": key("5"), "revision": revision, "latestAttempt": attempt,
+            "pendingAttempts": if pending { serde_json::json!([{"attemptKey": key("9"), "attemptOrder": "1"}]) } else { serde_json::json!([]) },
+            "claimTokens": {"untilMs": null, "tokenKeys": []},
+        })
+    };
+    let attempt = |outcome: &str, lost: bool| {
+        serde_json::json!({
+            "attemptKey": key("9"), "attemptOrder": "1", "pending": outcome == "claimed-unconfirmed",
+            "outcome": outcome, "verification": "unconfirmed", "providerSuccess": false,
+            "windows": [], "answerLost": lost,
+        })
+    };
+    let read = |evidence: serde_json::Value| -> Inventory {
+        serde_json::from_value(serde_json::json!({
+            "status": "ok", "observedAtMs": 1., "sourceAgeMs": 0., "grants": [], "history": [],
+            "canonicalAccountKey": key("5"), "bindingRevision": "1", "evidence": evidence,
+        }))
+        .unwrap()
+    };
+    let after_check = |outcome: &str, lost: bool, checked: bool| {
+        Owner::new().with(|| {
+            let rc = ResetCtx::new();
+            let route = "antigravity:profile:fixture";
+            rc.show(route, "antigravity", false);
+            rc.take(
+                route,
+                read(evidence("1", attempt("claimed-unconfirmed", false))),
+                1.,
+            );
+            assert!(rc.unresolved.get_untracked().blocks());
+            let closed = evidence("2", attempt(outcome, lost));
+            if checked {
+                let mut result: ClaimResult =
+                    serde_json::from_value(attempt(outcome, lost)).unwrap();
+                result.evidence = serde_json::from_value(closed.clone()).unwrap();
+                assert!(rc.receive(&key("5"), &result, None));
+            }
+            rc.take(route, read(closed), 2.);
+            assert!(!rc.unresolved.get_untracked().blocks());
+            rc.said.get_untracked().map(|said| said.text)
+        })
+    };
+    assert_eq!(
+        after_check("already-used", true, true).as_deref(),
+        Some(
+            "This reset is no longer in the account. It was used, by this click or somewhere else."
+        )
+    );
+    assert_eq!(
+        after_check("no-credit", true, true).as_deref(),
+        Some("This reset has expired. It isn't known whether it was used before that.")
+    );
+    assert_eq!(after_check("already-used", false, true), None);
+    assert_eq!(after_check("already-used", true, false), None);
+}

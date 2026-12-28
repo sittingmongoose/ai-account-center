@@ -513,10 +513,7 @@ mod tests {
         let shared = || collection.read_value(agents.clone(), "ubuntu", None, &AGY_BANKED, &args);
         let alone =
             || collection.read_value_alone(agents.clone(), "ubuntu", None, &AGY_BANKED, &args);
-        let on_their_way = async {
-            tokio::task::yield_now().await;
-            collection.pending.lock().expect("pending").len()
-        };
+        let on_their_way = async { collection.pending.lock().expect("pending").len() };
         let (_, _, _, _, waiting) =
             tokio::join!(shared(), shared(), alone(), alone(), on_their_way);
         assert_eq!(waiting, 3);
