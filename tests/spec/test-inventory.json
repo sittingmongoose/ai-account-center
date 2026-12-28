@@ -15,6 +15,12 @@
       "behaviourTest": "uncovered"
     },
     {
+      "file": "crates/aac-agent/src/agy_reset.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
       "file": "crates/aac-agent/src/agy_usage.rs",
       "kind": "internal",
       "evidence": [],
@@ -430,6 +436,12 @@
     },
     {
       "file": "crates/aac-agent/tests/agy_banked.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
+      "file": "crates/aac-agent/tests/agy_reset.rs",
       "kind": "internal",
       "evidence": [],
       "behaviourTest": "uncovered"
