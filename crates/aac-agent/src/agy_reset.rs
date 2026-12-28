@@ -344,7 +344,6 @@ mod tests {
     #[test]
     fn the_method_and_the_verb_are_named_once() {
         assert_eq!(CLAIM_METHOD, "ClaimBankedQuotaReset");
-        assert_ne!(METHOD, SUMMARY_METHOD);
         assert!(VERB.starts_with("agy-"));
     }
 

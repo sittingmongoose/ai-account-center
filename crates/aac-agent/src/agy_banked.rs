@@ -575,9 +575,11 @@ pub async fn read_once_within(
             code: "unsafe-binary",
         };
     }
-    let home = home.to_path_buf();
-    let runtime_dir = runtime_dir.map(Path::to_path_buf);
-    let taken = tokio::task::spawn_blocking(move || exclusive(&home, runtime_dir.as_deref())).await;
+    let locked_home = home.to_path_buf();
+    let locked_runtime = runtime_dir.map(Path::to_path_buf);
+    let taken =
+        tokio::task::spawn_blocking(move || exclusive(&locked_home, locked_runtime.as_deref()))
+            .await;
     let _one = match taken {
         Ok(Ok(one)) => one,
         Ok(Err(code)) => return code,
