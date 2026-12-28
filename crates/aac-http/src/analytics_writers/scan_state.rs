@@ -4748,7 +4748,8 @@ mod tests {
             ));
             let readable =
                 super::super::has_readable_records(&Answer::from_value(&answer), cache, "codex");
-            let (state, cause) = source_state(&Answer::from_value(&answer), "codex", readable);
+            let (state, cause) =
+                source_state(&Answer::from_value(&answer), "codex", readable, cutoff);
             assert!(cache.apply_value("codex", &answer, state == "ok", cutoff));
             let source = scan_source_state(
                 &Answer::from_value(&answer),
