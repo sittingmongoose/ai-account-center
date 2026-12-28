@@ -22,48 +22,61 @@ use tokio::{
     time::Instant,
 };
 
-struct Verb {
-    name: &'static str,
+/// One request the dashboard sends to an agent, with its own limits. A request can only be sent by
+/// naming one of these, so none can be sent that the collection does not know.
+pub(crate) struct Verb {
+    pub(crate) name: &'static str,
     deadline_ms: u64,
     cap: usize,
 }
 
-const VERBS: [Verb; 6] = [
+const fn verb(name: &'static str, deadline_ms: u64) -> Verb {
     Verb {
-        name: "quota-read",
-        deadline_ms: 15_000,
+        name,
+        deadline_ms,
         cap: MAX_FRAME_BYTES,
-    },
-    Verb {
-        name: "agy-usage",
-        deadline_ms: 45_000,
-        cap: MAX_FRAME_BYTES,
-    },
-    Verb {
-        name: "signin-expiry",
-        deadline_ms: 15_000,
-        cap: MAX_FRAME_BYTES,
-    },
-    Verb {
-        name: "failover-inventory",
-        deadline_ms: 15_000,
-        cap: MAX_FRAME_BYTES,
-    },
-    Verb {
-        name: "failover-collect",
-        deadline_ms: 35_000,
-        cap: MAX_FRAME_BYTES * 2,
-    },
-    Verb {
-        name: "codex-renew",
-        deadline_ms: crate::account_usage::producer::codex_renewal::DEADLINE_MS,
-        cap: MAX_FRAME_BYTES,
-    },
+    }
+}
+
+pub(crate) static QUOTA_READ: Verb = verb("quota-read", 15_000);
+pub(crate) static AGY_USAGE: Verb = verb("agy-usage", 45_000);
+pub(crate) static AGY_BANKED: Verb = verb(aac_agent::agy_banked::VERB, 45_000);
+pub(crate) static SIGNIN_EXPIRY: Verb = verb("signin-expiry", 15_000);
+pub(crate) static INVENTORY: Verb = verb("failover-inventory", 15_000);
+pub(crate) static COLLECT: Verb = Verb {
+    name: "failover-collect",
+    deadline_ms: 35_000,
+    cap: MAX_FRAME_BYTES * 2,
+};
+pub(crate) static CODEX_RENEW: Verb = verb(
+    "codex-renew",
+    crate::account_usage::producer::codex_renewal::DEADLINE_MS,
+);
+
+static VERBS: [&Verb; 7] = [
+    &QUOTA_READ,
+    &AGY_USAGE,
+    &AGY_BANKED,
+    &SIGNIN_EXPIRY,
+    &INVENTORY,
+    &COLLECT,
+    &CODEX_RENEW,
 ];
 
 fn spec(name: &str) -> Option<&'static Verb> {
-    VERBS.iter().find(|verb| verb.name == name)
+    VERBS.iter().find(|verb| verb.name == name).copied()
 }
+
+impl Verb {
+    fn agent_name(&self) -> &'static str {
+        if self.name.starts_with("failover-") {
+            INVENTORY.name
+        } else {
+            self.name
+        }
+    }
+}
+
 const MAX_PENDING: usize = 16;
 type Key = [u8; 32];
 enum Collected {
@@ -100,15 +113,6 @@ impl Default for Collection {
             dispatched: Mutex::default(),
         }
     }
-}
-
-fn agent_verb(name: &str) -> Option<&'static str> {
-    let verb = spec(name)?;
-    Some(if verb.name.starts_with("failover-") {
-        "failover-inventory"
-    } else {
-        verb.name
-    })
 }
 
 fn call_bytes(
@@ -163,7 +167,7 @@ impl Collection {
         agents: Arc<Agents>,
         platform: &str,
         ssh_host: Option<&str>,
-        verb: &str,
+        verb: &'static Verb,
         args: &Value,
     ) -> Result<Value, &'static str> {
         #[cfg(test)]
@@ -173,16 +177,15 @@ impl Collection {
             .push(Dispatch {
                 platform: platform.to_owned(),
                 ssh_host: ssh_host.map(str::to_owned),
-                verb: verb.to_owned(),
+                verb: verb.name.to_owned(),
                 args: args.clone(),
             });
-        let Some(spec) = spec(verb) else {
-            return Err("shape");
-        };
-        let bytes = call_bytes(platform, ssh_host, args, spec.deadline_ms, spec.cap)?;
+        let bytes = call_bytes(platform, ssh_host, args, verb.deadline_ms, verb.cap)?;
         let call = Call::parse(&bytes).ok_or("shape")?;
         let request = call.collection_request(verb).ok_or("shape")?;
-        let result = self.collect(agents, &call, request, Instant::now()).await?;
+        let result = self
+            .collect(agents, &call, verb, request, Instant::now())
+            .await?;
         match result.as_ref() {
             Collected::Value(value) => Ok(value.clone()),
             Collected::Failure(_) => Err("reply"),
@@ -199,8 +202,9 @@ impl Collection {
         let Some(call) = Call::parse(bytes) else {
             return response(Body::from(fallback("", "shape")));
         };
-        let reply = match call.collection_request(verb) {
-            Some(request) => self.collect(agents, &call, request, started).await,
+        let asked = spec(verb).and_then(|verb| Some((verb, call.collection_request(verb)?)));
+        let reply = match asked {
+            Some((verb, request)) => self.collect(agents, &call, verb, request, started).await,
             None => Err("shape"),
         };
         let bytes = match reply {
@@ -225,6 +229,7 @@ impl Collection {
         self: &Arc<Self>,
         agents: Arc<Agents>,
         call: &Call,
+        verb: &'static Verb,
         request: Request,
         started: Instant,
     ) -> Reply {
@@ -254,8 +259,8 @@ impl Collection {
                 let collection = self.clone();
                 let computer = call.computer.clone();
                 let cap = call.max_bytes;
-                let route = agent_verb(&request.verb);
-                let wire = route.map(|verb| call.wire(verb));
+                let route = verb.agent_name();
+                let wire = call.wire(route);
                 let inventory = inventory_provider(&request, &computer, agents.root());
                 tokio::spawn(async move {
                     let started_at = stamp();
@@ -267,14 +272,9 @@ impl Collection {
                     } else {
                         None
                     };
-                    let result = match (route, wire) {
-                        (Some(verb), Some(wire)) => {
-                            let mut request = request;
-                            request.verb = verb.into();
-                            read_agent(&agents, computer, request, wire, deadline, cap).await
-                        }
-                        _ => Err("shape"),
-                    };
+                    let mut request = request;
+                    request.verb = route.into();
+                    let result = read_agent(&agents, computer, request, wire, deadline, cap).await;
                     if let Some((host, provider)) = inventory {
                         let read_at = stamp();
                         let read = match result.as_deref() {
@@ -333,9 +333,9 @@ fn stamp() -> i64 {
 }
 
 impl Call {
-    fn collection_request(&self, verb: &str) -> Option<Request> {
-        let spec = spec(verb)?;
-        if !self.bounded(verb)
+    fn collection_request(&self, spec: &Verb) -> Option<Request> {
+        let verb = spec.name;
+        if !self.within_limits(verb)
             || self.deadline_ms > spec.deadline_ms
             || self.timeout_ms <= FRONT_DOOR_MARGIN_MS
             || self.max_bytes < 256
@@ -398,20 +398,51 @@ async fn read_agent(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    async fn refusal(verb: &'static Verb) -> Option<&'static str> {
+        let dir = aac_test_support::tempfile::tempdir().expect("root");
+        let agents = Arc::new(Agents::new(dir.path().to_path_buf()).with_fixture_registry());
+        Arc::new(Collection::default())
+            .read_value(agents, "ubuntu", None, verb, &json!({}))
+            .await
+            .err()
+    }
+
+    #[tokio::test]
+    async fn r1agb_1a_the_list_request_is_let_through_to_the_agent() {
+        assert_ne!(refusal(&AGY_BANKED).await, Some("shape"));
+    }
+
+    #[tokio::test]
+    async fn r1agb_1b_the_usage_request_is_let_through_to_the_agent() {
+        assert_ne!(refusal(&AGY_USAGE).await, Some("shape"));
+    }
     #[test]
     fn every_failover_action_uses_the_native_agent_verb() {
-        assert_eq!(agent_verb("failover-inventory"), Some("failover-inventory"));
-        assert_eq!(agent_verb("failover-collect"), Some("failover-inventory"));
-        assert_eq!(agent_verb("quota-read"), Some("quota-read"));
-        assert_eq!(agent_verb("signin-expiry"), Some("signin-expiry"));
-        assert_eq!(agent_verb("unknown"), None);
+        assert_eq!(
+            spec("failover-inventory").map(Verb::agent_name),
+            Some("failover-inventory")
+        );
+        assert_eq!(
+            spec("failover-collect").map(Verb::agent_name),
+            Some("failover-inventory")
+        );
+        assert_eq!(spec("quota-read").map(Verb::agent_name), Some("quota-read"));
+        assert_eq!(
+            spec("signin-expiry").map(Verb::agent_name),
+            Some("signin-expiry")
+        );
+        assert_eq!(spec("unknown").map(Verb::agent_name), None);
     }
 
     #[test]
     fn the_renewal_is_allowed_with_its_own_limit_and_every_asked_verb_makes_a_request() {
         let renewal = spec("codex-renew").expect("the renewal is a collection verb");
         assert_eq!(renewal.deadline_ms, 75_000);
-        assert_eq!(agent_verb("codex-renew"), Some("codex-renew"));
+        assert_eq!(
+            spec("codex-renew").map(Verb::agent_name),
+            Some("codex-renew")
+        );
         for (verb, args) in [
             (
                 "failover-inventory",
@@ -432,7 +463,7 @@ mod tests {
                 .expect("the call the producer sends");
             let call = Call::parse(&bytes).expect(verb);
             let request = call
-                .collection_request(verb)
+                .collection_request(allowed)
                 .unwrap_or_else(|| panic!("{verb} is refused by the collection gate"));
             assert_eq!(request.verb, verb);
         }

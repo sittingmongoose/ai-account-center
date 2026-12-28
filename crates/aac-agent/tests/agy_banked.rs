@@ -303,7 +303,10 @@ async fn a_server_left_by_a_killed_agent_is_ended_before_the_next_read() {
         .join("agy-usage");
     fs::create_dir_all(&parent).unwrap();
     fs::set_permissions(&parent, fs::Permissions::from_mode(0o700)).unwrap();
-    let left_home = parent.join("agy-usage-1-left");
+    let mut agent = std::process::Command::new("/bin/true").spawn().unwrap();
+    let killed_agent = agent.id();
+    agent.wait().unwrap();
+    let left_home = parent.join(format!("aac-agy-usage-{killed_agent}-left"));
     let known = left_home.join(".gemini").join("antigravity-cli");
     fs::create_dir_all(&known).unwrap();
     let mut left = {
@@ -373,4 +376,72 @@ async fn a_refused_call_is_a_status_failure_not_a_list() {
     )
     .await;
     assert_eq!(outcome, BankedOutcome::Failed { code: "status" });
+}
+
+async fn a_leftover_is_ended(usage_first: bool) -> bool {
+    use std::os::unix::process::CommandExt as _;
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    let parent = home.join(".cache/ai-account-center/agy-usage");
+    fs::create_dir_all(&parent).unwrap();
+    fs::set_permissions(&parent, fs::Permissions::from_mode(0o700)).unwrap();
+    let mut agent = std::process::Command::new("/bin/true").spawn().unwrap();
+    let killed_agent = agent.id();
+    agent.wait().unwrap();
+    let left_home = parent.join(format!("aac-agy-usage-{killed_agent}-left"));
+    let known = left_home.join(".gemini/antigravity-cli");
+    fs::create_dir_all(&known).unwrap();
+    let mut left = std::process::Command::new("/bin/sleep")
+        .arg("60")
+        .env("HOME", &left_home)
+        .process_group(0)
+        .spawn()
+        .unwrap();
+    fs::write(
+        known.join("cli-server.json"),
+        json!({"pid": left.id(), "port": 1, "csrfToken": CSRF}).to_string(),
+    )
+    .unwrap();
+    let port = answer_on(&dir.path().join("port"), summary_with_list());
+    let bin = fake_agy(
+        dir.path(),
+        &publishing_script(port, &dir.path().join("pid"), &dir.path().join("started")),
+    );
+    if usage_first {
+        let _ = aac_agent::agy_usage::run_agy_usage_with_runtime_dir(
+            &bin,
+            &home,
+            None,
+            &credential_bytes(),
+            5_000,
+        );
+        println!(
+            "DATA home still there after a usage read: {}",
+            left_home.exists()
+        );
+    }
+    let outcome = read_once_within(
+        &bin,
+        &home,
+        None,
+        &credential_bytes(),
+        READ_AT,
+        Duration::from_secs(20),
+    )
+    .await;
+    assert!(matches!(outcome, BankedOutcome::Ok { .. }), "{outcome:?}");
+    let ended = dead_within(left.id(), Duration::from_secs(3));
+    let _ = left.kill();
+    let _ = left.wait();
+    ended
+}
+
+#[tokio::test]
+async fn r1agb_6a_a_leftover_server_is_ended_also_when_a_usage_read_came_first() {
+    assert!(a_leftover_is_ended(true).await);
+}
+
+#[tokio::test]
+async fn r1agb_6b_a_leftover_server_is_ended_when_the_list_read_comes_first() {
+    assert!(a_leftover_is_ended(false).await);
 }

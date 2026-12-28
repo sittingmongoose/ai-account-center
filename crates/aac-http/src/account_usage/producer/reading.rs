@@ -25,7 +25,7 @@ const PASSING_FAILURES: &[&str] = &[
 
 const REFUSALS: &[&str] = &["needs_sign_in", "no_quota"];
 
-const FUTURE_SLACK_MS: i64 = 5 * 60_000;
+pub(in crate::account_usage) const FUTURE_SLACK_MS: i64 = 5 * 60_000;
 
 pub(super) fn moment(value: &Value) -> Option<i64> {
     rows::stamp(value).and_then(|iso| aac_views::js::parse_date(&iso).ok().flatten())

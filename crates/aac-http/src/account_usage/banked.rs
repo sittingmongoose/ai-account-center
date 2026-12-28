@@ -5,8 +5,8 @@
 //! field it does not know, and a rollback must not throw the whole account away. The hour is
 //! derived from the time the list itself was read; a failed try carries its own time so that a
 //! round after a failure does not ask again within the same hour.
+use super::producer::reading::FUTURE_SLACK_MS;
 use serde_json::{Map, Value, json};
-use std::path::Path;
 
 /// The sample field that carries the list, its read time and the last failure.
 pub(crate) const SLOT: &str = "banked";
@@ -59,20 +59,14 @@ impl Read {
         if resets.is_empty() {
             return Read::NoList { read_at_ms };
         }
-        let kept: Vec<Value> = resets
-            .into_iter()
-            .filter(|row| {
-                row.get("resetId").and_then(Value::as_str).is_some()
-                    && row.get("remaining").and_then(Value::as_u64).is_some()
-            })
-            .collect();
-        if kept.is_empty() {
-            return Read::NoList { read_at_ms };
+        let readable = resets.iter().all(|row| {
+            row.get("resetId").and_then(Value::as_str).is_some()
+                && row.get("remaining").and_then(Value::as_u64).is_some()
+        });
+        if !readable {
+            return Read::Failed { code: "shape" };
         }
-        Read::Ok {
-            resets: kept,
-            read_at_ms,
-        }
+        Read::Ok { resets, read_at_ms }
     }
 }
 
@@ -80,8 +74,11 @@ fn time(slot: Option<&Map<String, Value>>, field: &str) -> Option<i64> {
     slot?.get(field)?.as_i64().filter(|at| *at > 0)
 }
 
+/// Whether the clock is still in the hour that began at the time under `field`. A time further
+/// ahead than the readings' own slack came from a clock that was wrong and opens no hour.
 fn inside_hour(slot: Option<&Map<String, Value>>, field: &str, now_ms: i64) -> bool {
-    time(slot, field).is_some_and(|at| at.saturating_add(DUE_MS) > now_ms)
+    time(slot, field)
+        .is_some_and(|at| at <= now_ms + FUTURE_SLACK_MS && now_ms < at.saturating_add(DUE_MS))
 }
 
 /// True when this round should ask for the list: no read yet, a read older than an hour, and no
@@ -94,36 +91,6 @@ pub(crate) fn due_at(slot: Option<&Value>, now_ms: i64) -> bool {
     !inside_hour(slot, "readAtMs", now_ms)
 }
 
-/// The observation record of one Antigravity account, as the dashboard saved it.
-fn stored(root: &Path, identity_key: &str) -> Option<Value> {
-    let name = record_name(root, identity_key);
-    super::provider_caches::load(
-        root,
-        crate::collection_cache::OBSERVATIONS,
-        Some(name.as_str()),
-        true,
-    )
-    .ok()
-    .flatten()
-}
-
-fn record_name(root: &Path, identity_key: &str) -> String {
-    let identity = json!({"kind": IDENTITY_KIND, "key": identity_key});
-    format!(
-        "{}.json",
-        super::producer::identity_key(root, PROVIDER, &identity)
-    )
-}
-
-/// True when this account's saved list is older than an hour, absent, or its last try failed
-/// longer than an hour ago.
-pub(crate) fn due(root: &Path, identity_key: &str, now_ms: i64) -> bool {
-    due_at(
-        carried(stored(root, identity_key).as_ref()).as_ref(),
-        now_ms,
-    )
-}
-
 /// The slot an observation record carries, if it carries one.
 pub(crate) fn carried(record: Option<&Value>) -> Option<Value> {
     record?
@@ -131,6 +98,25 @@ pub(crate) fn carried(record: Option<&Value>) -> Option<Value> {
         .get(SLOT)
         .filter(|slot| slot.is_object())
         .cloned()
+}
+
+/// True when an account's record keeps the list and no reading beside it.
+pub(crate) fn only_in(record: &Value) -> bool {
+    record["saved"]
+        .as_object()
+        .is_some_and(|saved| saved.len() == 1 && saved.contains_key(SLOT))
+}
+
+/// Take the list out of an account's record, leaving everything else. True when there was one.
+pub(crate) fn drop_from(record: &mut Value) -> bool {
+    let Some(saved) = record.get_mut("saved").and_then(Value::as_object_mut) else {
+        return false;
+    };
+    let had = saved.remove(SLOT).is_some();
+    if had && saved.is_empty() {
+        record["saved"] = Value::Null;
+    }
+    had
 }
 
 fn iso(ms: i64) -> Option<String> {
@@ -311,6 +297,29 @@ mod tests {
             }),
             READ_AT,
         )
+    }
+
+    #[test]
+    fn r1agb_4a_a_list_from_a_clock_that_was_a_day_ahead_is_due_again() {
+        let slot = json!({"readAtMs": READ_AT + 24 * HOUR, "resets": []});
+        assert!(due_at(Some(&slot), READ_AT));
+    }
+
+    #[test]
+    fn a_failed_try_from_a_clock_that_was_a_day_ahead_opens_no_hour() {
+        let slot = json!({"failedAtMs": READ_AT + 24 * HOUR, "resets": []});
+        assert!(due_at(Some(&slot), READ_AT));
+        let slot = json!({"readAtMs": READ_AT + 20_000, "resets": []});
+        assert!(
+            !due_at(Some(&slot), READ_AT),
+            "a list read just after its round began is this hour's list"
+        );
+    }
+
+    #[test]
+    fn r1agb_4b_a_list_read_a_minute_ago_is_not_due() {
+        let slot = json!({"readAtMs": READ_AT - 60_000, "resets": []});
+        assert!(!due_at(Some(&slot), READ_AT));
     }
 
     #[test]
@@ -595,7 +604,7 @@ mod tests {
         );
         assert_eq!(
             Read::of(&json!({"status": "ok", "readAtMs": 7, "resets": [{"resetId": "a"}]})),
-            Read::NoList { read_at_ms: 7 }
+            Read::Failed { code: "shape" }
         );
     }
 }

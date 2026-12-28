@@ -5,6 +5,7 @@
 
 use crate::antigravity_quota::{Cooldowns, QuotaService, public_quotas};
 use crate::antigravity_runtime::{LiveIdentity, inventory_from_state, sha256_hex};
+use crate::collection::{AGY_BANKED, AGY_USAGE};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -37,15 +38,33 @@ fn quota_agents(ccs: &Path) -> crate::agent_transport::Agents {
 
 #[cfg(test)]
 pub(crate) fn fixture_shared(ccs: &Path, home: &Path) -> Arc<Host> {
-    let host = Arc::new(Host::native(ccs, home));
+    fixture_host(ccs, Host::native(ccs, home))
+}
+
+/// The shared host of a fixture whose only computer runs `agent`.
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) fn fixture_shared_with(
+    ccs: &Path,
+    home: &Path,
+    agent: &tests::QuotaFixture,
+) -> Arc<Host> {
+    let agents = Arc::new(agent.agents());
+    fixture_host(
+        ccs,
+        Host {
+            agents,
+            ..Host::native(ccs, home)
+        },
+    )
+}
+
+#[cfg(test)]
+fn fixture_host(ccs: &Path, host: Host) -> Arc<Host> {
+    let host = Arc::new(host);
     let mut map = hosts().lock().unwrap_or_else(|poison| poison.into_inner());
     map.insert(host_key(ccs), Arc::clone(&host));
     host
 }
-
-/// A test's own agent, answering each verb for a profile instead of a computer.
-#[cfg(test)]
-pub(crate) type StandIn = dyn Fn(&str, &str) -> Option<Value> + Send + Sync;
 
 /// The Antigravity profile host for one CCS scope.
 pub struct Host {
@@ -56,8 +75,6 @@ pub struct Host {
     state: Mutex<State>,
     #[cfg(test)]
     panic_reads: std::sync::atomic::AtomicBool,
-    #[cfg(test)]
-    stand_in: Mutex<Option<Arc<StandIn>>>,
 }
 
 impl Host {
@@ -75,57 +92,26 @@ impl Host {
             }),
             #[cfg(test)]
             panic_reads: std::sync::atomic::AtomicBool::new(false),
-            #[cfg(test)]
-            stand_in: Mutex::new(None),
         }
     }
 
-    /// A test's own agent: it answers each verb for a profile instead of a computer.
-    #[cfg(test)]
-    pub(crate) fn stand_in(&self, answer: Arc<StandIn>) {
-        *self
-            .stand_in
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner()) = Some(answer);
-    }
-
-    fn ask_verb(&self, verb: &'static str, profile_id: &str, credential: &[u8]) -> Option<Value> {
-        #[cfg(test)]
-        if let Some(stand_in) = self
-            .stand_in
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner())
-            .as_ref()
-        {
-            return stand_in(verb, profile_id);
-        }
-        crate::antigravity_agy::ask(&self.agents, &self.collection, verb, profile_id, credential)
-    }
-
-    /// Ask for the banked lists of the accounts named, one after the other, each on a server of
-    /// its own. An ask that never answered is a failed try, so the next round does not wait again.
-    pub(crate) fn banked(&self, identity_keys: &[String]) -> Vec<(String, Value)> {
-        let Some(state) = crate::antigravity_runtime::listed(&self.ccs).known() else {
-            return Vec::new();
-        };
-        let mut answers = Vec::with_capacity(identity_keys.len());
-        for identity_key in identity_keys {
-            let Some(record) = state
-                .profiles
-                .iter()
-                .find(|profile| &profile.identity_key == identity_key)
-            else {
-                continue;
-            };
-            let Some(bytes) = read_credential_bytes(&self.ccs, record) else {
-                continue;
-            };
-            let answer = self
-                .ask_verb(aac_agent::agy_banked::VERB, &record.id, &bytes)
-                .unwrap_or_else(|| json!({"status": "unavailable", "reason": "lost"}));
-            answers.push((identity_key.clone(), answer));
-        }
-        answers
+    /// Ask for one account's banked list, on a server of its own. An ask that never answered is a
+    /// failed try, so the next round does not wait again. `None` means nobody was asked.
+    pub(crate) fn banked(&self, identity_key: &str) -> Option<Value> {
+        let state = crate::antigravity_runtime::listed(&self.ccs).known()?;
+        let record = state
+            .profiles
+            .iter()
+            .find(|profile| profile.identity_key == identity_key)?;
+        let bytes = read_credential_bytes(&self.ccs, record)?;
+        let answer = crate::antigravity_agy::ask(
+            &self.agents,
+            &self.collection,
+            &AGY_BANKED,
+            &record.id,
+            &bytes,
+        );
+        Some(answer.unwrap_or_else(|| json!({"status": "unavailable", "reason": "lost"})))
     }
 
     #[cfg(test)]
@@ -274,7 +260,13 @@ impl Host {
                 identity_key: &record.identity_key,
                 credential_revision: &record.credential.fingerprint,
             };
-            let reply = self.ask_verb("agy-usage", &record.id, &bytes);
+            let reply = crate::antigravity_agy::ask(
+                &self.agents,
+                &self.collection,
+                &AGY_USAGE,
+                &record.id,
+                &bytes,
+            );
             Some(crate::antigravity_agy::snapshot(&ask, reply.as_ref(), now))
         };
         let read = crate::antigravity_quota::Read {
@@ -393,12 +385,61 @@ fn file_identity(home: &Path) -> Option<String> {
 }
 
 #[cfg(all(test, unix))]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use base64::Engine as _;
     use serde_json::json;
 
-    struct QuotaFixture {
+    impl QuotaFixture {
+        pub(crate) fn agents(&self) -> crate::agent_transport::Agents {
+            quota_agents(self.root.path()).with_fixture_package(self.package.path().to_path_buf())
+        }
+    }
+
+    /// A computer whose agent is a program of the test's own: it notes each list it is asked for,
+    /// then answers with the list the test last gave it. The `silent` account's request gets no answer
+    /// for five seconds.
+    #[cfg(target_os = "linux")]
+    pub(crate) struct ListingAgent {
+        pub(crate) computer: QuotaFixture,
+        notes: tempfile::TempDir,
+    }
+
+    #[cfg(target_os = "linux")]
+    impl ListingAgent {
+        pub(crate) fn new(silent: &str) -> Self {
+            let notes = tempfile::tempdir().expect("notes");
+            let script = format!(
+                r#"#!/bin/sh
+read -r request
+case "$request" in *'"verb":"agy-banked"'*) ;; *) exit 1 ;; esac
+printf x >> '{notes}/asked'
+case "$request" in *'"profileId":"{silent}"'*) exec sleep 5 ;; esac
+printf '{{"type":"result","protocol":1,"id":"native-account-usage","value":%s}}\n' "$(cat '{notes}/answer')"
+"#,
+                notes = notes.path().display()
+            );
+            let computer = quota_fixture_with_agent(
+                false,
+                json!({"ubuntu": {"label": "Ubuntu", "os": "linux"}}),
+                script.as_bytes(),
+            );
+            Self { computer, notes }
+        }
+
+        pub(crate) fn answers(&self, answer: &Value) {
+            write_file(
+                &self.notes.path().join("answer"),
+                answer.to_string().as_bytes(),
+            );
+        }
+
+        pub(crate) fn asked(&self) -> usize {
+            std::fs::read(self.notes.path().join("asked")).map_or(0, |marks| marks.len())
+        }
+    }
+
+    pub(crate) struct QuotaFixture {
         root: tempfile::TempDir,
         package: tempfile::TempDir,
     }
@@ -432,6 +473,18 @@ mod tests {
     }
 
     fn quota_fixture_with_computers(transport_off: bool, computers: Value) -> QuotaFixture {
+        quota_fixture_with_agent(
+            transport_off,
+            computers,
+            b"#!/bin/sh\nprintf x >> \"$(dirname \"$0\")/attempted\"\nexit 1\n",
+        )
+    }
+
+    fn quota_fixture_with_agent(
+        transport_off: bool,
+        computers: Value,
+        agent: &[u8],
+    ) -> QuotaFixture {
         let root = tempfile::tempdir().expect("fixture root");
         let package = tempfile::tempdir().expect("fixture package");
         let computers = computers.to_string();
@@ -458,7 +511,6 @@ mod tests {
             &root.path().join("config.yaml"),
             config.to_string().as_bytes(),
         );
-        let agent = b"#!/bin/sh\nprintf x >> \"$(dirname \"$0\")/attempted\"\nexit 1\n";
         let agent_path = package.path().join("fake-agent");
         aac_test_support::write_executable(&agent_path, agent, 0o755).expect("fixture agent");
         let catalog = json!({
@@ -477,35 +529,12 @@ mod tests {
     }
 
     fn agy_read_attempted(fixture: &QuotaFixture) -> bool {
-        let agents = Arc::new(
-            quota_agents(fixture.root.path())
-                .with_fixture_package(fixture.package.path().to_path_buf()),
-        );
-        let host = Host {
-            ccs: fixture.root.path().to_path_buf(),
-            home: fixture.root.path().to_path_buf(),
-            agents,
-            collection: Arc::default(),
-            state: Mutex::new(State {
-                identity: None,
-                service: QuotaService::default(),
-                cooldowns: Cooldowns::default(),
-            }),
-            panic_reads: std::sync::atomic::AtomicBool::new(false),
-            stand_in: Mutex::new(None),
-        };
-        let ask = crate::antigravity_agy::ProfileAsk {
-            profile_id: "fixture",
-            email: "fixture@example.invalid",
-            identity_key: "identity-fixture",
-            credential_revision: "revision-fixture",
-        };
-        let _ = crate::antigravity_agy::collect(
-            &host.agents,
-            &host.collection,
-            &ask,
+        let _ = crate::antigravity_agy::ask(
+            &Arc::new(fixture.agents()),
+            &Arc::default(),
+            &AGY_USAGE,
+            "fixture",
             b"fixture-credential",
-            1_795_728_000_000,
         );
         fixture.package.path().join("attempted").exists()
     }
@@ -513,10 +542,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_non_definitive_owner_reply_never_hands_the_credential_to_another_computer() {
         let fixture = quota_fixture(false);
-        let agents = Arc::new(
-            quota_agents(fixture.root.path())
-                .with_fixture_package(fixture.package.path().to_path_buf()),
-        );
+        let agents = Arc::new(fixture.agents());
         let collection: Arc<crate::collection::Collection> = Arc::default();
         let ask = crate::antigravity_agy::ProfileAsk {
             profile_id: "fixture",
@@ -533,13 +559,14 @@ mod tests {
             .map(|host| host.id)
             .collect();
         assert_eq!(candidates, ["ubuntu", "nas1"], "{candidates:?}");
-        let snapshot = crate::antigravity_agy::collect(
+        let reply = crate::antigravity_agy::ask(
             &agents,
             &collection,
-            &ask,
+            &AGY_USAGE,
+            ask.profile_id,
             credential,
-            1_795_728_000_000,
         );
+        let snapshot = crate::antigravity_agy::snapshot(&ask, reply.as_ref(), 1_795_728_000_000);
         let sent = collection.dispatched();
         let credential_base64 = base64::engine::general_purpose::STANDARD.encode(credential);
         assert_eq!(snapshot["status"], "unavailable", "{snapshot}");

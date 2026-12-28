@@ -381,6 +381,12 @@ fn details(
             } else {
                 String::new()
             },
+            if banked_need_own_sign_in(account) {
+                "Banked resets are shown once this account is signed in through AI Account Center."
+                    .into()
+            } else {
+                String::new()
+            },
         ]),
         meters: meter_views,
         amounts: amount_views,
@@ -392,6 +398,14 @@ fn details(
         reading: Some(reading_group(cx, account, &profile)?),
         sign_ins,
     })
+}
+
+/// An Antigravity account read through a computer's own login: AAC holds no login of its own to
+/// read the banked resets with.
+fn banked_need_own_sign_in(account: Acc) -> bool {
+    text(account.get("provider")) == "antigravity"
+        && !text(account.get("email")).is_empty()
+        && text(get(account.get("capabilities"), "antigravityProfileId")).is_empty()
 }
 
 #[cfg(test)]
@@ -427,6 +441,28 @@ mod tests {
 
     fn value(text: &str) -> Value {
         serde_json::from_str(text).expect("json")
+    }
+
+    #[test]
+    fn only_an_antigravity_account_without_a_saved_login_says_why_no_banked_resets_are_shown() {
+        const WHY: &str =
+            "Banked resets are shown once this account is signed in through AI Account Center.";
+        let note = |provider: &str, email: Value, profile: Value| {
+            let data = json!({"accounts": [{
+                "id": "one", "provider": provider, "email": email, "status": "ok",
+                "source": "Verified quota", "sampledAt": "2026-11-11T14:40:00Z",
+                "capabilities": {"antigravityProfileId": profile},
+                "windows": [{"key": "gemini-5h", "label": "Gemini", "usedPercent": 12}]
+            }]});
+            details(&cx(), &context(), &data, &json!([]), &Value::Null, "one")
+                .expect("view")
+                .note
+        };
+        let mail = json!("one@example.test");
+        assert_eq!(note("antigravity", mail.clone(), Value::Null), WHY);
+        assert_eq!(note("antigravity", mail.clone(), json!("one")), "");
+        assert_eq!(note("antigravity", Value::Null, Value::Null), "");
+        assert_eq!(note("codex", mail, Value::Null), "");
     }
 
     #[test]
