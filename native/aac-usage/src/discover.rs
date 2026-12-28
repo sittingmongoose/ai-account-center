@@ -654,7 +654,11 @@ fn cursor_store(name: &str) -> bool {
 
 pub fn cursor_chat_roots(home: &Path, env: &Env) -> Vec<PathBuf> {
     let config = env_dir(env, "XDG_CONFIG_HOME", home).unwrap_or_else(|| home.join(".config"));
-    let mut roots = vec![home.join(".cursor/chats"), config.join("cursor/chats")];
+    let mut roots = vec![
+        home.join(".cursor/chats"),
+        home.join(".cursor/acp-sessions"),
+        config.join("cursor/chats"),
+    ];
     roots.push(app_dir(home, env, "cursor").join("chats"));
     roots.sort();
     roots.dedup();
@@ -778,7 +782,7 @@ pub fn presence(home: &Path, env: &Env, instances: &[T3Instance], budget: Durati
                 .chain([
                     (
                         home.join(".cursor").join("projects"),
-                        Box::new(|n: &str| cursor_store(n) || n.ends_with(".jsonl")) as Accept,
+                        Box::new(|n: &str| cursor_store(n) || n.ends_with(".jsonl") || n.ends_with(".txt")) as Accept,
                     ),
                     (
                         app_dir(home, env, "Cursor").join("User").join("globalStorage"),

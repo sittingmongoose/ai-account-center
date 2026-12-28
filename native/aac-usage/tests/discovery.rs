@@ -727,8 +727,11 @@ fn every_place_cursor_keeps_a_chat_counts_with_its_newest_time() {
     for place in [
         ".cursor/chats/p/c/store.db",
         ".cursor/chats/p/c/store.db-wal",
+        ".cursor/acp-sessions/s/store.db",
+        ".cursor/acp-sessions/s/store.db-wal",
         ".cursor/projects/p/agent-transcripts/one.jsonl",
         ".cursor/projects/p/agent-transcripts/one/one.jsonl",
+        ".cursor/projects/p/agent-transcripts/one.txt",
         "APP/Cursor/User/globalStorage/state.vscdb",
         "APP/Cursor/User/globalStorage/state.vscdb-wal",
     ] {
