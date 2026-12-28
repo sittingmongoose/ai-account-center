@@ -656,6 +656,33 @@ fn a_linked_cursor_chat_folder_is_not_a_whole_listing() {
     assert_ne!(tools["cursor"]["listingWhole"], true, "{tools:?}");
 }
 
+#[test]
+fn a_cursor_chat_folder_that_is_no_folder_is_not_a_whole_listing() {
+    let home = tempfile::tempdir().unwrap();
+    let h = home.path();
+    write(&h.join(".cursor/chats"), "");
+    let tools = discover::presence(h, &env(h), &[], std::time::Duration::from_secs(3));
+    assert_eq!(tools["cursor"]["installed"], true);
+    assert_eq!(tools["cursor"]["counts"]["filesFound"], 0);
+    assert_ne!(tools["cursor"]["listingWhole"], true, "{tools:?}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_cursor_home_nobody_may_look_into_is_not_a_whole_listing() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = tempfile::tempdir().unwrap();
+    let h = home.path();
+    fs::create_dir_all(h.join(".cursor/chats")).unwrap();
+    fs::set_permissions(h.join(".cursor"), fs::Permissions::from_mode(0o000)).unwrap();
+    let hidden = fs::metadata(h.join(".cursor/chats")).is_err();
+    let tools = discover::presence(h, &env(h), &[], std::time::Duration::from_secs(3));
+    fs::set_permissions(h.join(".cursor"), fs::Permissions::from_mode(0o700)).unwrap();
+    println!("RESULT hidden-from-this-user {hidden}");
+    assert_eq!(tools["cursor"]["installed"], true);
+    assert_eq!(tools["cursor"]["listingWhole"] == true, !hidden, "{tools:?}");
+}
+
 #[ignore = "10,000 files: one lane, before and after"]
 #[test]
 fn ten_thousand_files_hold_the_presence_walk() {

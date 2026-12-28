@@ -900,6 +900,7 @@ pub fn presence(home: &Path, env: &Env, instances: &[T3Instance], budget: Durati
                 continue;
             }
             if !is_dir(directory) {
+                whole &= fsx::metadata(directory).is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound);
                 continue;
             }
             let (count, last, truncated) = count_files(directory, accept.as_ref(), deadline);
