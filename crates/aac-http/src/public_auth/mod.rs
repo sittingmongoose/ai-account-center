@@ -243,7 +243,10 @@ impl DashboardAuth {
         let files = Files::claim(root)?;
         let config = Config::new(files.config()?, &env);
         let credential_stamp = config.stamp();
-        files.sync_credential(&config)?;
+        let credential_stamp = files
+            .sync_credential(&config, false)
+            .ok()
+            .map(|()| credential_stamp);
         let secret = files.secret(&env)?;
         let sessions = Sessions::open(&files, secret);
         let setup = files.setup(&config).unwrap_or_else(|_| {
@@ -263,7 +266,7 @@ impl DashboardAuth {
                 setup,
                 hash_cost,
                 epoch_changed,
-                credential_stamp: Some(credential_stamp),
+                credential_stamp,
                 login: Limits::default(),
                 login_server: Limits::default(),
                 password: Limits::default(),
@@ -1110,7 +1113,11 @@ impl AuthRuntime {
     fn settle_credential(&mut self, config: &Config) -> bool {
         let stamp = config.stamp();
         if self.credential_stamp.as_ref() != Some(&stamp) {
-            if self.files.sync_credential(config).is_err() {
+            if self
+                .files
+                .sync_credential(config, self.credential_stamp.is_none())
+                .is_err()
+            {
                 self.credential_stamp = None;
                 return false;
             }
@@ -1120,6 +1127,19 @@ impl AuthRuntime {
         }
         true
     }
+    fn settle_proven_sign_in(&mut self, config: &Config) -> Result<(), StoreError> {
+        let stamp = config.stamp();
+        if self.credential_stamp.as_ref() == Some(&stamp) {
+            return Ok(());
+        }
+        self.files.bump_epoch()?;
+        self.files.save_credential(config)?;
+        self.credential_stamp = Some(stamp);
+        self.epoch_changed
+            .send_modify(|generation| *generation = generation.wrapping_add(1));
+        Ok(())
+    }
+
     fn mark_credential(&mut self, config: &Config) {
         self.credential_stamp = self
             .files
@@ -1333,10 +1353,10 @@ fn outside_header(req: &RequestInfo) -> bool {
 }
 
 fn ws_refusal(status: u16) -> Reply {
-    let message = if status == 404 {
-        "WebSocket endpoint not found"
-    } else {
-        "WebSocket access denied"
+    let message = match status {
+        404 => "WebSocket endpoint not found",
+        503 => "Dashboard sign-in cannot be checked right now",
+        _ => "WebSocket access denied",
     };
     let mut reply = (
         StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_REQUEST),
@@ -1386,6 +1406,10 @@ fn authorize(state: &mut AuthRuntime, facts: Facts, ws: bool) -> Decision {
     let cookie = header(&req.headers, "cookie").unwrap_or_default();
     let mut session = state.sessions.read(cookie, &req.connection, req.at);
     let epoch = state.files.epoch();
+    let unchecked = (!trusted || epoch.is_err()) && session.is_some();
+    if unchecked {
+        session = None;
+    }
     if ws {
         if req.raw_path != "/ws" {
             return Decision::Reply(ws_refusal(404));
@@ -1397,10 +1421,10 @@ fn authorize(state: &mut AuthRuntime, facts: Facts, ws: bool) -> Decision {
             if bearer(&req.headers).is_some() {
                 return Decision::Reply(ws_refusal(403));
             }
-            let Some((id, session)) =
-                session.filter(|(_, session)| trusted && session.current(epoch))
+            let Some((id, session)) = session
+                .filter(|(_, session)| epoch.as_ref().is_ok_and(|epoch| session.current(*epoch)))
             else {
-                return Decision::Reply(ws_refusal(401));
+                return Decision::Reply(ws_refusal(if unchecked { 503 } else { 401 }));
             };
             Some(state.sessions.watch(&id, session.epoch))
         } else {
@@ -1418,9 +1442,10 @@ fn authorize(state: &mut AuthRuntime, facts: Facts, ws: bool) -> Decision {
         });
     }
 
-    if let Some((_, value)) = session.as_mut()
+    if let Ok(epoch) = epoch
+        && let Some((_, value)) = session.as_mut()
         && value.authenticated
-        && !(trusted && value.current(epoch))
+        && !value.current(epoch)
     {
         value.authenticated = false;
         value.username = None;
@@ -1473,8 +1498,13 @@ fn authorize(state: &mut AuthRuntime, facts: Facts, ws: bool) -> Decision {
                     .as_ref()
                     .is_some_and(|(_, session)| session.authenticated)
                 {
-                    let mut reply = if session.as_ref().is_some_and(|(_, session)| session.revoked)
-                    {
+                    let mut reply = if unchecked {
+                        error(
+                            503,
+                            "auth_unavailable",
+                            "The dashboard cannot check sign-ins right now. Try again.",
+                        )
+                    } else if session.as_ref().is_some_and(|(_, session)| session.revoked) {
                         error(
                             401,
                             "session_revoked",
@@ -1516,9 +1546,14 @@ fn authorize(state: &mut AuthRuntime, facts: Facts, ws: bool) -> Decision {
                 "Remote dashboard writes require localhost access when dashboard auth is disabled.",
             ));
         }
-        if let Some(reply) =
-            routes::dispatch(state, &mut config, &req, &mut session, device.as_ref())
-        {
+        if let Some(reply) = routes::dispatch(
+            state,
+            &mut config,
+            &req,
+            &mut session,
+            device.as_ref(),
+            unchecked,
+        ) {
             return Some(reply);
         }
         if auth_path {
@@ -1742,6 +1777,10 @@ async fn parse_body(body: Body, auth: bool) -> Result<(Value, Bytes), Reply> {
 mod tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
+    use super::{
+        policy::Network,
+        storage::{NewSession, sha},
+    };
     use aac_test_support::tempfile;
     use futures_util::StreamExt;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -2704,6 +2743,171 @@ mod tests {
         }
         handle.abort();
         let _ = handle.await;
+    }
+
+    #[test]
+    fn a_session_file_wider_than_the_cap_opens_with_the_entries_a_save_keeps() {
+        const CAP: usize = 500;
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path().canonicalize().unwrap();
+        let auth = DashboardAuth::open_with(root, Overrides::default(), 4, false).unwrap();
+        let runtime = auth.0.runtime.lock().unwrap();
+        let at = now();
+        let epoch = runtime.files.epoch().unwrap();
+        let browsing = |remember: bool| {
+            json!({
+                "cookie": {
+                    "originalMaxAge": remember.then_some(7 * DAY),
+                    "expires": null,
+                    "secure": false,
+                    "httpOnly": true,
+                    "path": "/",
+                    "sameSite": "strict"
+                },
+                "authenticated": true,
+                "username": "fixture-admin",
+                "epoch": epoch,
+                "signedInOver": "plain",
+                "idleLifetimeMs": (!remember).then_some(7 * DAY),
+                "revoked": false
+            })
+        };
+        let record = |index: usize, remember: bool, last_seen: i64| {
+            json!({
+                "key": sha(&format!("browser-{index}")),
+                "data": browsing(remember).to_string(),
+                "expires": last_seen + 7 * DAY
+            })
+        };
+        let mut entries = vec![record(0, true, at - (CAP as i64 + 1) * 1_000)];
+        for index in 1..=CAP {
+            entries.push(record(index, false, at - (CAP - index) as i64 * 1_000));
+        }
+        entries.sort_by(|left, right| right["expires"].as_i64().cmp(&left["expires"].as_i64()));
+        runtime
+            .files
+            .write_json(
+                "auth/sessions.json",
+                &json!({"version":1,"sessions":entries}),
+            )
+            .unwrap();
+        let opened = Sessions::open(&runtime.files, "0".repeat(64));
+        let connection =
+            Network::default().connection(&HeaderMap::new(), "127.0.0.1".parse().unwrap(), false);
+        assert!(
+            opened
+                .read_record(&sha("browser-0"), &connection, at)
+                .is_some(),
+            "an over-full file keeps the remembered browser over longer-lived browsers that did not ask to be remembered"
+        );
+        assert!(
+            opened
+                .read_record(&sha("browser-1"), &connection, at)
+                .is_none(),
+            "an over-full file drops the longest unused browser that did not ask to be remembered"
+        );
+        assert_eq!(opened.count_others(None, epoch, at), CAP);
+    }
+
+    #[test]
+    fn a_browser_used_a_moment_ago_stays_even_though_it_ends_soonest() {
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path().canonicalize().unwrap();
+        let auth = DashboardAuth::open_with(root, Overrides::default(), 4, false).unwrap();
+        let mut runtime = auth.0.runtime.lock().unwrap();
+        let AuthRuntime {
+            files, sessions, ..
+        } = &mut *runtime;
+        let at = now();
+        let connection =
+            Network::default().connection(&HeaderMap::new(), "127.0.0.1".parse().unwrap(), false);
+        let sign_in = |sessions: &mut Sessions, files: &Files, days: i64, at: i64| {
+            let (id, _) = sessions
+                .start(
+                    files,
+                    NewSession {
+                        prior: None,
+                        username: "fixture-admin",
+                        remember: Some(false),
+                        connection: &connection,
+                        days,
+                        at,
+                    },
+                )
+                .unwrap();
+            sha(&id)
+        };
+        let unused_for_long = sign_in(sessions, files, 30, at - 100 * 3_600_000);
+        let used_a_moment_ago = sign_in(sessions, files, 1, at - 3_600_000);
+        for index in 0..498 {
+            sign_in(sessions, files, 1, at - 7_200_000 + index);
+        }
+        sign_in(sessions, files, 1, at);
+
+        assert!(
+            sessions
+                .read_record(&used_a_moment_ago, &connection, at)
+                .is_some(),
+            "a browser used a moment ago stays even though its time ends soonest"
+        );
+        assert!(
+            sessions
+                .read_record(&unused_for_long, &connection, at)
+                .is_none(),
+            "the browser unused longest is the one that goes, not the one whose time ends first"
+        );
+    }
+
+    #[test]
+    fn the_browser_signing_in_never_makes_room_even_with_every_page_open() {
+        const CAP: usize = 500;
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path().canonicalize().unwrap();
+        let auth = DashboardAuth::open_with(root, Overrides::default(), 4, false).unwrap();
+        let mut runtime = auth.0.runtime.lock().unwrap();
+        let AuthRuntime {
+            files, sessions, ..
+        } = &mut *runtime;
+        let at = now();
+        let epoch = files.ensure_epoch().unwrap();
+        let connection =
+            Network::default().connection(&HeaderMap::new(), "127.0.0.1".parse().unwrap(), false);
+        let mut pages = Vec::with_capacity(CAP);
+        for index in 0..CAP as i64 {
+            let (id, _) = sessions
+                .start(
+                    files,
+                    NewSession {
+                        prior: None,
+                        username: "fixture-admin",
+                        remember: Some(true),
+                        connection: &connection,
+                        days: 7,
+                        at: at - 1_000 + index,
+                    },
+                )
+                .unwrap();
+            pages.push(sessions.watch(&id, epoch));
+        }
+        let (id, _) = sessions
+            .start(
+                files,
+                NewSession {
+                    prior: None,
+                    username: "fixture-admin",
+                    remember: Some(false),
+                    connection: &connection,
+                    days: 7,
+                    at,
+                },
+            )
+            .unwrap();
+
+        assert!(
+            sessions.read_record(&sha(&id), &connection, at).is_some(),
+            "the browser signing in now is never the one that goes"
+        );
+        assert_eq!(pages.len(), CAP);
     }
 
     #[tokio::test]
@@ -3762,6 +3966,448 @@ mod tests {
         assert!(
             sessions.read(&cookie, &connection, at).is_none(),
             "a deleted session must stay deleted"
+        );
+    }
+
+    struct Bench {
+        _home: tempfile::TempDir,
+        auth: DashboardAuth,
+        connection: Connection,
+    }
+
+    fn bench() -> Bench {
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path().canonicalize().unwrap();
+        let auth = DashboardAuth::open_with(root, Overrides::default(), 4, false).unwrap();
+        let connection =
+            Network::default().connection(&HeaderMap::new(), "127.0.0.1".parse().unwrap(), false);
+        Bench {
+            _home: home,
+            auth,
+            connection,
+        }
+    }
+
+    impl Bench {
+        fn sign_in(&self, remember: bool, days: i64, at: i64) -> String {
+            let mut runtime = self.auth.0.runtime.lock().unwrap();
+            let AuthRuntime {
+                files, sessions, ..
+            } = &mut *runtime;
+            let (id, _) = sessions
+                .start(
+                    files,
+                    NewSession {
+                        prior: None,
+                        username: "fixture-admin",
+                        remember: Some(remember),
+                        connection: &self.connection,
+                        days,
+                        at,
+                    },
+                )
+                .unwrap();
+            sha(&id)
+        }
+
+        fn present(&self, key: &str, at: i64) -> bool {
+            self.auth
+                .0
+                .runtime
+                .lock()
+                .unwrap()
+                .sessions
+                .read_record(key, &self.connection, at)
+                .is_some()
+        }
+    }
+
+    fn clock_case(set_back: i64) -> (bool, bool) {
+        let b = bench();
+        let t = now();
+        let remembered = b.sign_in(true, 7, t - 2 * 3_600_000);
+        for i in 0..499 {
+            b.sign_in(false, 7, t - 1000 + i);
+        }
+        let signer = b.sign_in(false, 7, t - set_back);
+        (b.present(&remembered, t), b.present(&signer, t))
+    }
+
+    #[test]
+    fn a_remembered_browser_stays_when_the_clock_is_set_back() {
+        let (remembered, signer) = clock_case(3_600_000);
+        assert!(
+            remembered,
+            "remembered browser dropped while 499 not-remembered are there"
+        );
+        assert!(signer, "signer dropped");
+    }
+
+    #[test]
+    fn a_remembered_browser_stays_when_the_clock_is_right() {
+        let (remembered, signer) = clock_case(0);
+        assert!(remembered, "remembered browser dropped");
+        assert!(signer, "signer dropped");
+    }
+
+    fn signer_case(set_back: i64) -> bool {
+        let b = bench();
+        let t = now();
+        for i in 0..500 {
+            b.sign_in(true, 7, t - 1000 + i);
+        }
+        let signer = b.sign_in(false, 7, t - set_back);
+        b.present(&signer, t - set_back)
+    }
+
+    #[test]
+    fn a_signing_in_browser_stays_when_the_clock_is_set_back() {
+        assert!(
+            signer_case(3_600_000),
+            "the browser signing in was thrown out"
+        );
+    }
+
+    #[test]
+    fn a_signing_in_browser_stays_when_the_clock_is_right() {
+        assert!(signer_case(0), "the browser signing in was thrown out");
+    }
+
+    #[test]
+    fn a_short_lifetime_used_a_moment_ago_keeps_its_place() {
+        let b = bench();
+        let t = now();
+        let oldest_long = b.sign_in(true, 30, t - 10 * 3_600_000);
+        for i in 0..498 {
+            b.sign_in(true, 30, t - 9 * 3_600_000 + i);
+        }
+        let recent_short = b.sign_in(true, 1, t - 3_600_000);
+        b.sign_in(true, 30, t);
+        assert!(
+            b.present(&recent_short, t),
+            "the last used browser was dropped for ending first"
+        );
+        assert!(
+            !b.present(&oldest_long, t),
+            "the longest unused was not the one dropped"
+        );
+    }
+
+    #[test]
+    fn a_long_lifetime_left_unused_makes_room() {
+        let b = bench();
+        let t = now();
+        let longest_unused = b.sign_in(true, 30, t - 10 * 3_600_000);
+        let next = b.sign_in(true, 1, t - 9 * 3_600_000);
+        for i in 0..498 {
+            b.sign_in(true, 1, t - 8 * 3_600_000 + i);
+        }
+        b.sign_in(true, 1, t);
+        assert!(
+            !b.present(&longest_unused, t),
+            "the longest unused stayed because it ends last"
+        );
+        assert!(b.present(&next, t), "a later used browser went");
+    }
+
+    fn record(key: &str, epoch: i64, remember: bool, idle_field: bool, last: i64) -> Value {
+        let mut data = json!({
+            "cookie": {"originalMaxAge": remember.then_some(7 * DAY), "expires": null,
+                "secure": false, "httpOnly": true, "path": "/", "sameSite": "strict"},
+            "authenticated": true, "username": "fixture-admin", "epoch": epoch,
+            "signedInOver": "plain"
+        });
+        if !remember && idle_field {
+            data["idleLifetimeMs"] = json!(7 * DAY);
+        }
+        json!({"key": sha(key), "data": data.to_string(), "expires": last + 7 * DAY})
+    }
+
+    fn open_file(b: &Bench, entries: Vec<Value>) -> Sessions {
+        let runtime = b.auth.0.runtime.lock().unwrap();
+        runtime
+            .files
+            .write_json(
+                "auth/sessions.json",
+                &json!({"version":1,"sessions":entries}),
+            )
+            .unwrap();
+        Sessions::open(&runtime.files, "0".repeat(64))
+    }
+
+    fn not_signed_in(record: Value) -> Value {
+        let mut data: Value = serde_json::from_str(record["data"].as_str().unwrap()).unwrap();
+        data["authenticated"] = json!(false);
+        json!({"key": record["key"], "data": data.to_string(), "expires": record["expires"]})
+    }
+
+    fn used_a_moment_ago(idle_field: bool) -> bool {
+        let b = bench();
+        let t = now();
+        let epoch = b
+            .auth
+            .0
+            .runtime
+            .lock()
+            .unwrap()
+            .files
+            .ensure_epoch()
+            .unwrap();
+        let mut entries = vec![record("old-tab", epoch, false, idle_field, t - 3 * DAY)];
+        for i in 0..499 {
+            entries.push(record(
+                &format!("n{i}"),
+                epoch,
+                false,
+                true,
+                t - 3_600_000 - i,
+            ));
+        }
+        let mut sessions = open_file(&b, entries);
+        let runtime = b.auth.0.runtime.lock().unwrap();
+        let mut session = sessions
+            .read_record(&sha("old-tab"), &b.connection, t)
+            .unwrap();
+        assert!(sessions.touch(&runtime.files, "old-tab", &mut session, t, 7 * DAY));
+        sessions
+            .start(
+                &runtime.files,
+                NewSession {
+                    prior: None,
+                    username: "fixture-admin",
+                    remember: Some(false),
+                    connection: &b.connection,
+                    days: 7,
+                    at: t + 1,
+                },
+            )
+            .unwrap();
+        sessions
+            .read_record(&sha("old-tab"), &b.connection, t + 1)
+            .is_some()
+    }
+
+    #[test]
+    fn a_record_without_a_stored_lifetime_used_a_moment_ago_stays() {
+        assert!(
+            used_a_moment_ago(false),
+            "used a moment ago and still the one that went"
+        );
+    }
+
+    #[test]
+    fn a_record_with_a_stored_lifetime_used_a_moment_ago_stays() {
+        assert!(
+            used_a_moment_ago(true),
+            "used a moment ago and still the one that went"
+        );
+    }
+
+    #[test]
+    fn a_live_like_mix_keeps_every_remembered_browser() {
+        let b = bench();
+        let t = now();
+        let remembered: Vec<String> = (0..32)
+            .map(|i| b.sign_in(true, 7, t - 100_000 + i))
+            .collect();
+        for i in 0..468 {
+            b.sign_in(false, 7, t - 50_000 + i);
+        }
+        for i in 0..40 {
+            b.sign_in(false, 7, t - 1000 + i);
+        }
+        let lost = remembered.iter().filter(|key| !b.present(key, t)).count();
+        assert_eq!(lost, 0, "remembered browsers lost");
+    }
+
+    #[test]
+    fn an_unreadable_record_makes_room_before_a_signed_in_one() {
+        let b = bench();
+        let t = now();
+        let epoch = b
+            .auth
+            .0
+            .runtime
+            .lock()
+            .unwrap()
+            .files
+            .ensure_epoch()
+            .unwrap();
+        let mut entries =
+            vec![json!({"key": sha("broken"), "data": "not json", "expires": t + 30 * DAY})];
+        for i in 0..500 {
+            entries.push(record(
+                &format!("n{i}"),
+                epoch,
+                false,
+                true,
+                t - 3_600_000 - i,
+            ));
+        }
+        let sessions = open_file(&b, entries);
+        assert_eq!(
+            sessions.count_others(None, epoch, t),
+            500,
+            "a readable browser was dropped"
+        );
+    }
+
+    #[cfg(unix)]
+    fn unread_state(b: &Bench) -> Option<std::fs::File> {
+        use std::os::unix::fs::PermissionsExt;
+        let path = b
+            ._home
+            .path()
+            .canonicalize()
+            .unwrap()
+            .join("auth/state.json");
+        std::fs::write(&path, br#"{"version":1,"sessionEpoch":1}"#).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
+        None
+    }
+
+    #[cfg(windows)]
+    fn unread_state(b: &Bench) -> Option<std::fs::File> {
+        use std::os::windows::fs::OpenOptionsExt;
+        let path = b
+            ._home
+            .path()
+            .canonicalize()
+            .unwrap()
+            .join("auth/state.json");
+        std::fs::write(&path, br#"{"version":1,"sessionEpoch":1}"#).unwrap();
+        Some(
+            std::fs::OpenOptions::new()
+                .read(true)
+                .share_mode(0)
+                .open(&path)
+                .unwrap(),
+        )
+    }
+
+    fn full_file_opens_with(readable_epoch: bool) -> (bool, bool, bool) {
+        let b = bench();
+        let t = now();
+        let epoch = b
+            .auth
+            .0
+            .runtime
+            .lock()
+            .unwrap()
+            .files
+            .ensure_epoch()
+            .unwrap();
+        let mut entries = vec![
+            record("ended", epoch - 1, true, true, t - 2000),
+            record("longest-unused", epoch, false, true, t - 1000),
+            record("remembered", epoch, true, true, t - 10),
+        ];
+        for i in 0..498 {
+            entries.push(record(&format!("n{i}"), epoch, false, true, t - 500 + i));
+        }
+        let holding = if readable_epoch {
+            None
+        } else {
+            unread_state(&b)
+        };
+        let sessions = open_file(&b, entries);
+        drop(holding);
+        (
+            sessions
+                .read_record(&sha("ended"), &b.connection, t)
+                .is_some(),
+            sessions
+                .read_record(&sha("remembered"), &b.connection, t)
+                .is_some(),
+            sessions
+                .read_record(&sha("longest-unused"), &b.connection, t)
+                .is_some(),
+        )
+    }
+
+    #[test]
+    fn a_full_list_that_cannot_read_the_epoch_ends_nobody() {
+        let (ended, remembered, longest_unused) = full_file_opens_with(false);
+        assert!(
+            ended,
+            "a browser was counted ended though the epoch could not be read"
+        );
+        assert!(remembered, "a remembered browser was the one that went");
+        assert!(
+            !longest_unused,
+            "the longest unused browser that was not remembered stayed"
+        );
+    }
+
+    #[test]
+    fn a_full_list_that_reads_the_epoch_ends_the_ended_browser_first() {
+        let (ended, remembered, longest_unused) = full_file_opens_with(true);
+        assert!(
+            !ended,
+            "the ended browser stayed while a signed-in one made room"
+        );
+        assert!(remembered, "a remembered browser was the one that went");
+        assert!(
+            longest_unused,
+            "a signed-in browser made room while an ended one stayed"
+        );
+    }
+
+    fn newest_marked_among_500(signed_in: bool) -> (bool, Vec<usize>) {
+        let b = bench();
+        let t = now();
+        let epoch = b
+            .auth
+            .0
+            .runtime
+            .lock()
+            .unwrap()
+            .files
+            .ensure_epoch()
+            .unwrap();
+        let mut entries: Vec<Value> = (0..500usize)
+            .map(|i| record(&format!("n{i}"), epoch, false, true, t - DAY + i as i64))
+            .collect();
+        let marked = record("marked", epoch, false, true, t - 1000);
+        entries.push(if signed_in {
+            marked
+        } else {
+            not_signed_in(marked)
+        });
+        let sessions = open_file(&b, entries);
+        let lost: Vec<usize> = (0..500usize)
+            .filter(|i| {
+                sessions
+                    .read_record(&sha(&format!("n{i}")), &b.connection, t)
+                    .is_none()
+            })
+            .collect();
+        (
+            sessions
+                .read_record(&sha("marked"), &b.connection, t)
+                .is_some(),
+            lost,
+        )
+    }
+
+    #[test]
+    fn a_record_that_is_not_signed_in_goes_before_every_signed_in_one() {
+        let (marked, lost) = newest_marked_among_500(false);
+        assert!(
+            !marked,
+            "a record that is not signed in kept its place and a signed-in browser made room: {lost:?}"
+        );
+        assert!(lost.is_empty(), "a signed-in browser made room: {lost:?}");
+    }
+
+    #[test]
+    fn a_record_that_is_signed_in_keeps_its_place_among_500() {
+        let (marked, lost) = newest_marked_among_500(true);
+        assert!(marked, "the newest signed-in browser was the one that went");
+        assert_eq!(
+            lost,
+            vec![0],
+            "the longest unused browser did not make room: {lost:?}"
         );
     }
 }
