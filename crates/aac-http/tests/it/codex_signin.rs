@@ -326,7 +326,7 @@ async fn dashboard_row(terminal_ended: bool) -> Value {
     }
     let mut row = Value::Null;
     for _ in 0..100 {
-        let answer = world.get("/api/accounts/dashboard").await;
+        let (_, answer) = world.get("/api/accounts/dashboard").await;
         row = answer["accounts"]
             .as_array()
             .into_iter()

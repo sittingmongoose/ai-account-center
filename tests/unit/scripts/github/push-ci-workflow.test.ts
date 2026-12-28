@@ -283,6 +283,7 @@ const macLimited = [
   'cargo test --locked -p aac-agent --lib --no-fail-fast -- signin_session failover::table_tests',
   'cargo test --locked -p aac-agent --test signin_cancel --test antigravity_verb --no-fail-fast',
   'cargo test --locked -p aac-http --lib --no-fail-fast -- lifecycle_jobs signin_callbacks',
+  'cargo test --locked -p aac-files --lib profile_writes:: --no-fail-fast',
   'cargo test --locked -p aac-agent --lib apps:: --no-fail-fast',
   'cargo test --locked -p aac-agent --test apps_update --features parity-fixtures --no-fail-fast',
   'cargo test --locked --manifest-path native/aac-usage/Cargo.toml --no-fail-fast',
@@ -1755,7 +1756,12 @@ describe('the commands each job runs', () => {
       'cargo build --locked -p aac-xtask',
       `cargo test --locked -p aac-store ${testPrograms} --no-fail-fast`,
     ],
-    'windows-agent-tests': [...appUpdates, 'cargo test --locked -p aac-files -p aac-store --doc --no-fail-fast'],
+    'windows-agent-tests': [
+      'cargo test --locked -p aac-agent --lib apps:: --no-fail-fast',
+      'cargo test --locked -p aac-agent --lib signin_session:: --no-fail-fast',
+      'cargo test --locked -p aac-agent --test apps_update --features parity-fixtures --no-fail-fast',
+      'cargo test --locked -p aac-files -p aac-store --doc --no-fail-fast',
+    ],
     'windows-native-tests': [
       `${scanner} --no-run`,
       `${scanner} --no-fail-fast --test agy_paging`,

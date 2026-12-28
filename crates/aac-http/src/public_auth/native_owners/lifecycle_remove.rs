@@ -83,6 +83,14 @@ fn remove_effects(source: &Source, computer: &str) -> Vec<String> {
             "No stored key is deleted.".to_owned(),
         ];
     }
+    if source.provider == "antigravity" && matches!(source.credential, Credential::Discover) {
+        return vec![
+            format!(
+                "Every Antigravity account found on {computer} that no saved copy holds leaves the page."
+            ),
+            format!("No Antigravity sign-in on {computer} is changed or deleted."),
+        ];
+    }
     vec![
         "The account is no longer read by the dashboard.".to_owned(),
         format!("Its sign-in on {computer} is not changed."),
@@ -1370,6 +1378,41 @@ mod tests {
                 "The account is no longer read by the dashboard.",
                 "Its sign-in on Ubuntu is not changed.",
             ]
+        );
+    }
+    #[test]
+    fn r3_s3_fault_the_review_of_agys_row_says_the_other_accounts_go_too() {
+        let said = remove_effects(&source("antigravity", Credential::Discover), "Ubuntu");
+        assert_ne!(
+            said,
+            remove_effects(&source("zai", Credential::Discover), "Ubuntu"),
+            "R3 S3: the review speaks of one account only: {said:?}"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn r3_s3_what_removing_agys_row_leaves_in_the_list() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let (native, _jobs) = start_native(&root).await;
+        let entry = source("antigravity", Credential::Discover);
+        let (writer, _) = super::claim_registry_async(&root, &native.owners)
+            .await
+            .unwrap();
+        super::save_registry(&writer, std::slice::from_ref(&entry)).unwrap();
+        drop(writer);
+        remove(&native, &entry).await.unwrap();
+        let sources::Sources::V2(entries) = sources::read_registry(&root).unwrap() else {
+            panic!("v2 registry");
+        };
+        assert!(
+            entries.is_empty(),
+            "the entry every T3 account's row is built from is gone: {entries:?}"
         );
     }
     #[tokio::test(flavor = "multi_thread")]

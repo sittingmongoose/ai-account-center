@@ -31,6 +31,89 @@ pub fn is_dead(pid: u32) -> bool {
     false
 }
 
+/// The programs whose process group is `pgid`, where `/proc` lists them. `None` on a computer
+/// that cannot list processes, so a caller never takes an empty answer for proof.
+#[cfg(target_os = "linux")]
+pub fn group_members(pgid: u32) -> Option<Vec<u32>> {
+    let mut members = Vec::new();
+    for entry in std::fs::read_dir("/proc").ok()?.flatten() {
+        let Some(pid) = entry
+            .file_name()
+            .to_str()
+            .and_then(|name| name.parse().ok())
+        else {
+            continue;
+        };
+        let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else {
+            continue;
+        };
+        let Some((_, rest)) = stat.rsplit_once(')') else {
+            continue;
+        };
+        let mut fields = rest.split_whitespace();
+        let _state = fields.next();
+        let _parent = fields.next();
+        let Some(group) = fields.next().and_then(|field| field.parse::<u32>().ok()) else {
+            continue;
+        };
+        let ended = rest
+            .split_whitespace()
+            .next()
+            .is_some_and(|state| matches!(state, "Z" | "X" | "x"));
+        if group == pgid && !ended {
+            members.push(pid);
+        }
+    }
+    Some(members)
+}
+
+/// The same list where the platform keeps no `/proc`: no programs can be proven.
+#[cfg(not(target_os = "linux"))]
+pub fn group_members(_pgid: u32) -> Option<Vec<u32>> {
+    None
+}
+
+/// Whether this program names, in its own environment or its own command line, a path below `root`
+/// whose last part ends with `-job`: the home a sign-in of this job was staged in, such as
+/// `agy-signin/<account>-<job>`, `codex-signin/<account>-<job>` or
+/// `codex-instances/.staging-<job>`. Another job's home in the same folder does not count.
+/// False where the platform keeps no `/proc`.
+#[cfg(target_os = "linux")]
+pub fn names_home_of(pid: u32, root: &std::path::Path, job: &str) -> bool {
+    if job.is_empty() {
+        return false;
+    }
+    let suffix = format!("-{job}");
+    let names = |file: &str| {
+        std::fs::read(format!("/proc/{pid}/{file}"))
+            .unwrap_or_default()
+            .split(|byte| *byte == 0)
+            .filter_map(|part| std::str::from_utf8(part).ok())
+            .any(|part| {
+                let value = part.split_once('=').map_or(part, |(_, value)| value);
+                [value, part].iter().any(|named| {
+                    std::path::Path::new(named)
+                        .strip_prefix(root)
+                        .is_ok_and(|below| {
+                            below.components().any(|component| {
+                                component
+                                    .as_os_str()
+                                    .to_str()
+                                    .is_some_and(|name| name.ends_with(suffix.as_str()))
+                            })
+                        })
+                })
+            })
+    };
+    names("environ") || names("cmdline")
+}
+
+/// The same question where the platform keeps no `/proc`: nothing can be proven.
+#[cfg(not(target_os = "linux"))]
+pub fn names_home_of(_pid: u32, _root: &std::path::Path, _job: &str) -> bool {
+    false
+}
+
 #[cfg(test)]
 pub(crate) type BootSource = fn() -> Option<(String, u64)>;
 
@@ -420,6 +503,39 @@ fn boot_ms() -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn own_group() -> u32 {
+        let stat = std::fs::read_to_string("/proc/self/stat").expect("this program's stat");
+        let rest = stat.rsplit_once(')').expect("a command name").1;
+        let mut fields = rest.split_whitespace();
+        let _state = fields.next();
+        let _parent = fields.next();
+        fields
+            .next()
+            .and_then(|field| field.parse::<u32>().ok())
+            .expect("this program's group")
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn r3_m6_fault_a_program_that_ended_is_no_group_member() {
+        let group = own_group();
+        let mut child = std::process::Command::new("true")
+            .spawn()
+            .expect("a program that ends at once");
+        let ended = child.id();
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let members = group_members(group).expect("this computer lists its programs");
+        let _ = child.wait();
+        assert!(
+            members.contains(&std::process::id()),
+            "the living program of this group is a member: {members:?}"
+        );
+        assert!(
+            !members.contains(&ended),
+            "R3 M6: a program that has ended is still a group member, so a sign-in's group is never ended: {members:?}"
+        );
+    }
 
     #[test]
     fn machine_identities_normalize_to_lowercase_digits_and_refuse_placeholders() {

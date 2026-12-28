@@ -23,12 +23,14 @@ const KEPT: [&str; 7] = [
 const READ: [&str; 4] = ["sampledAt", "fetchedAt", "windows", "quotaMethod"];
 
 pub(super) struct Account {
-    email: String,
-    identity: Value,
-    quota_key: String,
+    pub(super) email: String,
+    pub(super) identity: Value,
+    pub(super) quota_key: String,
 }
 
-fn accounts(root: &Path) -> BTreeMap<String, Account> {
+/// The accounts the saved copies hold, as the page takes them: `companions.antigravity` and
+/// the Antigravity profile registry are one list, so a row is built from the same names here.
+pub(super) fn accounts(root: &Path) -> BTreeMap<String, Account> {
     listed(root)
         .known()
         .unwrap_or_default()
@@ -690,6 +692,22 @@ pub(super) mod tests {
             assert_eq!(row["status"], status, "{row}");
             assert!(computers.calls().is_empty(), "{status}");
         }
+    }
+
+    #[tokio::test]
+    async fn a_row_that_says_sign_in_again_is_not_read_from_the_computer_a_second_time() {
+        let (_dir, root) = fixture_root();
+        let computers = Computers::new(
+            &root,
+            signed_in(identity_key(EMAIL, SUBJECT), now_ms(), 37.0),
+        );
+        let first = computers.shown(quota_row("needs_sign_in", None, 0.0)).await;
+        let second = computers.shown(first.clone()).await;
+        assert_eq!(second["status"], "needs_sign_in", "{second}");
+        assert!(
+            computers.calls().is_empty(),
+            "the second reading starts agy nowhere: {second}"
+        );
     }
 
     #[tokio::test]

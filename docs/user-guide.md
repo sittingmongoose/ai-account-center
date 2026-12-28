@@ -133,20 +133,51 @@ or marked "coming" where the server has no flow or route yet.
 | Kimi Code, Z.ai, OpenCode Go, Mistral Vibe | API key in a masked field; only its last 4 are shown afterwards | Replace key | Deletes the stored key |
 | Qwen | Guided browser-extension sign-in on Windows | Guided sign-in, Re-check | With confirmation |
 
-Antigravity add and sign in again run `agy login --no-browser` on the computer
-that keeps the login: the computer the row names when its reading comes from
-there, else the Linux `ubuntu` computer, which can be the dashboard computer
-itself. The panel shows Google's sign-in page and you paste back the code Google
-gives you. The sign-in is staged in a private temporary home and put in place
-only after Google confirms which account it is. Sign in again refuses another
-account and changes nothing. For the same account it replaces the login the row
-reads on that computer (T3's own first, then a saved profile copy), and the
-computer's own `agy` login when that is the same account; the dashboard then
-saves its own copy. When the row reads a login that belongs to another tool on
-that computer, the panel says that tool keeps its old login until you sign in
-there. An added account is saved as a new profile. That computer
-needs `agy` and a current AAC agent, and the page says so when either is missing
-or the computer cannot be reached.
+Antigravity's **Sign in again** and **Add** start `agy login --no-browser` on
+the computer that keeps the login: the one the row names when its numbers come
+from there, otherwise the Linux `ubuntu` computer, which can be the dashboard
+itself. AAC reads that computer's own `agy` login too, and T3's login, a saved
+copy and `agy`'s own login are one account, never three: an account appears only
+after Google says which account a login belongs to, and a login Google cannot
+place is shown as that instead of guessed. What AAC reads on that computer is
+what the row's numbers show. The login `agy` itself holds keeps the row that the
+Antigravity account for that computer gives it; every further account the
+listing shows that no saved copy holds gets a row of its own, with the address
+Google confirmed, the computer and the numbers. An account a saved copy already
+holds never gets a second row, and when the program cannot read what a saved
+copy holds, the accounts it might hold are left out rather than guessed. Such a
+row has no Sign in again, no Remove and no name of its own: **Add** on the page
+saves the account here, and from then on its saved row is the one to manage. The
+dashboard keeps an Antigravity entry for each computer in its own list of
+accounts; when that list has no entry for the computer and no copy stands beside
+it, the row stays and says a sign-in is missing, so nothing else on the page
+takes that computer away. Removing that entry is the one thing that does: every
+Antigravity account found on that computer that no saved copy holds leaves the
+page, and no sign-in is changed. Those rows come back only when Antigravity is
+set up again for that computer.
+
+A login that `agy` reports as signed out, that Google refuses outright, or that
+Google says belongs to another account, is asked about again only after ten
+minutes or once its file has changed, so a dead login does not hold up the
+numbers of that computer. A login Google could not answer at all, because `agy`
+stopped responding, because Google could not be reached, or because something
+else went wrong, is asked about again on the next read, and that read can take
+up to 9 seconds. Clicking **Sign in again** while an earlier sign-in is still
+being cleaned up is accepted and waits behind that clean-up; the waiting one can
+be cancelled before it starts anything. While a sign-in is clearly running, a
+second one of the same account is refused. A record left by a crash cannot be
+told apart from a live one; it blocks nothing, so a second sign-in of the same
+account may start beside it, and the record says so. The panel shows Google's
+sign-in page and you paste back the code Google gives you. The sign-in waits in
+a private temporary folder and is put in place only after Google confirms which
+account it is. **Sign in again** refuses another account and changes nothing.
+For the same account it replaces the login the row reads on that computer (T3's
+own first, then a saved copy), and the computer's own `agy` login when that is
+the same account; the dashboard then saves its own copy. When the row reads a
+login that belongs to another tool on that computer, the panel says that tool
+keeps its old login until you sign in there. **Add** saves the account as a new
+profile. That computer needs `agy` and a current AAC agent, and the page says so
+when either is missing or the computer cannot be reached.
 
 Cancel stops a Codex, Muse or Antigravity sign-in until it changes a login.
 From then on the sign-in finishes and reports what really happened, also when its
@@ -532,16 +563,46 @@ dashboard's user needs that alias to be reachable without a prompt.
 
 ## Antigravity on Ubuntu
 
-`ai-account-center antigravity signin <profile>` adds or signs in again a saved
-profile of the Antigravity CLI (`agy`) on the Linux dashboard computer.
 Antigravity limits are read only through `agy usage`, run by the AAC agent on
-the dashboard computer; AI Account Center never calls Google's internal
+the dashboard computer. AI Account Center never calls Google's internal
 Antigravity APIs, and the Antigravity plan text, Google AI credits and project
-fields are no longer shown anywhere. Sign-in health comes from the local token
-file and the `agy usage` result. AI Account Center does not switch the live
-login: when you re-sign a saved profile, the live login is renewed in place if
-it is the same account. Account switching and the managed Antigravity runtime
-were removed (see [activation (retired)](activate-in-place.md)).
+fields are no longer shown anywhere.
+
+### See an account
+
+Home shows one row for each saved Antigravity profile and one for the live
+login, with the 5-hour window when the account has one and the weekly window
+otherwise. The live login on Ubuntu is marked Active.
+
+### Sign in again
+
+**Sign in again** starts `agy login --no-browser` on the computer that keeps
+that row's login. The account must be the one the row names; another account is
+refused and nothing is saved over it. When the live login is that same account,
+it is renewed in place.
+
+### Add another account
+
+**Add** starts the same sign-in for a new saved profile. A copy is kept only for
+an account confirmed moments before the save.
+
+### Remove one
+
+Deleting a saved profile deletes its saved login, with no trash. The live login
+cannot be removed from the page.
+
+### A row that cannot be read
+
+A login `agy` reports as signed out, or on a plan without quota, is shown as
+that, and the old reading is dropped rather than shown as current. When
+Antigravity's own login on Ubuntu cannot be read and no saved copy stands in,
+the entry's row stays beside the other accounts, so that you can see something
+could not be read. A saved copy stands in only while its reading is fresh.
+
+On the dashboard computer,
+`ai-account-center antigravity signin <profile>` does the same work. It accepts
+the login `agy` 1.6.4 writes and confirms the account through the step the page
+uses, so it needs no `id_token` in the file.
 
 ## Platforms
 

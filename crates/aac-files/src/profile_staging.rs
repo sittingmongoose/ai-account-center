@@ -5,6 +5,7 @@ use super::{
         create_file_at, create_private_dir_at, create_private_dir_at_with, ensure_owned_child_dir,
         file_key, open_leaf, open_owned_child_dir, open_owned_dir, owned_directory,
     },
+    read::{self, Ancestors, Mode, Owner, ReadPolicy},
     require_absolute,
 };
 #[cfg(unix)]
@@ -127,6 +128,9 @@ fn sweep_where(
 
 const SIGNIN_STALE: Duration = Duration::from_secs(30 * 60);
 
+const STAGED_CREDENTIAL: [&str; 3] = [".gemini", "antigravity-cli", "antigravity-oauth-token"];
+const STAGED_CREDENTIAL_CAP: u64 = 16_384;
+
 /// Which tool signs in; each keeps its homes in a folder of its own under the AAC root.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SignInTool {
@@ -165,6 +169,11 @@ fn signin_leaf(account: &str, job: &str) -> io::Result<String> {
     Ok(name)
 }
 
+/// The folder this root stages `tool` sign-in homes under: `<root>/<tool folder>`.
+pub fn staging_folder(root: &Path, tool: SignInTool) -> PathBuf {
+    root.join(tool.folder())
+}
+
 /// The private home one sign-in job writes into on the computer that keeps the account's login:
 /// `<root>/<tool folder>/<account>-<job>`.
 pub fn signin_path(root: &Path, tool: SignInTool, account: &str, job: &str) -> io::Result<PathBuf> {
@@ -188,6 +197,27 @@ pub fn prepare_signin(
     let parent_dir = ensure_owned_child_dir(&root_dir, tool.folder(), false)?;
     create_private_dir_at(&parent_dir, signin_leaf(account, job)?)?;
     Ok(path)
+}
+
+/// Whether this account's sign-in marker was claimed by this very process, which means its own
+/// clean-up is still going. A marker of any other process is somebody else's sign-in.
+pub fn antigravity_marker_of_this_process(root: &Path, name: &str) -> bool {
+    let file = format!("{name}.running");
+    if !marker_name(&file) {
+        return false;
+    }
+    let Ok(bytes) = super::read_bounded(&root.join("antigravity-signin").join(&file), 512) else {
+        return false;
+    };
+    let Ok(serde_json::Value::Object(held)) = serde_json::from_slice(&bytes) else {
+        return false;
+    };
+    let mine = std::process::id();
+    let Some(start) = super::profile_writes::process_start_ticks(mine) else {
+        return false;
+    };
+    held.get("pid").and_then(serde_json::Value::as_u64) == Some(u64::from(mine))
+        && held.get("processStart").and_then(serde_json::Value::as_str) == Some(start.as_str())
 }
 
 /// Removes that home; a home already removed by the sign-in itself is fine.
@@ -215,6 +245,34 @@ pub fn sweep_signins(
     sweep_where(&root.join(tool.folder()), signin_name, |name, modified| {
         account.is_some_and(|account| name.starts_with(account)) || modified <= cutoff
     })
+}
+
+/// The credential every staged sign-in home of this tool holds, in no order, and whether one of
+/// them could not be read yet: a home without its credential and a damaged one alike, so a reader
+/// never decides a sign-in's answer is the answer of a login that is gone.
+pub fn staged_credentials(root: &Path, tool: SignInTool) -> (Vec<Vec<u8>>, bool) {
+    let Ok(entries) = fs::read_dir(staging_folder(root, tool)) else {
+        return (Vec::new(), false);
+    };
+    let mut found = Vec::new();
+    let mut unreadable = false;
+    for entry in entries.flatten() {
+        if !entry.file_name().to_str().is_some_and(signin_name) {
+            continue;
+        }
+        let file = STAGED_CREDENTIAL
+            .iter()
+            .fold(entry.path(), |path, part| path.join(part));
+        let policy = ReadPolicy::capped(STAGED_CREDENTIAL_CAP)
+            .mode(Mode::Private)
+            .owner(Owner::Mine)
+            .ancestors(Ancestors::NoLinkBelow(root));
+        match read::read(&file, &policy) {
+            read::Read::Bytes(bytes, _) => found.push(bytes),
+            _ => unreadable = true,
+        }
+    }
+    (found, unreadable)
 }
 
 fn antigravity_name(name: &str) -> bool {

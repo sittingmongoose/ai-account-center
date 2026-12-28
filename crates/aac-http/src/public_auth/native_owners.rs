@@ -930,7 +930,11 @@ impl NativeOwners {
         };
         native.start_login_activity(&mut jobs);
         if native.lifecycle_jobs.is_some() {
-            tokio::spawn(lifecycle_jobs::discard_ended_signins(native.clone()));
+            let discarding = native.clone();
+            tokio::spawn(async move {
+                lifecycle_jobs::discard_ended_signins(discarding).await;
+                println!("aac-http ended sign-ins settled");
+            });
         }
         Ok((native, jobs))
     }
