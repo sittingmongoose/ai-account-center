@@ -480,6 +480,49 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_claim_is_let_through_to_the_agent_with_less_time_than_the_page_gives_its_send() {
+        assert_ne!(refusal(&AGY_CLAIM).await, Some("shape"));
+        assert!(AGY_CLAIM.deadline_ms < 24_000);
+        assert!(AGY_BANKED.deadline_ms < 36_000);
+    }
+
+    #[tokio::test]
+    async fn the_front_door_takes_a_list_request_and_never_a_claim() {
+        let answered = async |verb: &Verb| {
+            let dir = aac_test_support::tempfile::tempdir().expect("root");
+            let agents = Arc::new(Agents::new(dir.path().to_path_buf()).with_fixture_registry());
+            let bytes = call_bytes("ubuntu", None, &json!({}), 15_000, 4_096).expect("call");
+            let reply = Arc::new(Collection::default())
+                .read(agents, verb.name, &bytes)
+                .await;
+            let bytes = axum::body::to_bytes(reply.into_body(), 4_096)
+                .await
+                .expect("reply");
+            String::from_utf8_lossy(&bytes).contains("\"shape\"")
+        };
+        assert!(answered(&AGY_CLAIM).await);
+        assert!(!answered(&AGY_BANKED).await);
+    }
+
+    #[tokio::test]
+    async fn a_request_of_its_own_never_joins_one_already_on_its_way() {
+        let dir = aac_test_support::tempfile::tempdir().expect("root");
+        let agents = Arc::new(Agents::new(dir.path().to_path_buf()).with_fixture_registry());
+        let collection = Arc::new(Collection::default());
+        let args = json!({});
+        let shared = || collection.read_value(agents.clone(), "ubuntu", None, &AGY_BANKED, &args);
+        let alone =
+            || collection.read_value_alone(agents.clone(), "ubuntu", None, &AGY_BANKED, &args);
+        let on_their_way = async {
+            tokio::task::yield_now().await;
+            collection.pending.lock().expect("pending").len()
+        };
+        let (_, _, _, _, waiting) =
+            tokio::join!(shared(), shared(), alone(), alone(), on_their_way);
+        assert_eq!(waiting, 3);
+    }
+
+    #[tokio::test]
     async fn r1agb_1b_the_usage_request_is_let_through_to_the_agent() {
         assert_ne!(refusal(&AGY_USAGE).await, Some("shape"));
     }

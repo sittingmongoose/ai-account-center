@@ -987,6 +987,7 @@ mod tests {
     fn the_verb_answer_keeps_no_address_and_no_server_words() {
         let answer = reply(BankedOutcome::Ok {
             resets: vec![one()],
+            windows: Vec::new(),
             read_at_ms: 7,
         });
         let text = answer.to_string();

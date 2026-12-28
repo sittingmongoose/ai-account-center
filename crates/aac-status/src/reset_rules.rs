@@ -21,6 +21,9 @@ pub trait Rules: Sync {
     fn unspent(&self, _before: &Snapshot, _g: &Grant, _after: &Snapshot, _since_send_ms: i64) -> bool {
         false
     }
+    fn gone(&self, _g: &Grant, _after: &Snapshot, _since_send_ms: i64) -> bool {
+        false
+    }
 }
 
 pub fn claude_blocked(kind: &str, clears: &[String], window: impl Fn(&str) -> Option<f64>) -> Option<&'static str> {

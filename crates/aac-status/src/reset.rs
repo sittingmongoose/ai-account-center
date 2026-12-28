@@ -1322,6 +1322,9 @@ impl Store {
         if let Some(at) = details["weeklyResetAtMs"].as_i64() {
             receipt["weeklyResetAtMs"] = json!(at);
         }
+        if details["answerLost"] == json!(true) {
+            receipt["answerLost"] = json!(true);
+        }
         if !unobserved.is_empty() {
             receipt["unobservedWindows"] = json!(unobserved);
         }
@@ -1417,17 +1420,38 @@ impl Store {
         };
         let verified = matches!(outcome, Outcome::Reset | Outcome::Ambiguous | Outcome::PriorSuccess)
             && after.is_some_and(|a| verify(&before, &g, a, now, provider_said_spent));
-        let unspent = matches!(outcome, Outcome::Ambiguous)
-            && !provider_said_spent
-            && sent_at.zip(after).is_some_and(|(sent, a)| {
-                newer_snapshot(&before, a, now)
-                    && rules(&before.identity.provider)
-                        .is_some_and(|r| r.unspent(&before, &g, a, a.observed_at_ms.saturating_sub(sent)))
-            });
+        let lost_since = |a: &Snapshot| {
+            sent_at
+                .filter(|_| matches!(outcome, Outcome::Ambiguous) && !provider_said_spent)
+                .filter(|_| newer_snapshot(&before, a, now))
+                .map(|sent| a.observed_at_ms.saturating_sub(sent))
+        };
+        let unspent = after.is_some_and(|a| {
+            lost_since(a)
+                .zip(rules(&before.identity.provider))
+                .is_some_and(|(since, r)| r.unspent(&before, &g, a, since))
+        });
+        let gone_now = after
+            .filter(|a| {
+                lost_since(a)
+                    .zip(rules(&before.identity.provider))
+                    .is_some_and(|(since, r)| r.gone(&g, a, since))
+            })
+            .and_then(|a| Some((a.read_ticket.as_ref()?.order()?, a.observed_at_ms)));
+        let gone_before = match gone_now {
+            Some((order, _)) => Self::gone_before(&tx, attempt, order)?,
+            None => None,
+        };
         let (result, pending) = if verified {
             ("claimed", false)
         } else if unspent {
             ("not-applied", false)
+        } else if let Some(gone_at) = gone_before {
+            if g.expires_at_ms.is_some_and(|expiry| expiry <= gone_at) {
+                ("no-credit", false)
+            } else {
+                ("already-used", false)
+            }
         } else {
             match outcome {
                 Outcome::Reset | Outcome::Ambiguous => ("claimed-unconfirmed", true),
@@ -1460,6 +1484,13 @@ impl Store {
         }
         Self::audit(&tx, now, account, "verification", attempt, result, {
             let mut details = json!({"provider":before.identity.provider,"kind":g.kind,"grantHash":hash(g.id.as_deref().unwrap_or("")),"idempotencyHash":hash(attempt),"providerSuccess":provider_success,"providerOutcome":outcome.word(),"verified":verified,"beforeCount":g.left,"afterCount":after.and_then(|a|a.grants.iter().find(|n|n.id==g.id).map(|n|n.left)),"beforeWindows":before.windows,"afterWindows":after.map(|a|&a.windows)});
+            if let Some((order, at)) = gone_now {
+                details["goneOrder"] = json!(order);
+                details["goneAtMs"] = json!(at);
+            }
+            if gone_before.is_some() {
+                details["answerLost"] = json!(true);
+            }
             if verified
                 && before.identity.provider == "zai"
                 && let Some(at) = after.and_then(|a| a.weekly_reset_at_ms)
@@ -1476,6 +1507,18 @@ impl Store {
         let response = Self::committed_result(&tx, account, attempt)?;
         sql(tx.commit())?;
         Ok(response)
+    }
+    fn gone_before(tx: &Connection, attempt: &str, order: i64) -> Result<Option<i64>> {
+        let mut rows =
+            sql(tx.prepare("SELECT details FROM history WHERE event='verification' AND target_hash=? ORDER BY seq"))?;
+        let stored = sql(rows.query_map([hash(attempt)], |r| r.get::<_, String>(0)))?;
+        for details in stored {
+            let details: Value = serde_json::from_str(&sql(details)?).map_err(|_| "shape")?;
+            if details["goneOrder"].as_i64().is_some_and(|earlier| earlier < order) {
+                return Ok(details["goneAtMs"].as_i64());
+            }
+        }
+        Ok(None)
     }
     pub fn pending(&self, account: &str, now: i64) -> Result<Value> {
         let tx = sql(rusqlite::Transaction::new_unchecked(

@@ -281,10 +281,10 @@ impl Producer {
             let identity = json!({"kind": KIND, "key": quota_key});
             let key = identity_key(&self.root, banked::PROVIDER, &identity);
             let mut slot = banked::carried(self.saved_observation(&key).await.as_ref());
-            if let Some(noted) = self.noted_list(&quota_key).await
-                && banked::newer(&noted, slot.as_ref())
+            if let Some(read) = self.page_list(&quota_key).await
+                && banked::newer(&read, slot.as_ref())
             {
-                self.keep_banked(&quota_key, noted, now).await;
+                self.keep_banked(&quota_key, read, now).await;
                 slot = banked::carried(self.saved_observation(&key).await.as_ref());
             }
             if !banked::due_at(slot.as_ref(), now) {
@@ -304,11 +304,11 @@ impl Producer {
         }
     }
 
-    /// The list a claim of this account read for itself since the last round.
-    async fn noted_list(&self, quota_key: &str) -> Option<banked::Read> {
+    /// The list the resets page read of this account since the last round.
+    async fn page_list(&self, quota_key: &str) -> Option<banked::Read> {
         let (root, asked) = (self.root.clone(), quota_key.to_owned());
         let answer = tokio::task::spawn_blocking(move || {
-            crate::antigravity_host::Host::shared(&root)?.take_noted(&asked)
+            crate::antigravity_host::Host::shared(&root)?.list_for_the_row(&asked)
         })
         .await
         .ok()??;
@@ -516,7 +516,7 @@ pub(super) mod tests {
         saved_login(PROFILE, EMAIL, SUBJECT)
     }
 
-    pub(in crate::account_usage::producer) fn saved_login(
+    pub(crate) fn saved_login(
         profile: &str,
         email: &str,
         subject: &str,
@@ -992,6 +992,40 @@ pub(super) mod tests {
                 .filter(|window| window["key"] == "banked_resets")
                 .count()
         })
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn the_list_the_page_read_reaches_the_row_without_a_read_of_its_own() {
+        let first = now_ms() - 120_000;
+        let listing = Listing::new(first);
+        listing
+            .round(quota_row("ok", Some(&iso(first)), 12.0), first)
+            .await;
+        assert_eq!(listing.asked(), 1);
+        let host = crate::antigravity_host::Host::shared(&listing.root).expect("host");
+        let login = host.login(PROFILE).expect("login");
+        let read = |at: i64, left: u64| {
+            json!({"status": "ok", "readAtMs": at, "windows": [],
+                   "resets": [{"resetId": "one", "remaining": left, "claimable": true, "buckets": []}]})
+        };
+        let mut left = Vec::new();
+        for (minute, at, count) in [(1, first + 30_000, 1), (2, first - 30_000, 9)] {
+            host.keep_list(&login, read(at, count), at);
+            let now = first + minute * 60_000;
+            for later in [0, 1] {
+                let shown = listing
+                    .round(quota_row("ok", Some(&iso(now + later)), 12.0), now + later)
+                    .await;
+                left.push(shown["windows"][1]["remaining"].clone());
+            }
+        }
+        assert_eq!(
+            left,
+            [2, 1, 1, 1],
+            "a newer list is taken, an older one is not"
+        );
+        assert_eq!(listing.asked(), 1);
     }
 
     #[cfg(target_os = "linux")]

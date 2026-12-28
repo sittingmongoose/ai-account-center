@@ -73,9 +73,17 @@ pub struct Host {
     agents: Arc<crate::agent_transport::Agents>,
     collection: Arc<crate::collection::Collection>,
     state: Mutex<State>,
-    noted: Mutex<HashMap<String, Value>>,
+    lists: Mutex<HashMap<String, KeptList>>,
     #[cfg(test)]
     panic_reads: std::sync::atomic::AtomicBool,
+}
+
+/// The newest list the resets page read of one account, and when.
+struct KeptList {
+    fingerprint: String,
+    answer: Value,
+    observed_at_ms: i64,
+    for_the_row: bool,
 }
 
 /// One saved login as it lies on disk now, with its own words for the page.
@@ -101,7 +109,7 @@ impl Host {
                 service: QuotaService::default(),
                 cooldowns: Cooldowns::default(),
             }),
-            noted: Mutex::default(),
+            lists: Mutex::default(),
             #[cfg(test)]
             panic_reads: std::sync::atomic::AtomicBool::new(false),
         }
@@ -157,20 +165,48 @@ impl Host {
         )
     }
 
-    /// Leave a list the claim just read for the account's row, so the row needs no read of its own.
-    pub(crate) fn note_list(&self, identity_key: &str, answer: Value) {
-        self.noted
+    fn lists(&self) -> std::sync::MutexGuard<'_, HashMap<String, KeptList>> {
+        self.lists
             .lock()
             .unwrap_or_else(|poison| poison.into_inner())
-            .insert(identity_key.to_owned(), answer);
     }
 
-    /// Take the list the claim left for an account's row.
-    pub(crate) fn take_noted(&self, identity_key: &str) -> Option<Value> {
-        self.noted
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner())
-            .remove(identity_key)
+    /// Keep a list the resets page just read: for the account's row, which then needs no read of
+    /// its own, and for the page itself when it is opened again at once.
+    pub(crate) fn keep_list(&self, login: &Login, answer: Value, observed_at_ms: i64) {
+        self.lists().insert(
+            login.identity_key.clone(),
+            KeptList {
+                fingerprint: login.fingerprint.clone(),
+                answer,
+                observed_at_ms,
+                for_the_row: true,
+            },
+        );
+    }
+
+    /// The list this very login was read with no longer ago than `max_age_ms`, and when.
+    pub(crate) fn recent_list(
+        &self,
+        login: &Login,
+        now_ms: i64,
+        max_age_ms: i64,
+    ) -> Option<(Value, i64)> {
+        self.lists()
+            .get(&login.identity_key)
+            .filter(|kept| kept.fingerprint == login.fingerprint)
+            .filter(|kept| (0..=max_age_ms).contains(&(now_ms - kept.observed_at_ms)))
+            .map(|kept| (kept.answer.clone(), kept.observed_at_ms))
+    }
+
+    /// The list the resets page read since the account's row last took one.
+    pub(crate) fn list_for_the_row(&self, identity_key: &str) -> Option<Value> {
+        let mut lists = self.lists();
+        let kept = lists
+            .get_mut(identity_key)
+            .filter(|kept| kept.for_the_row)?;
+        kept.for_the_row = false;
+        Some(kept.answer.clone())
     }
 
     #[cfg(test)]
@@ -456,7 +492,8 @@ pub(crate) mod tests {
     }
 
     /// A computer whose agent is a program of the test's own: it notes each list it is asked for,
-    /// then answers with the list the test last gave it. The `silent` account's request gets no answer
+    /// then answers with the list the test last gave it. A claim is noted with its whole request
+    /// and answered as the test said; the list the test named takes the place of the old one. The `silent` account's request gets no answer
     /// for five seconds.
     #[cfg(target_os = "linux")]
     pub(crate) struct ListingAgent {
@@ -475,7 +512,16 @@ if [ "$1" = '--version' ]; then
   exit 0
 fi
 read -r request
-case "$request" in *'"verb":"agy-banked"'*) ;; *) exit 1 ;; esac
+case "$request" in
+  *'"verb":"agy-banked"'*) ;;
+  *'"verb":"agy-banked-claim"'*)
+    printf '%s\n' "$request" >> '{notes}/claims'
+    [ -f '{notes}/claimed' ] || exit 1
+    cp '{notes}/after' '{notes}/answer'
+    printf '{{"type":"result","protocol":1,"id":"native-account-usage","value":%s}}\n' "$(cat '{notes}/claimed')"
+    exit 0 ;;
+  *) exit 1 ;;
+esac
 printf x >> '{notes}/asked'
 case "$request" in *'"profileId":"{silent}"'*) exec sleep 5 ;; esac
 printf '{{"type":"result","protocol":1,"id":"native-account-usage","value":%s}}\n' "$(cat '{notes}/answer')"
@@ -495,6 +541,24 @@ printf '{{"type":"result","protocol":1,"id":"native-account-usage","value":%s}}\
                 &self.notes.path().join("answer"),
                 answer.to_string().as_bytes(),
             );
+        }
+
+        pub(crate) fn takes_the_claim(&self, answer: &Value, list_after: &Value) {
+            for (name, value) in [("claimed", answer), ("after", list_after)] {
+                write_file(&self.notes.path().join(name), value.to_string().as_bytes());
+            }
+        }
+
+        pub(crate) fn loses_the_claim(&self) {
+            let _ = std::fs::remove_file(self.notes.path().join("claimed"));
+        }
+
+        pub(crate) fn claims(&self) -> Vec<Value> {
+            std::fs::read_to_string(self.notes.path().join("claims"))
+                .unwrap_or_default()
+                .lines()
+                .map(|line| serde_json::from_str(line).expect("request"))
+                .collect()
         }
 
         pub(crate) fn asked(&self) -> usize {

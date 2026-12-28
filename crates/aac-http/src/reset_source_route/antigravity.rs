@@ -9,6 +9,7 @@ use std::sync::Arc;
 
 pub(super) const PREFIX: &str = "antigravity:profile:";
 const NO_LOGIN: &str = "credential-host-unavailable";
+const PAGE_REUSE_MS: i64 = 29_000;
 const UNAVAILABLE: &str = "inventory-unavailable";
 
 pub(super) fn resolve(account: &str) -> Res<Target> {
@@ -45,23 +46,33 @@ fn refills(reset: &Value, limits: &[Value]) -> String {
     aac_views::home::details::banked_refills(&reset["buckets"], limits).unwrap_or_default()
 }
 
-pub(super) fn read(ctx: &SourceContext, db: &Path, account: &str, profile: &str) -> Res<Value> {
-    let ((host, login), ticket) = Store::open(db)?.capture_identity_read(account, || {
-        let (host, login) = held(ctx, profile)?;
-        let identity = identity(&login);
-        Ok(((host, login), identity))
-    })?;
+fn ask(host: &Host, login: &Login, profile: &str) -> Res<(Value, i64)> {
     let observed_at_ms = now_ms()?;
     let answer = host
-        .ask_alone(&AGY_BANKED, &login, json!({}))
+        .ask_alone(&AGY_BANKED, login, json!({}))
         .map_err(|reason| match reason {
             "busy" => "already-running",
             "unavailable" | "unsupported" => NO_LOGIN,
             _ => UNAVAILABLE,
         })?;
-    if host.login(profile).ok_or(NO_LOGIN)? != login {
+    if host.login(profile).ok_or(NO_LOGIN)? != *login {
         return Err("identity-changed");
     }
+    Ok((answer, observed_at_ms))
+}
+
+fn snapshot_of(
+    db: &Path,
+    account: &str,
+    (ctx, profile): (&SourceContext, &str),
+    list: impl FnOnce(&Host, &Login) -> Res<(Value, i64)>,
+) -> Res<Value> {
+    let ((host, login), ticket) = Store::open(db)?.capture_identity_read(account, || {
+        let (host, login) = held(ctx, profile)?;
+        let identity = identity(&login);
+        Ok(((host, login), identity))
+    })?;
+    let (answer, observed_at_ms) = list(&host, &login)?;
     let limits = answer["windows"].as_array().cloned().unwrap_or_default();
     let snapshot = reset_agy::snapshot(
         Read {
@@ -74,8 +85,28 @@ pub(super) fn read(ctx: &SourceContext, db: &Path, account: &str, profile: &str)
         },
         |reset| refills(reset, &limits),
     )?;
-    host.note_list(&login.identity_key, answer);
+    host.keep_list(&login, answer, observed_at_ms);
     serde_json::to_value(snapshot).map_err(|_| "shape")
+}
+
+pub(super) fn read(ctx: &SourceContext, db: &Path, account: &str, profile: &str) -> Res<Value> {
+    snapshot_of(db, account, (ctx, profile), |host, login| {
+        ask(host, login, profile)
+    })
+}
+
+pub(super) fn read_for_page(
+    ctx: &SourceContext,
+    db: &Path,
+    account: &str,
+    profile: &str,
+) -> Res<Value> {
+    snapshot_of(db, account, (ctx, profile), |host, login| {
+        match host.recent_list(login, now_ms()?, PAGE_REUSE_MS) {
+            Some(recent) => Ok(recent),
+            None => ask(host, login, profile),
+        }
+    })
 }
 
 fn not_sent(reason: Option<&'static str>) -> SendOutcome {

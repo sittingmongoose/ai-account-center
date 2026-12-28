@@ -1754,6 +1754,17 @@ pub(crate) fn read(ctx: &SourceContext, db: &Path, account: &str) -> Res<Value> 
     }
 }
 
+/// The inventory a person looks at. Nothing is decided from it: every prepare, claim and check
+/// reads for itself.
+pub(crate) fn read_for_page(ctx: &SourceContext, db: &Path, account: &str) -> Res<Value> {
+    if account.starts_with(antigravity::PREFIX)
+        && let Target::Antigravity { profile } = antigravity::resolve(account)?
+    {
+        return antigravity::read_for_page(ctx, db, account, &profile);
+    }
+    read(ctx, db, account)
+}
+
 pub(crate) fn send_claim(ctx: &SourceContext, db: &Path, write: &Value) -> Res<SendOutcome> {
     let account = write
         .get("routeAccount")

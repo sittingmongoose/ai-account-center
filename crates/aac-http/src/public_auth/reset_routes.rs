@@ -263,6 +263,7 @@ async fn admitted(
 }
 
 type Result<T> = std::result::Result<T, &'static str>;
+type SourceRead = fn(&reset_source_route::SourceContext, &Path, &str) -> Result<Value>;
 
 fn ledger(db: &Path, op: &str, account: &str, mut input: Value) -> Result<Value> {
     input["op"] = json!(op);
@@ -379,12 +380,23 @@ impl ResetRoutes {
         account: &str,
         deadline: Instant,
     ) -> Result<Value> {
+        self.read_with(reset_source_route::read, db, source, account, deadline)
+    }
+
+    fn read_with(
+        &self,
+        read: SourceRead,
+        db: &Path,
+        source: &reset_source_route::SourceContext,
+        account: &str,
+        deadline: Instant,
+    ) -> Result<Value> {
         let deadline = deadline.min(Instant::now() + SOURCE_READ_BUDGET);
         let _permit = self.source_slot(deadline)?;
         if Instant::now() >= deadline {
             return Err("source-deadline");
         }
-        let snapshot = reset_source_route::read(source, db, account)?;
+        let snapshot = read(source, db, account)?;
         if Instant::now() >= deadline {
             return Err("source-deadline");
         }
@@ -415,7 +427,13 @@ impl ResetRoutes {
                 {
                     return Ok(reset_claims::sorted(cached));
                 }
-                match self.read(&db, &source, account, work.deadline - LEDGER_RESERVE) {
+                match self.read_with(
+                    reset_source_route::read_for_page,
+                    &db,
+                    &source,
+                    account,
+                    work.deadline - LEDGER_RESERVE,
+                ) {
                     Ok(snapshot) => ledger(&db, "inventory", account, json!({"snapshot":snapshot})),
                     Err(error) if account.starts_with("zai:") && error != "zai-quota-unavailable" => {
                         Ok(json!({"status":"unavailable","reason":safe_reason(error).unwrap_or("reset-inventory-unavailable"),"grants":zai_used(&db, account)}))
@@ -593,13 +611,16 @@ impl ResetRoutes {
     }
 }
 
+#[cfg(all(test, target_os = "linux"))]
+mod antigravity_road_tests;
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
     use serde_json::{Value, json};
 
-    fn access(origin_present: bool, same_origin: bool) -> DashboardAccess {
+    pub(super) fn access(origin_present: bool, same_origin: bool) -> DashboardAccess {
         DashboardAccess {
             auth_enabled: true,
             principal: DashboardPrincipal::Browser {

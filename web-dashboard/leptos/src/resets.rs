@@ -100,6 +100,7 @@ pub struct ClaimResult {
     pub windows: Vec<Refilled>,
     #[serde(deserialize_with = "nullable")]
     pub unobserved_windows: Vec<String>,
+    pub answer_lost: bool,
     #[serde(deserialize_with = "nullable")]
     pub sent_usage: Vec<Refilled>,
 }
@@ -751,6 +752,12 @@ fn result_words(r: &ClaimResult, provider: &str) -> Said {
             why_not(&r.refusal_reason, provider)
         )),
         "not-sent" => bad("AAC did not send this reset. Nothing was spent."),
+        "already-used" if r.answer_lost => {
+            plain("This reset is no longer in the account. It was used, by this click or somewhere else.")
+        }
+        "no-credit" if r.answer_lost => {
+            plain("This reset has expired. It isn't known whether it was used before that.")
+        }
         "no-credit" => bad("That reset is no longer there. Nothing was spent."),
         "already-used" => bad("That reset was already used."),
         "cooldown" => bad("The provider asked AAC to wait before another reset. Nothing was spent."),

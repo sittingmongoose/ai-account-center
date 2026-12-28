@@ -63,7 +63,7 @@ fn answered(status: u16, body: &[u8]) -> ClaimOutcome {
     let answer = serde_json::from_slice::<Value>(body).ok();
     let code = answer.as_ref().and_then(|answer| answer["code"].as_str());
     match (status, code) {
-        (200..=299, None) if answer.is_some_and(|answer| answer.is_object()) => {
+        (200..=299, None) if answer.as_ref().is_some_and(Value::is_object) => {
             ClaimOutcome::Accepted
         }
         (404, None) | (_, Some("unimplemented")) => ClaimOutcome::NotSent("unsupported"),

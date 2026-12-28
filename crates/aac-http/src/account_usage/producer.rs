@@ -1,5 +1,9 @@
 //! Read the installed account sources and publish a complete Accounts generation.
 mod antigravity;
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) mod fixtures {
+    pub(crate) use super::antigravity::tests::saved_login;
+}
 mod claude;
 mod codex_instances;
 mod codex_local;

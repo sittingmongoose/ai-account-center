@@ -8,7 +8,7 @@ pub const PROVIDER: &str = "antigravity";
 pub const METHOD: &str = "antigravity.claim-banked-quota-reset";
 pub const USAGE_BELOW_THRESHOLD: &str = "usage-below-threshold";
 pub const PLAN_MANAGER_ONLY: &str = "plan-manager-only";
-const UNSPENT_AFTER_MS: i64 = 180_000;
+const SETTLES_AFTER_MS: i64 = 180_000;
 
 pub struct Agy;
 
@@ -49,7 +49,11 @@ impl Rules for Agy {
     }
 
     fn unspent(&self, _before: &Snapshot, g: &Grant, after: &Snapshot, since_send_ms: i64) -> bool {
-        since_send_ms >= UNSPENT_AFTER_MS && after.grants.iter().any(|n| n.id == g.id && n.left == g.left)
+        since_send_ms >= SETTLES_AFTER_MS && after.grants.iter().any(|n| n.id == g.id && n.left == g.left)
+    }
+
+    fn gone(&self, g: &Grant, after: &Snapshot, since_send_ms: i64) -> bool {
+        since_send_ms >= SETTLES_AFTER_MS && after.grants.iter().all(|n| n.id != g.id)
     }
 }
 
