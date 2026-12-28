@@ -209,7 +209,8 @@ if [ "$1" != server ] || [ "$2" != run ]; then echo 'unexpected argument' >&2; e
 for other in $(cat "{dir}/starts" 2>/dev/null); do kill -0 "$other" 2>/dev/null && echo two >> "{dir}/overlaps"; done
 echo "$$" >> "{dir}/starts"
 echo 'Authenticated as person@example.test' >&2
-cat > "$HOME/.gemini/antigravity-cli/cli-server.json" <<'JSON'
+mkdir -p "$HOME/.gemini/antigravity-cli/daemon"
+cat > "$HOME/.gemini/antigravity-cli/daemon/cli-server.json" <<'JSON'
 {{"port":{port},"csrfToken":"{CSRF}","pid":1,"version":"1.6.4"}}
 JSON
 echo 'Server listening'

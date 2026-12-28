@@ -74,7 +74,7 @@ fn answer_on(port_file: &Path, payload: Value) -> u16 {
 
 fn publishing_script(port: u16, pid_file: &Path, started_file: &Path) -> String {
     format!(
-        "#!/bin/sh\nif [ \"$1\" != \"server\" ] || [ \"$2\" != \"run\" ]; then\n  echo 'unexpected argument' >&2\n  exit 2\nfi\necho \"$$\" > \"{pid}\"\necho 'Authenticated as person@example.test' >&2\ncat > \"$HOME/.gemini/antigravity-cli/cli-server.json\" <<'JSON'\n{{\"port\":{port},\"csrfToken\":\"{CSRF}\",\"pid\":1,\"version\":\"1.6.4\"}}\nJSON\necho 'Server listening'\ntouch \"{started}\"\nsleep 60\n",
+        "#!/bin/sh\nif [ \"$1\" != \"server\" ] || [ \"$2\" != \"run\" ]; then\n  echo 'unexpected argument' >&2\n  exit 2\nfi\necho \"$$\" > \"{pid}\"\necho 'Authenticated as person@example.test' >&2\nmkdir -p \"$HOME/.gemini/antigravity-cli/daemon\"\ncat > \"$HOME/.gemini/antigravity-cli/daemon/cli-server.json\" <<'JSON'\n{{\"port\":{port},\"csrfToken\":\"{CSRF}\",\"pid\":1,\"version\":\"1.6.4\"}}\nJSON\necho 'Server listening'\ntouch \"{started}\"\nsleep 60\n",
         pid = pid_file.display(),
         started = started_file.display()
     )
@@ -284,7 +284,7 @@ async fn a_server_that_wrote_its_file_but_says_nothing_is_not_read() {
     let port_file = dir.path().join("port");
     let port = answer_on(&port_file, summary_with_list());
     let quiet = format!(
-        "#!/bin/sh\necho \"$$\" > \"{pid}\"\nmkdir -p \"$HOME/.gemini/antigravity-cli\"\nprintf '%s' '{{\"port\":{port},\"csrfToken\":\"{CSRF}\",\"pid\":1}}' > \"$HOME/.gemini/antigravity-cli/cli-server.json\"\nsleep 60\n",
+        "#!/bin/sh\necho \"$$\" > \"{pid}\"\nmkdir -p \"$HOME/.gemini/antigravity-cli/daemon\"\nprintf '%s' '{{\"port\":{port},\"csrfToken\":\"{CSRF}\",\"pid\":1}}' > \"$HOME/.gemini/antigravity-cli/daemon/cli-server.json\"\nsleep 60\n",
         pid = pid_file.display()
     );
     let bin = fake_agy(dir.path(), &quiet);
@@ -319,7 +319,7 @@ async fn a_server_left_by_a_killed_agent_is_ended_before_the_next_read() {
     let killed_agent = agent.id();
     agent.wait().unwrap();
     let left_home = parent.join(format!("aac-agy-usage-{killed_agent}-left"));
-    let known = left_home.join(".gemini").join("antigravity-cli");
+    let known = left_home.join(".gemini/antigravity-cli/daemon");
     fs::create_dir_all(&known).unwrap();
     let mut left = {
         use std::os::unix::process::CommandExt as _;
@@ -401,7 +401,7 @@ async fn a_leftover_is_ended(usage_first: bool) -> bool {
     let killed_agent = agent.id();
     agent.wait().unwrap();
     let left_home = parent.join(format!("aac-agy-usage-{killed_agent}-left"));
-    let known = left_home.join(".gemini/antigravity-cli");
+    let known = left_home.join(".gemini/antigravity-cli/daemon");
     fs::create_dir_all(&known).unwrap();
     let mut left = std::process::Command::new("/bin/sleep")
         .arg("60")
