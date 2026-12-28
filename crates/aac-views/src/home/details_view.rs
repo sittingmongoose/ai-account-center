@@ -449,20 +449,26 @@ mod tests {
     }
 
     #[test]
-    fn only_an_antigravity_account_without_a_saved_login_says_why_no_banked_resets_are_shown() {
+    fn only_an_antigravity_account_with_a_saved_login_offers_its_resets_and_the_others_say_why() {
         const WHY: &str =
             "Banked resets are shown once this account is signed in through AI Account Center.";
-        let note = |provider: &str, email: Value, profile: Value| {
+        let view = |provider: &str, email: Value, profile: Value| {
             let data = json!({"accounts": [{
                 "id": "one", "provider": provider, "email": email, "status": "ok",
                 "source": "Verified quota", "sampledAt": "2026-11-11T14:40:00Z",
                 "capabilities": {"antigravityProfileId": profile},
                 "windows": [{"key": "gemini-5h", "label": "Gemini", "usedPercent": 12}]
             }]});
-            details(&cx(), &context(), &data, &json!([]), &Value::Null, "one")
-                .expect("view")
-                .note
+            details(&cx(), &context(), &data, &json!([]), &Value::Null, "one").expect("view")
         };
+        let mode = |provider: &str, profile: Value| {
+            view(provider, json!("one@example.test"), profile).resets_mode
+        };
+        assert_eq!(mode("antigravity", json!("one")), "claim");
+        assert_eq!(mode("antigravity", Value::Null), "");
+        assert_eq!(mode("codex", Value::Null), "claim");
+        let note =
+            |provider: &str, email: Value, profile: Value| view(provider, email, profile).note;
         let mail = json!("one@example.test");
         assert_eq!(note("antigravity", mail.clone(), Value::Null), WHY);
         assert_eq!(note("antigravity", mail.clone(), json!("one")), "");

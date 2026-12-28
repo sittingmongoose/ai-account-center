@@ -70,6 +70,35 @@ no provider success is recorded (`reset.rs:1246-1247`). A Codex credit OpenAI
 itself answered `reset` or `alreadyRedeemed` for, gone from a newer same-identity
 read, settles as `claimed` (`reset.rs:1241-1248`; commit `f6ac26442`).
 
+### Antigravity
+
+Google's banked resets are read and claimed only through `agy`'s own local server, on the computer that
+holds the account's AAC sign-in. AAC never calls Google itself. Only an account signed in through AAC can
+use a reset; one that is read through another program's login has no login AAC could claim with.
+
+- **The entry** carries Google's own name, the limits it refills by the names the account's meters use, the
+  count and the expiry. When Google says it can't be used, the row says why: usage is still too low, only the
+  plan's manager can use it, or Google gives no reason.
+- **Reads.** The list is read at most once an hour for the account's card. Opening Details, prepare, claim and
+  Check again each read it live, every time from a server started for that one read, because a running
+  server repeats its first answer. Opening Details again within 30 seconds uses the read just made; nothing is
+  ever decided from it. The card takes over the newest list from these reads.
+- **One server at a time.** A read and a claim on one computer wait for each other for up to 8 seconds, then
+  answer that another one is running. Nothing is sent in that case.
+- **One claim.** The dashboard checks the saved login again just before the send and marks the attempt in
+  the ledger; a marked attempt is never sent a second time. The agent then reads the list and sends only
+  when the entry still has the confirmed count and expiry and is claimable. The request carries the attempt key
+  as its one request id. No answer is ever tried again.
+- **Proof.** Google's answer to the claim proves nothing by itself. `claimed` needs a new server's
+  read in which the exact entry has one less, or in which it is gone and Google accepted this very attempt.
+- **Refusals** by Google or by AAC's own checks spend nothing and close the attempt.
+- **A lost answer** stays `claimed-unconfirmed`, also after a restart of the dashboard, and blocks every other
+  claim on that account. Check again settles it. One less is `claimed`. From three minutes after the send, the
+  same count is `not-applied`. When two separate readable lists from then on no longer hold the entry, the
+  attempt closes with `answerLost`: as `already-used` when it went before its expiry, because this click or
+  someone else used it, and as `no-credit` when it was first missed after its expiry, because then nobody can
+  tell. An unreadable or failed read counts for neither.
+
 ### Lost-answer recovery limits
 
 Check again is read-only at the provider and calls `finish` with `Outcome::Ambiguous`

@@ -4178,6 +4178,104 @@ mod tests {
         );
     }
 
+    fn agy_grant(reason: Option<&str>) -> serde_json::Value {
+        let mut row = grant("banked", 2, Some(3.0), reason.is_none(), reason);
+        row["label"] = "Invented weekly reset".into();
+        row["refills"] = "Gemini weekly".into();
+        row
+    }
+
+    #[test]
+    fn an_antigravity_reset_names_its_limits_and_says_googles_reason() {
+        let rows = |provider: &str, row| rows_from_inventory(&inventory(vec![row]), provider, NOW);
+        let ready = rows("antigravity", agy_grant(None));
+        assert_eq!(
+            (
+                ready[0].phase,
+                ready[0].claimable,
+                ready[0].refills.as_str()
+            ),
+            (Phase::Ready, true, "Gemini weekly")
+        );
+        for (reason, words) in [
+            (
+                "usage-below-threshold",
+                "Google says your usage is still too low to use this reset.",
+            ),
+            (
+                "plan-manager-only",
+                "Google says only the plan's manager can use this reset.",
+            ),
+            (
+                "grant-unavailable",
+                "Google says this reset can't be used right now and gives no reason.",
+            ),
+        ] {
+            let row = &rows("antigravity", agy_grant(Some(reason)))[0];
+            assert_eq!(
+                (row.phase, row.claimable, row.note.as_str()),
+                (Phase::NotYet, false, words)
+            );
+        }
+        let codex = rows(
+            "codex",
+            grant("banked", 2, Some(3.0), false, Some("grant-unavailable")),
+        );
+        assert_eq!(codex[0].refills, "Codex limits OpenAI chooses");
+        assert_eq!(
+            codex[0].note,
+            "The provider says this reset can't be used yet."
+        );
+    }
+
+    #[test]
+    fn an_antigravity_claim_that_got_no_answer_ends_in_words_that_blame_nobody() {
+        let said = |outcome: &str, lost: bool, provider: &str| {
+            result_said(
+                &ClaimResult {
+                    outcome: outcome.into(),
+                    answer_lost: lost,
+                    ..Default::default()
+                },
+                provider,
+            )
+            .text
+        };
+        assert_eq!(
+            said("already-used", true, "antigravity"),
+            "This reset is no longer in the account. It was used, by this click or somewhere else."
+        );
+        assert_eq!(
+            said("no-credit", true, "antigravity"),
+            "This reset has expired. It isn't known whether it was used before that."
+        );
+        assert_eq!(
+            said("no-credit", false, "antigravity"),
+            "That reset is no longer there. Nothing was spent."
+        );
+        assert_eq!(
+            said("not-applied", false, "antigravity"),
+            "The reset was not applied and was not spent. It is still there."
+        );
+        assert_eq!(
+            said("unavailable", false, "antigravity"),
+            "Google refused this reset right now. Nothing was spent."
+        );
+        for (outcome, words) in [
+            ("already-used", "That reset was already used."),
+            (
+                "not-applied",
+                "The reset was not applied. The same pack is still available.",
+            ),
+            (
+                "unavailable",
+                "The provider couldn't take the reset right now. Nothing was spent.",
+            ),
+        ] {
+            assert_eq!(said(outcome, false, "codex"), words);
+        }
+    }
+
     #[test]
     fn nulls_and_missing_fields_read_safely() {
         let i = inv(

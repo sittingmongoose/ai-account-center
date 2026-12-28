@@ -23,7 +23,11 @@ The dashboard serves five pages (`/`, `/analytics`, `/accounts`, `/status`,
   A window whose reset time has passed while its reading predates the reset
   reads "Reset at 10:15 AM · new reading pending" over a dashed track until a
   newer reading arrives. Clicking a row opens Details with every visible quota
-  window, balance, reset and expiration.
+  window, balance, reset and expiration. **Use reset** in Details spends one of the
+  account's banked resets after a confirmation: Claude, Codex, and Antigravity
+  accounts signed in through AI Account Center. If no clear answer comes back, Details says so and
+  offers **Check again** instead of another reset until a fresh reading settles it
+  ([how it works](reset-claims.md)).
 - **Analytics** keeps the Usage page: range presets (24H, 7D, 30D, Month, All)
   and custom ranges, a provider picker, KPI cards, tokens by provider, the
   usage-trends chart, cost by model, the model donut, sessions, token
@@ -542,8 +546,9 @@ dashboard's user needs that alias to be reachable without a prompt.
 
 ## Antigravity on Ubuntu
 
-Antigravity limits are read only through `agy usage`, run by the AAC agent on
-the dashboard computer. AI Account Center never calls Google's internal
+Antigravity limits are read only through `agy usage`, and banked resets only
+through `agy`'s own local server, both run by the AAC agent on the dashboard
+computer. AI Account Center never calls Google's internal
 Antigravity APIs, and the Antigravity plan text, Google AI credits and project
 fields are no longer shown anywhere.
 
@@ -552,6 +557,14 @@ fields are no longer shown anywhere.
 Home shows one row for each saved Antigravity profile and one for the live
 login, with the 5-hour window when the account has one and the weekly window
 otherwise. The live login on Ubuntu is marked Active.
+
+### Use a banked reset
+
+Details lists the account's banked resets with Google's name, the limits each one
+refills, how many are left and when it expires. When Google says one can't be used
+yet, the row says why. **Use reset** asks once more, checks that the reset is still
+exactly the one you confirmed, and spends one. This needs an account signed in through
+AI Account Center; other rows say so.
 
 ### Sign in again
 
