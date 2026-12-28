@@ -91,6 +91,15 @@ pub(crate) fn due_at(slot: Option<&Value>, now_ms: i64) -> bool {
     !inside_hour(slot, "readAtMs", now_ms)
 }
 
+/// Whether a list was read later than the one an account keeps.
+pub(crate) fn newer(read: &Read, slot: Option<&Value>) -> bool {
+    let at = match read {
+        Read::Ok { read_at_ms, .. } | Read::NoList { read_at_ms } => *read_at_ms,
+        Read::Failed { .. } => return false,
+    };
+    time(slot.and_then(Value::as_object), "readAtMs").is_none_or(|kept| kept < at)
+}
+
 /// The slot an observation record carries, if it carries one.
 pub(crate) fn carried(record: Option<&Value>) -> Option<Value> {
     record?

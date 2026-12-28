@@ -100,43 +100,56 @@ async fn ask_agents(
     collection: Arc<Collection>,
     verb: &'static Verb,
     args: Value,
-) -> Option<Value> {
+    alone: bool,
+) -> Result<Value, &'static str> {
     let owner = agents
         .usage_hosts()
         .await
         .into_iter()
-        .find(|host| host.agent_available && host.id == OWNER_HOST_ID)?;
-    collection
-        .read_value(
-            agents.clone(),
-            owner.platform,
-            owner.alias.as_deref(),
-            verb,
-            &args,
-        )
-        .await
-        .ok()
+        .find(|host| host.agent_available && host.id == OWNER_HOST_ID)
+        .ok_or("unavailable")?;
+    let (platform, alias) = (owner.platform, owner.alias.as_deref());
+    if alone {
+        collection
+            .read_value_alone(agents.clone(), platform, alias, verb, &args)
+            .await
+    } else {
+        collection
+            .read_value(agents.clone(), platform, alias, verb, &args)
+            .await
+    }
 }
 
 fn asked(
+    (agents, collection): (&Arc<Agents>, &Arc<Collection>),
+    verb: &'static Verb,
+    (profile_id, credential_bytes): (&str, &[u8]),
+    mut args: Value,
+    alone: bool,
+) -> Result<Value, &'static str> {
+    let handle = tokio::runtime::Handle::try_current().map_err(|_| "unavailable")?;
+    args["profileId"] = json!(profile_id);
+    args["credentialBase64"] = json!(STANDARD.encode(credential_bytes));
+    let (agents, collection) = (agents.clone(), collection.clone());
+    std::thread::spawn(move || handle.block_on(ask_agents(agents, collection, verb, args, alone)))
+        .join()
+        .unwrap_or(Err("internal"))
+}
+
+/// Ask the agent on the computer that holds the login for one verb's answer about one login, with
+/// the verb's `own` fields and on a request nobody else shares. An error is the collection's own
+/// word for a request without an answer.
+pub(crate) fn ask_alone(
     agents: &Arc<Agents>,
     collection: &Arc<Collection>,
     verb: &'static Verb,
-    args: Value,
-) -> Option<Value> {
-    tokio::runtime::Handle::try_current()
-        .ok()
-        .and_then(|handle| {
-            let agents = agents.clone();
-            let collection = collection.clone();
-            std::thread::spawn(move || handle.block_on(ask_agents(agents, collection, verb, args)))
-                .join()
-                .ok()
-                .flatten()
-        })
+    login: (&str, &[u8]),
+    own: Value,
+) -> Result<Value, &'static str> {
+    asked((agents, collection), verb, login, own, true)
 }
 
-/// Ask the agent on the computer that holds the login for one verb's answer.
+/// Ask for one verb's answer about one login.
 pub(crate) fn ask(
     agents: &Arc<Agents>,
     collection: &Arc<Collection>,
@@ -144,15 +157,8 @@ pub(crate) fn ask(
     profile_id: &str,
     credential_bytes: &[u8],
 ) -> Option<Value> {
-    asked(
-        agents,
-        collection,
-        verb,
-        json!({
-            "profileId": profile_id,
-            "credentialBase64": STANDARD.encode(credential_bytes),
-        }),
-    )
+    let login = (profile_id, credential_bytes);
+    asked((agents, collection), verb, login, json!({}), false).ok()
 }
 
 #[cfg(test)]

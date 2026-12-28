@@ -28,6 +28,7 @@ fn snap(profile: &str, host: &str) -> Snapshot {
                 usable: true,
                 variant: None,
                 words: None,
+                refills: None,
             })
             .collect(),
         windows: std::collections::BTreeMap::from([("primary".into(), 100.)]),

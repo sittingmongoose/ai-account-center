@@ -280,7 +280,13 @@ impl Producer {
         for quota_key in read {
             let identity = json!({"kind": KIND, "key": quota_key});
             let key = identity_key(&self.root, banked::PROVIDER, &identity);
-            let slot = banked::carried(self.saved_observation(&key).await.as_ref());
+            let mut slot = banked::carried(self.saved_observation(&key).await.as_ref());
+            if let Some(noted) = self.noted_list(&quota_key).await
+                && banked::newer(&noted, slot.as_ref())
+            {
+                self.keep_banked(&quota_key, noted, now).await;
+                slot = banked::carried(self.saved_observation(&key).await.as_ref());
+            }
             if !banked::due_at(slot.as_ref(), now) {
                 continue;
             }
@@ -296,6 +302,17 @@ impl Producer {
                     .await;
             }
         }
+    }
+
+    /// The list a claim of this account read for itself since the last round.
+    async fn noted_list(&self, quota_key: &str) -> Option<banked::Read> {
+        let (root, asked) = (self.root.clone(), quota_key.to_owned());
+        let answer = tokio::task::spawn_blocking(move || {
+            crate::antigravity_host::Host::shared(&root)?.take_noted(&asked)
+        })
+        .await
+        .ok()??;
+        Some(banked::Read::of(&answer))
     }
 
     async fn antigravity_held(&self, row: &Value, account: &Account, key: &str, now: i64) -> bool {

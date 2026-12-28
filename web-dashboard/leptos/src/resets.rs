@@ -38,6 +38,7 @@ pub struct Grant {
     pub label: String,
     #[serde(deserialize_with = "nullable")]
     pub refills_text: String,
+    pub refills: Option<String>,
     pub provider_words: Option<String>,
     pub resets_left: u32,
     pub expires_at_ms: Option<f64>,
@@ -46,6 +47,16 @@ pub struct Grant {
     pub last_used_source: String,
     pub claimable: bool,
     pub claim_blocked_reason: Option<String>,
+}
+
+impl Grant {
+    fn refills_shown(&self, provider: &str) -> String {
+        match self.refills.as_deref() {
+            Some(limits) => limits.into(),
+            None if provider == "antigravity" => "Eligible Antigravity usage windows".into(),
+            None => refill_words(&self.kind).unwrap_or_default().into(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
@@ -241,6 +252,21 @@ pub fn why_not(reason: &str, provider: &str) -> String {
         "unknown-grant-kind" => UNKNOWN_NOTE.into(),
         "provider-read-only" if provider == "zai" => "Z.ai cards are used in Z.ai; AAC only lists them.".into(),
         "provider-read-only" => "AAC can't use resets for this provider.".into(),
+        "usage-below-threshold" => "Google says your usage is still too low to use this reset.".into(),
+        "plan-manager-only" => "Google says only the plan's manager can use this reset.".into(),
+        "agy-too-old" => "The Antigravity CLI (agy) on the computer with this account's sign-in is missing or too old to use resets.".into(),
+        "grant-unavailable" if provider == "antigravity" => {
+            "Google says this reset can't be used right now and gives no reason.".into()
+        }
+        "credential-host-unavailable" if provider == "antigravity" => {
+            "The computer with this account's Antigravity sign-in is unavailable right now.".into()
+        }
+        "already-running" if provider == "antigravity" => {
+            "Another read or claim of resets is running on that computer. Try again in a moment.".into()
+        }
+        "grant-changed" if provider == "antigravity" => {
+            "This reset changed or went away since you opened it. Check the resets and try again.".into()
+        }
         "exact-grant-unavailable" | "unsupported-grant-id" => {
             "The provider didn't name this exact reset, so AAC can't pick it safely.".into()
         }
@@ -339,7 +365,10 @@ pub fn rows_from_inventory(inv: &Inventory, provider: &str, now_ms: f64) -> Vec<
                 Phase::Expired
             } else if reason == "redeeming" {
                 Phase::Redeeming
-            } else if reason == "grant-unavailable" {
+            } else if matches!(
+                reason.as_str(),
+                "grant-unavailable" | "usage-below-threshold" | "plan-manager-only"
+            ) {
                 Phase::NotYet
             } else {
                 Phase::Ready
@@ -357,7 +386,7 @@ pub fn rows_from_inventory(inv: &Inventory, provider: &str, now_ms: f64) -> Vec<
             } else if provider == "zai" {
                 g.label.clone()
             } else {
-                refill_words(&g.kind).unwrap_or_default().into()
+                g.refills_shown(provider)
             };
             let claimable =
                 g.claimable && phase == Phase::Ready && !unknown && !g.grant_key.is_empty();
@@ -696,6 +725,9 @@ fn result_words(r: &ClaimResult, provider: &str) -> Said {
             plain(&text)
         }
         "claimed" => plain("Reset applied and confirmed."),
+        "not-applied" if provider == "antigravity" => {
+            plain("The reset was not applied and was not spent. It is still there.")
+        }
         "not-applied" => plain("The reset was not applied. The same pack is still available."),
         "claimed-unconfirmed" if r.provider_success && provider == "codex" => Said {
             text: "Reset was applied, but AAC hasn't seen the credit spent yet. Check again.".into(),
@@ -726,6 +758,7 @@ fn result_words(r: &ClaimResult, provider: &str) -> Said {
         "rate-limited" => bad("Too many reset tries in a short time. Nothing was spent; wait a minute."),
         "signed-out" => bad("The provider says this login is signed out. Nothing was spent."),
         "identity-changed" => bad("The signed-in account changed. Nothing was spent."),
+        _ if provider == "antigravity" => bad("Google refused this reset right now. Nothing was spent."),
         _ => bad("The provider couldn't take the reset right now. Nothing was spent."),
     }
 }
@@ -2079,7 +2112,7 @@ impl ResetCtx {
     }
     fn shows_claim_evidence(&self) -> bool {
         match self.provider.get().as_str() {
-            "claude" | "codex" => true,
+            "claude" | "codex" | "antigravity" => true,
             "zai" => self
                 .load
                 .with(|load| matches!(load, Load::Ready(inv) if inv.evidence.is_some())),
@@ -3087,6 +3120,7 @@ fn ResetConfirm(rc: ResetCtx) -> impl IntoView {
             plural(have, "reset", "resets")
         );
         let banked = g.kind == "banked";
+        let openai_chooses = banked && rc.provider.get() == "codex";
         let zai = rc.provider.get() == "zai";
         let used = (banked || zai).then(|| used_now(&prepared.usage)).flatten();
         let expired = move || !sending && now.get() >= deadline;
@@ -3102,11 +3136,11 @@ fn ResetConfirm(rc: ResetCtx) -> impl IntoView {
                         <dl class="fp top">
                             <dt>"Account"</dt><dd data-probe="reset-dialog-account">{prepared.account.label.clone()}</dd>
                             <dt>"Reset"</dt><dd>{name.clone()}</dd>
-                            <dt>"Refills"</dt><dd>{g.refills_text.clone()}</dd>
+                            <dt>"Refills"</dt><dd data-probe="reset-dialog-refills">{g.refills.clone().unwrap_or_else(|| g.refills_text.clone())}</dd>
                             {used.map(|used| view! { <dt>"Used now"</dt><dd data-probe="reset-dialog-usage">{used}</dd> })}
                             <dt>"Expires"</dt><dd>{expires.unwrap_or_else(|| "No expiry given".into())}</dd>
                         </dl>
-                        {banked.then(|| view! { <p class="a-warn" data-probe="reset-dialog-openai">{OPENAI_CHOOSES}</p> })}
+                        {openai_chooses.then(|| view! { <p class="a-warn" data-probe="reset-dialog-openai">{OPENAI_CHOOSES}</p> })}
                         <p class="a-warn">{cost}</p>
                         {move || if sending {
                             view! { <p class="a-status" role="status">"Using the reset and reading the account again\u{2026}"</p> }.into_any()

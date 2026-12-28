@@ -5,7 +5,7 @@
 
 use crate::antigravity_quota::{Cooldowns, QuotaService, public_quotas};
 use crate::antigravity_runtime::{LiveIdentity, inventory_from_state, sha256_hex};
-use crate::collection::{AGY_BANKED, AGY_USAGE};
+use crate::collection::{AGY_BANKED, AGY_USAGE, Verb};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -73,8 +73,19 @@ pub struct Host {
     agents: Arc<crate::agent_transport::Agents>,
     collection: Arc<crate::collection::Collection>,
     state: Mutex<State>,
+    noted: Mutex<HashMap<String, Value>>,
     #[cfg(test)]
     panic_reads: std::sync::atomic::AtomicBool,
+}
+
+/// One saved login as it lies on disk now, with its own words for the page.
+#[derive(PartialEq, Eq)]
+pub(crate) struct Login {
+    pub(crate) profile_id: String,
+    pub(crate) identity_key: String,
+    pub(crate) fingerprint: String,
+    pub(crate) label: String,
+    bytes: Vec<u8>,
 }
 
 impl Host {
@@ -90,6 +101,7 @@ impl Host {
                 service: QuotaService::default(),
                 cooldowns: Cooldowns::default(),
             }),
+            noted: Mutex::default(),
             #[cfg(test)]
             panic_reads: std::sync::atomic::AtomicBool::new(false),
         }
@@ -112,6 +124,53 @@ impl Host {
             &bytes,
         );
         Some(answer.unwrap_or_else(|| json!({"status": "unavailable", "reason": "lost"})))
+    }
+
+    /// The login one profile holds now, read from disk and never from a list held before.
+    pub(crate) fn login(&self, profile_id: &str) -> Option<Login> {
+        let (_, state, _) = crate::antigravity_runtime::read_document(&self.ccs)?;
+        let record = state.profile(profile_id)?;
+        let bytes = read_credential_bytes(&self.ccs, record)?;
+        Some(Login {
+            profile_id: record.id.clone(),
+            identity_key: record.identity_key.clone(),
+            fingerprint: record.credential.fingerprint.clone(),
+            label: record.label.clone().unwrap_or_else(|| record.email.clone()),
+            bytes,
+        })
+    }
+
+    /// Ask one question about a login on a request of its own: it never takes the answer of a
+    /// request that was already on its way.
+    pub(crate) fn ask_alone(
+        &self,
+        verb: &'static Verb,
+        login: &Login,
+        own: Value,
+    ) -> Result<Value, &'static str> {
+        crate::antigravity_agy::ask_alone(
+            &self.agents,
+            &self.collection,
+            verb,
+            (&login.profile_id, &login.bytes),
+            own,
+        )
+    }
+
+    /// Leave a list the claim just read for the account's row, so the row needs no read of its own.
+    pub(crate) fn note_list(&self, identity_key: &str, answer: Value) {
+        self.noted
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .insert(identity_key.to_owned(), answer);
+    }
+
+    /// Take the list the claim left for an account's row.
+    pub(crate) fn take_noted(&self, identity_key: &str) -> Option<Value> {
+        self.noted
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .remove(identity_key)
     }
 
     #[cfg(test)]

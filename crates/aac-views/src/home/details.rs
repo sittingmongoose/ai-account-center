@@ -70,10 +70,11 @@ fn zai_pack(key: &str) -> Option<&str> {
     aac_num::zai_windows::reset_pack_kind(key).map(aac_num::zai_windows::ResetPackKind::short)
 }
 
-/// reset-rows.mjs `resetsMode`.
-pub fn resets_mode(provider: &str) -> &'static str {
+/// reset-rows.mjs `resetsMode`. AAC claims an Antigravity reset only with a login of its own.
+pub fn resets_mode(provider: &str, own_login: bool) -> &'static str {
     match provider {
         "claude" | "codex" => "claim",
+        "antigravity" if own_login => "claim",
         "zai" => "zai",
         "qwen" => "qwen",
         _ => "",
@@ -142,6 +143,28 @@ fn banked_words(provider: &str) -> &'static str {
     }
 }
 
+/// What one Antigravity reset refills: its buckets by the names of the limits that carry them.
+fn antigravity_refills(w: &Win, windows: &[Win]) -> R<String> {
+    let granted = refill_words_by_key(w, windows)?;
+    Ok(if granted.is_empty() {
+        banked_words("antigravity").into()
+    } else {
+        granted
+    })
+}
+
+/// The same words for a reset and the limits of one fresh list, before they are an account's row.
+pub fn banked_refills(buckets: &Value, limits: &[Value]) -> R<String> {
+    let mut reset = serde_json::Map::new();
+    reset.insert("clears".into(), buckets.clone());
+    let limits: Vec<Win> = limits
+        .iter()
+        .filter_map(Value::as_object)
+        .map(super::windows::stand_in)
+        .collect();
+    antigravity_refills(&super::windows::stand_in(&reset), &limits)
+}
+
 /// reset-rows.mjs `resetRowsOf`: one row per reset the reading lists, `windows` being the account's visible ones.
 pub fn reset_rows_of(account: Acc, windows: &[Win]) -> R<Vec<ResetRow>> {
     let provider = text(account.get("provider"));
@@ -186,18 +209,16 @@ pub fn reset_rows_of(account: Acc, windows: &[Win]) -> R<Vec<ResetRow>> {
             if left == 0 {
                 continue;
             }
-            let granted = if provider == "antigravity" {
-                refill_words_by_key(w, windows)?
+            let refills = if provider == "antigravity" {
+                antigravity_refills(w, windows)?
             } else {
-                refill_words(w)?
+                Some(refill_words(w)?)
+                    .filter(|granted| !granted.is_empty())
+                    .unwrap_or_else(|| banked_words(provider).into())
             };
             rows.push(ResetRow {
                 key: format!("{id}|{key}"),
-                refills: if granted.is_empty() {
-                    banked_words(provider).into()
-                } else {
-                    granted
-                },
+                refills,
                 state: if provider == "antigravity"
                     && w.get("claimable") != Some(&Value::Bool(true))
                 {
@@ -870,11 +891,11 @@ mod tests {
 
     #[test]
     fn resets_work_differently_per_provider() {
-        assert_eq!(resets_mode("claude"), "claim");
-        assert_eq!(resets_mode("codex"), "claim");
-        assert_eq!(resets_mode("zai"), "zai");
-        assert_eq!(resets_mode("qwen"), "qwen");
-        assert_eq!(resets_mode("cursor"), "");
+        assert_eq!(resets_mode("claude", false), "claim");
+        assert_eq!(resets_mode("codex", false), "claim");
+        assert_eq!(resets_mode("zai", false), "zai");
+        assert_eq!(resets_mode("qwen", false), "qwen");
+        assert_eq!(resets_mode("cursor", false), "");
     }
 
     #[test]

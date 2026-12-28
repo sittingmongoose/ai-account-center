@@ -9,7 +9,10 @@ pub trait Rules: Sync {
     fn identity_refusal(&self, _s: &Snapshot) -> Option<&'static str> {
         None
     }
-    fn unusable_reason(&self) -> &'static str {
+    fn label<'a>(&self, _g: &'a Grant) -> Option<&'a str> {
+        None
+    }
+    fn unusable_reason(&self, _g: &Grant) -> &'static str {
         "grant-unavailable"
     }
     fn blocked(&self, s: &Snapshot, g: &Grant) -> Option<&'static str>;
@@ -44,6 +47,7 @@ pub fn rules(provider: &str) -> Option<&'static dyn Rules> {
         "claude" => Some(&Claude),
         "codex" => Some(&Codex),
         "zai" => Some(&crate::reset_zai::Zai),
+        crate::reset_agy::PROVIDER => Some(&crate::reset_agy::Agy),
         _ => None,
     }
 }
@@ -133,7 +137,7 @@ impl Rules for Codex {
     fn kind(&self, g: &Grant) -> Option<(&'static str, &'static str)> {
         (g.kind == "banked").then_some(("Banked reset", "Refills the eligible Codex usage windows."))
     }
-    fn unusable_reason(&self) -> &'static str {
+    fn unusable_reason(&self, _g: &Grant) -> &'static str {
         "redeeming"
     }
     fn blocked(&self, s: &Snapshot, g: &Grant) -> Option<&'static str> {

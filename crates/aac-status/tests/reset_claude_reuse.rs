@@ -30,6 +30,7 @@ fn claude_snapshot(observed_at_ms: i64, account_id: &str) -> Snapshot {
             usable: true,
             variant: None,
             words: None,
+            refills: None,
         }],
         windows: std::collections::BTreeMap::from([("seven_day".into(), 98.0)]),
         executor_ready: true,

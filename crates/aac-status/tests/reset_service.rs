@@ -25,6 +25,7 @@ fn grant(id: &str, left: u32) -> Grant {
         usable: true,
         variant: None,
         words: None,
+        refills: None,
     }
 }
 fn snapshot(db: &Path, left_b: u32, used: f64) -> Value {

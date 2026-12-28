@@ -1,6 +1,6 @@
 use crate::agent_transport::{Agents, Call, FRONT_DOOR_MARGIN_MS, fallback, line, response};
 use crate::signins::tool_inventory;
-use aac_core::{Failure, UtcMs};
+use aac_core::{Cause, Failure, UtcMs};
 use aac_protocol::{Event, MAX_FRAME_BYTES, Request};
 use aac_transport::{CallOptions, CancellationToken};
 use aac_views::{
@@ -14,7 +14,10 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::HashMap,
     path::Path,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
     time::Duration,
 };
 use tokio::{
@@ -28,6 +31,16 @@ pub(crate) struct Verb {
     pub(crate) name: &'static str,
     deadline_ms: u64,
     cap: usize,
+    asked_by: AskedBy,
+}
+
+/// Who may send a request.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AskedBy {
+    /// Any part of the dashboard, also through the collection's own front door.
+    Anyone,
+    /// Only the dashboard's own code: this request spends something, and a ledger stands before it.
+    OwnCode,
 }
 
 const fn verb(name: &'static str, deadline_ms: u64) -> Verb {
@@ -35,28 +48,35 @@ const fn verb(name: &'static str, deadline_ms: u64) -> Verb {
         name,
         deadline_ms,
         cap: MAX_FRAME_BYTES,
+        asked_by: AskedBy::Anyone,
     }
 }
 
 pub(crate) static QUOTA_READ: Verb = verb("quota-read", 15_000);
 pub(crate) static AGY_USAGE: Verb = verb("agy-usage", 45_000);
-pub(crate) static AGY_BANKED: Verb = verb(aac_agent::agy_banked::VERB, 45_000);
+pub(crate) static AGY_BANKED: Verb = verb(aac_agent::agy_banked::VERB, 34_000);
+pub(crate) static AGY_CLAIM: Verb = Verb {
+    asked_by: AskedBy::OwnCode,
+    ..verb(aac_agent::agy_reset::VERB, 22_000)
+};
 pub(crate) static SIGNIN_EXPIRY: Verb = verb("signin-expiry", 15_000);
 pub(crate) static INVENTORY: Verb = verb("failover-inventory", 15_000);
 pub(crate) static COLLECT: Verb = Verb {
     name: "failover-collect",
     deadline_ms: 35_000,
     cap: MAX_FRAME_BYTES * 2,
+    asked_by: AskedBy::Anyone,
 };
 pub(crate) static CODEX_RENEW: Verb = verb(
     "codex-renew",
     crate::account_usage::producer::codex_renewal::DEADLINE_MS,
 );
 
-static VERBS: [&Verb; 7] = [
+static VERBS: [&Verb; 8] = [
     &QUOTA_READ,
     &AGY_USAGE,
     &AGY_BANKED,
+    &AGY_CLAIM,
     &SIGNIN_EXPIRY,
     &INVENTORY,
     &COLLECT,
@@ -75,6 +95,15 @@ impl Verb {
             self.name
         }
     }
+}
+
+/// The agent turned the request down before it did anything.
+const REFUSED: &str = "refused";
+
+/// Whether a request that brought no value surely never did anything: it did not leave the
+/// dashboard, or the agent turned it down. Every other word may hide work that was done.
+pub(crate) fn never_ran(reason: &str) -> bool {
+    matches!(reason, "shape" | "busy" | "unavailable" | "unsupported") || reason == REFUSED
 }
 
 const MAX_PENDING: usize = 16;
@@ -96,6 +125,7 @@ pub(crate) struct Dispatch {
 }
 
 pub(crate) struct Collection {
+    alone: AtomicU64,
     pending: Mutex<HashMap<Key, Pending>>,
     timers: Semaphore,
     stop: CancellationToken,
@@ -106,6 +136,7 @@ pub(crate) struct Collection {
 impl Default for Collection {
     fn default() -> Self {
         Self {
+            alone: AtomicU64::new(0),
             pending: Mutex::default(),
             timers: Semaphore::new(4),
             stop: CancellationToken::new(),
@@ -162,6 +193,7 @@ impl Collection {
             .clone()
     }
 
+    /// One request's answer. The same request already on its way answers for both.
     pub(crate) async fn read_value(
         self: &Arc<Self>,
         agents: Arc<Agents>,
@@ -169,6 +201,32 @@ impl Collection {
         ssh_host: Option<&str>,
         verb: &'static Verb,
         args: &Value,
+    ) -> Result<Value, &'static str> {
+        self.value_of(agents, (platform, ssh_host), verb, args, None)
+            .await
+    }
+
+    /// The answer to a request that began now: it never joins one already on its way.
+    pub(crate) async fn read_value_alone(
+        self: &Arc<Self>,
+        agents: Arc<Agents>,
+        platform: &str,
+        ssh_host: Option<&str>,
+        verb: &'static Verb,
+        args: &Value,
+    ) -> Result<Value, &'static str> {
+        let own = self.alone.fetch_add(1, Ordering::Relaxed);
+        self.value_of(agents, (platform, ssh_host), verb, args, Some(own))
+            .await
+    }
+
+    async fn value_of(
+        self: &Arc<Self>,
+        agents: Arc<Agents>,
+        (platform, ssh_host): (&str, Option<&str>),
+        verb: &'static Verb,
+        args: &Value,
+        alone: Option<u64>,
     ) -> Result<Value, &'static str> {
         #[cfg(test)]
         self.dispatched
@@ -184,10 +242,11 @@ impl Collection {
         let call = Call::parse(&bytes).ok_or("shape")?;
         let request = call.collection_request(verb).ok_or("shape")?;
         let result = self
-            .collect(agents, &call, verb, request, Instant::now())
+            .collect(agents, &call, verb, request, Instant::now(), alone)
             .await?;
         match result.as_ref() {
             Collected::Value(value) => Ok(value.clone()),
+            Collected::Failure(failure) if failure.cause == Cause::Refused => Err(REFUSED),
             Collected::Failure(_) => Err("reply"),
         }
     }
@@ -202,9 +261,14 @@ impl Collection {
         let Some(call) = Call::parse(bytes) else {
             return response(Body::from(fallback("", "shape")));
         };
-        let asked = spec(verb).and_then(|verb| Some((verb, call.collection_request(verb)?)));
+        let asked = spec(verb)
+            .filter(|verb| verb.asked_by == AskedBy::Anyone)
+            .and_then(|verb| Some((verb, call.collection_request(verb)?)));
         let reply = match asked {
-            Some((verb, request)) => self.collect(agents, &call, verb, request, started).await,
+            Some((verb, request)) => {
+                self.collect(agents, &call, verb, request, started, None)
+                    .await
+            }
             None => Err("shape"),
         };
         let bytes = match reply {
@@ -232,6 +296,7 @@ impl Collection {
         verb: &'static Verb,
         request: Request,
         started: Instant,
+        alone: Option<u64>,
     ) -> Reply {
         let key: Key = Sha256::digest(
             serde_json::to_vec(&(
@@ -241,6 +306,7 @@ impl Collection {
                 call.deadline_ms,
                 call.timeout_ms,
                 call.max_bytes,
+                alone,
             ))
             .map_err(|_| "shape")?,
         )
@@ -468,6 +534,10 @@ mod tests {
             assert_eq!(request.verb, verb);
         }
         assert!(spec("codex-renew-but-not-yet").is_none());
+        let list = spec(aac_agent::agy_banked::VERB).expect("the banked list is a collection verb");
+        let claim =
+            spec(aac_agent::agy_reset::VERB).expect("the banked claim is a collection verb");
+        assert!(list.deadline_ms >= 30_000 && claim.deadline_ms >= 20_000);
     }
 
     #[tokio::test(start_paused = true)]

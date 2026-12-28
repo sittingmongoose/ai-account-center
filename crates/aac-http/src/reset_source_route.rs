@@ -7,6 +7,7 @@ use std::{
     time::Duration,
 };
 
+mod antigravity;
 mod zai;
 
 type Res<T> = Result<T, &'static str>;
@@ -108,6 +109,9 @@ pub(crate) enum CodexSource {
 }
 
 pub(crate) enum Target {
+    Antigravity {
+        profile: String,
+    },
     Zai {
         key_id: String,
         key_path: PathBuf,
@@ -157,6 +161,9 @@ fn resolve_detailed(ctx: &SourceContext, account: &str) -> Result<Target, Resolv
     }
     if account.starts_with("zai:") {
         return zai::resolve(ctx, account).map_err(ResolveError::Legacy);
+    }
+    if account.starts_with(antigravity::PREFIX) {
+        return antigravity::resolve(account).map_err(ResolveError::Legacy);
     }
     if !account.starts_with("claude:") {
         return Err(ResolveError::Legacy("provider-read-only"));
@@ -1740,6 +1747,7 @@ pub(crate) fn read(ctx: &SourceContext, db: &Path, account: &str) -> Res<Value> 
     }
     let target = resolve(ctx, account)?;
     match &target {
+        Target::Antigravity { profile } => antigravity::read(ctx, db, account, profile),
         Target::Zai { .. } => zai::read(ctx, db, account, &target),
         Target::Codex { .. } => read_codex_target(ctx, db, account, &target, None),
         Target::Claude { .. } => Err("credential-host-unavailable"),
@@ -1753,6 +1761,12 @@ pub(crate) fn send_claim(ctx: &SourceContext, db: &Path, write: &Value) -> Res<S
         .ok_or("shape")?;
     if account.starts_with("zai:") {
         return Ok(SendOutcome::Dispatched(zai::send(ctx, db, account, write)));
+    }
+    if account.starts_with(antigravity::PREFIX) {
+        let Target::Antigravity { profile } = antigravity::resolve(account)? else {
+            return Err("shape");
+        };
+        return Ok(antigravity::send(ctx, db, &profile, write));
     }
     if account.starts_with("claude:") {
         let prepared = (|| -> Res<(Target, ClaudeAgent)> {

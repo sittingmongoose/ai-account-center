@@ -392,7 +392,7 @@ fn details(
         amounts: amount_views,
         facts,
         section_id: section_id.into(),
-        resets_mode: resets_mode(provider).into(),
+        resets_mode: resets_mode(provider, !banked_profile(account).is_empty()).into(),
         reset_rows,
         balances,
         reading: Some(reading_group(cx, account, &profile)?),
@@ -405,7 +405,12 @@ fn details(
 fn banked_need_own_sign_in(account: Acc) -> bool {
     text(account.get("provider")) == "antigravity"
         && !text(account.get("email")).is_empty()
-        && text(get(account.get("capabilities"), "antigravityProfileId")).is_empty()
+        && banked_profile(account).is_empty()
+}
+
+/// The AAC profile that holds an Antigravity account's own login, or "".
+fn banked_profile<'a>(account: Acc<'a>) -> &'a str {
+    text(get(account.get("capabilities"), "antigravityProfileId"))
 }
 
 #[cfg(test)]

@@ -231,7 +231,7 @@ pub(super) fn send(ctx: &SourceContext, db: &Path, account: &str, write: &Value)
         let target = resolve(ctx, account).map_err(|_| "not-sent")?;
         let api = Api::new(ORIGIN).map_err(|_| "not-sent")?;
         send_to(ctx, &target, write, &api, || {
-            Store::open_with_clock(db, |_| now_ms())?.mark_zai_send(write, 0)
+            Store::open_with_clock(db, |_| now_ms())?.mark_send(write, 0)
         })
     };
     send().unwrap_or_else(|outcome| json!({"outcome":outcome}))

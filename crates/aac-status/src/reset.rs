@@ -106,7 +106,7 @@ fn blocked(s: &Snapshot, g: &Grant, now: i64) -> Option<&'static str> {
         return Some("grant-unavailable");
     }
     if !g.usable {
-        return Some(r.unusable_reason());
+        return Some(r.unusable_reason(g));
     }
     r.blocked(s, g)
 }
@@ -115,7 +115,12 @@ fn public(s: &Snapshot, g: &Grant, key: &str, now: i64) -> Value {
     let (label, text) = kind.unwrap_or(("Other reset", "AAC does not know what this refills yet."));
     let known = kind.is_some();
     let words = if known { None } else { g.words.as_deref() };
-    json!({"grantKey":key,"kind":if known{g.kind.as_str()}else{"unknown"},"label":label,"refillsText":text,"providerWords":words,"resetsLeft":g.left,"expiresAtMs":g.expires_at_ms,"claimable":blocked(s,g,now).is_none(),"claimBlockedReason":blocked(s,g,now)})
+    let named = rules(&s.identity.provider).and_then(|r| r.label(g));
+    let mut row = json!({"grantKey":key,"kind":if known{g.kind.as_str()}else{"unknown"},"label":named.unwrap_or(label),"refillsText":text,"providerWords":words,"resetsLeft":g.left,"expiresAtMs":g.expires_at_ms,"claimable":blocked(s,g,now).is_none(),"claimBlockedReason":blocked(s,g,now)});
+    if let Some(refills) = &g.refills {
+        row["refills"] = json!(refills);
+    }
+    row
 }
 fn public_used(g: &Grant, key: &str, at: i64, source: &str) -> Value {
     let kind = rules("zai").and_then(|r| r.kind(g));
@@ -495,13 +500,21 @@ impl Store {
         sql(tx.commit())
     }
 
-    pub fn mark_zai_send(&mut self, write: &Value, now: i64) -> Result<()> {
+    pub fn mark_send(&mut self, write: &Value, now: i64) -> Result<()> {
         let attempt = write["attemptKey"].as_str().filter(|key| opaque(key)).ok_or("shape")?;
         let account = write["routeAccount"].as_str().ok_or("shape")?;
         let tx = sql(self
             .db
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate))?;
         let now = (self.clock)(now)?;
+        let sent: bool = sql(tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM zai_sends WHERE attempt=?)",
+            [attempt],
+            |r| r.get(0),
+        ))?;
+        if sent {
+            return Err("already-sent");
+        }
         let (before, grant, created): (String, String, i64) = sql(tx.query_row(
             "SELECT before_json,grant_json,created FROM attempts WHERE key=? AND account=? AND pending=1",
             params![attempt, account],
@@ -510,7 +523,7 @@ impl Store {
         let before: Snapshot = serde_json::from_str(&before).map_err(|_| "shape")?;
         let grant: Grant = serde_json::from_str(&grant).map_err(|_| "shape")?;
         let exact = Write::new(&before, &grant, attempt)?;
-        if before.identity.provider != "zai"
+        if !matches!(before.identity.provider.as_str(), "zai" | crate::reset_agy::PROVIDER)
             || now < created
             || exact.method != write["method"]
             || exact.body != write["body"]
@@ -772,6 +785,7 @@ impl Store {
             usable: false,
             words: None,
             variant: None,
+            refills: None,
         }
     }
     fn adopt_zai_route_rows(db: &Connection, account: &str, customer: &str) -> Result<()> {
@@ -1355,11 +1369,12 @@ impl Store {
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate))?;
         let now = (self.clock)(now)?;
         Self::expire_tokens(&tx, now)?;
-        let (before, g, pending, previous_success): (String, String, bool, bool) = sql(tx.query_row(
-            "SELECT before_json,grant_json,pending,provider_success FROM attempts WHERE key=? AND account=?",
-            params![attempt, account],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-        ))?;
+        let (before, g, pending, previous_success, reserved_at): (String, String, bool, bool, i64) =
+            sql(tx.query_row(
+                "SELECT before_json,grant_json,pending,provider_success,created FROM attempts WHERE key=? AND account=?",
+                params![attempt, account],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+            ))?;
         if !pending {
             let response = Self::committed_result(&tx, account, attempt)?;
             sql(tx.commit())?;
@@ -1368,7 +1383,8 @@ impl Store {
         let before: Snapshot = serde_json::from_str(&before).map_err(|_| "shape")?;
         let g: Grant = serde_json::from_str(&g).map_err(|_| "shape")?;
         let provider_said_spent = previous_success || matches!(outcome, Outcome::Reset | Outcome::PriorSuccess);
-        let sent_at: Option<i64> = if before.identity.provider == "zai" {
+        let marked_sends = matches!(before.identity.provider.as_str(), "zai" | crate::reset_agy::PROVIDER);
+        let marked_at: Option<i64> = if marked_sends {
             sql(tx
                 .query_row("SELECT started_ms FROM zai_sends WHERE attempt=?", [attempt], |r| {
                     r.get(0)
@@ -1377,6 +1393,8 @@ impl Store {
         } else {
             None
         };
+        let agy = before.identity.provider == crate::reset_agy::PROVIDER;
+        let sent_at = marked_at.or(agy.then_some(reserved_at));
         let after = if before.identity.provider == "zai" {
             let current: Option<i64> = sql(tx
                 .query_row(
@@ -1395,7 +1413,7 @@ impl Store {
                     })
             })
         } else {
-            after
+            after.filter(|a| !agy || sent_at.is_some_and(|sent| a.observed_at_ms >= sent))
         };
         let verified = matches!(outcome, Outcome::Reset | Outcome::Ambiguous | Outcome::PriorSuccess)
             && after.is_some_and(|a| verify(&before, &g, a, now, provider_said_spent));
@@ -1879,6 +1897,16 @@ fn refusal_reason(provider: &Value, reason: &str) -> bool {
                     | "reset-ineligible-other"
             )
         || provider == "zai" && matches!(reason, "claim-unproven" | "grant-changed" | "identity-changed")
+        || provider == crate::reset_agy::PROVIDER
+            && matches!(
+                reason,
+                "already-running"
+                    | "grant-changed"
+                    | "identity-changed"
+                    | "grant-unavailable"
+                    | "agy-too-old"
+                    | "credential-host-unavailable"
+            )
         || provider == "codex"
             && matches!(
                 reason,

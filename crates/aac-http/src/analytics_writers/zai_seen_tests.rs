@@ -93,7 +93,7 @@ mod tests {
         let write = json!({"method": reserved.method, "body": reserved.body, "attemptKey": attempt,
         "routeAccount": ACCOUNT, "identity": reserved.identity, "sourceBinding": reserved.source_binding});
         let sent = at_ms + 500;
-        store.mark_zai_send(&write, sent).expect("zai test");
+        store.mark_send(&write, sent).expect("zai test");
         let after = capture(
             store,
             sent + 1_000,

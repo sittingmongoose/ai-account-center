@@ -173,9 +173,9 @@ fn fixture_attempt(store: &mut aac_status::reset::Store) -> (Snapshot, String, S
     });
     let mut wrong = write.clone();
     wrong["body"]["grantType"] = json!("OTHER");
-    assert_eq!(store.mark_zai_send(&wrong, SENT), Err("grant-changed"));
-    store.mark_zai_send(&write, SENT).unwrap();
-    assert!(store.mark_zai_send(&write, SENT).is_err());
+    assert_eq!(store.mark_send(&wrong, SENT), Err("grant-changed"));
+    store.mark_send(&write, SENT).unwrap();
+    assert!(store.mark_send(&write, SENT).is_err());
     (before, key.to_string(), attempt)
 }
 
