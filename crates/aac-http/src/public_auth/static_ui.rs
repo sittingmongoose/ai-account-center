@@ -12,7 +12,7 @@ use serde::Deserialize;
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashMap,
     path::{Path, PathBuf},
     sync::Arc,
     time::{Duration, SystemTime},
@@ -103,8 +103,7 @@ impl StaticUi {
             .ok()
             .and_then(|asset| serde_json::from_slice::<Manifest>(&asset.bytes).ok())
             .unwrap_or_default();
-        let mut checked = HashMap::<String, HashMap<Coding, Variant>>::new();
-        let mut originals = HashSet::<String>::new();
+        let mut listed = HashMap::<String, HashMap<Coding, Variant>>::new();
         for entry in manifest.precompressed.into_iter().take(4096) {
             let Ok(variant) = serde_json::from_value::<Variant>(entry) else {
                 continue;
@@ -118,19 +117,15 @@ impl StaticUi {
                 || variant.bytes == 0
                 || variant.bytes as u64 > ASSET_LIMIT
                 || !super::storage::is_hex(&variant.sha256, 64)
-                || (!originals.contains(&variant.path)
-                    && ui.read(&variant.path, ASSET_LIMIT).is_err())
-                || ui.variant(&variant).is_none()
             {
                 continue;
             }
-            originals.insert(variant.path.clone());
-            checked
+            listed
                 .entry(variant.path.clone())
                 .or_default()
                 .insert(variant.encoding, variant);
         }
-        ui.variants = Arc::new(checked);
+        ui.variants = Arc::new(listed);
         ui
     }
 
@@ -159,6 +154,17 @@ impl StaticUi {
             bytes: axum::body::Bytes::from_static(bytes),
             modified: None,
         })
+    }
+
+    fn present(&self, name: &str) -> bool {
+        match &self.root {
+            Some(root) => {
+                let policy =
+                    ReadPolicy::capped(ASSET_LIMIT).ancestors(Ancestors::NoLinkBelow(root));
+                aac_files::read::open(&root.join(name), &policy).is_ok()
+            }
+            None => self.read(name, ASSET_LIMIT).is_ok(),
+        }
     }
 
     fn variant(&self, variant: &Variant) -> Option<Asset> {
@@ -259,11 +265,14 @@ impl StaticUi {
 
     fn file(&self, relative: &str, headers: &HeaderMap, head: bool) -> Result<Reply, Read> {
         let entries = self.variants.get(relative);
-        let encoding =
-            entries.and_then(|entries| negotiate(header(headers, "accept-encoding")?, entries));
-        let compressed = encoding
-            .and_then(|coding| entries?.get(&coding))
-            .and_then(|variant| Some((self.variant(variant)?, variant)));
+        let compressed = entries
+            .zip(header(headers, "accept-encoding"))
+            .filter(|_| self.present(relative))
+            .and_then(|(entries, accepted)| {
+                ranked(accepted, entries)
+                    .into_iter()
+                    .find_map(|variant| Some((self.variant(variant)?, variant)))
+            });
         let (asset, coding, etag) = if let Some((asset, variant)) = compressed {
             (
                 asset,
@@ -535,20 +544,18 @@ fn quality(parameters: impl Iterator<Item = impl AsRef<str>>) -> u16 {
     quality
 }
 
-fn negotiate(raw: &str, entries: &HashMap<Coding, Variant>) -> Option<Coding> {
+fn ranked<'a>(raw: &str, entries: &'a HashMap<Coding, Variant>) -> Vec<&'a Variant> {
     if raw.len() > 2048 {
-        return None;
+        return Vec::new();
     }
     let mut qualities = HashMap::new();
     for part in raw.split(',') {
         let mut parts = part.split(';');
-        let coding = parts.next()?.trim().to_ascii_lowercase();
+        let coding = parts.next().unwrap_or_default().trim().to_ascii_lowercase();
         qualities.entry(coding).or_insert_with(|| quality(parts));
     }
-    let mut selected = None;
-    let mut best = 0;
-    for coding in [Coding::Br, Coding::Gzip] {
-        let score = qualities
+    let score = |coding: Coding| {
+        qualities
             .get(coding.name())
             .or_else(|| {
                 (coding == Coding::Gzip)
@@ -557,13 +564,15 @@ fn negotiate(raw: &str, entries: &HashMap<Coding, Variant>) -> Option<Coding> {
             })
             .or_else(|| qualities.get("*"))
             .copied()
-            .unwrap_or(0);
-        if entries.contains_key(&coding) && score > best {
-            selected = Some(coding);
-            best = score;
-        }
-    }
-    selected
+            .unwrap_or(0)
+    };
+    let mut accepted: Vec<_> = [Coding::Br, Coding::Gzip]
+        .into_iter()
+        .filter_map(|coding| Some((score(coding), entries.get(&coding)?)))
+        .filter(|(score, _)| *score > 0)
+        .collect();
+    accepted.sort_by_key(|(score, _)| std::cmp::Reverse(*score));
+    accepted.into_iter().map(|(_, variant)| variant).collect()
 }
 
 fn weak_etag(value: &str) -> &str {
@@ -723,4 +732,111 @@ fn unknown_method(method: &Method, path: &str) -> Reply {
     set_header(&mut reply, "content-security-policy", "default-src 'none'");
     set_header(&mut reply, "x-content-type-options", "nosniff");
     reply
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const PAGE: &str = "pkg/0123456789ab/page.js";
+
+    struct Folder {
+        dir: tempfile::TempDir,
+        rows: Vec<serde_json::Value>,
+    }
+
+    impl Folder {
+        fn new() -> Self {
+            let dir = tempfile::tempdir().expect("page folder");
+            std::fs::create_dir_all(dir.path().join("pkg/0123456789ab")).expect("package folder");
+            let mut folder = Self {
+                dir,
+                rows: Vec::new(),
+            };
+            folder.write(PAGE, b"original");
+            folder.list("br", ".br", b"brotli");
+            folder.list("gzip", ".gz", b"gzipped");
+            folder
+        }
+
+        fn write(&self, name: &str, bytes: &[u8]) {
+            std::fs::write(self.dir.path().join(name), bytes).expect("page file");
+        }
+
+        fn list(&mut self, encoding: &str, suffix: &str, bytes: &[u8]) {
+            let file = format!("{PAGE}{suffix}");
+            self.write(&file, bytes);
+            self.rows
+                .push(json!({"path": PAGE, "file": file, "bytes": bytes.len(),
+                "sha256": hex(&Sha256::digest(bytes)), "encoding": encoding}));
+            self.write(
+                MANIFEST,
+                json!({ "precompressed": self.rows }).to_string().as_bytes(),
+            );
+        }
+
+        fn load(&self) -> StaticUi {
+            StaticUi::load(Some(self.dir.path().to_path_buf()), false)
+        }
+    }
+
+    async fn served(ui: &StaticUi, accepted: &str) -> (u16, Option<String>, Vec<u8>) {
+        let mut headers = HeaderMap::new();
+        headers.insert("accept-encoding", accepted.parse().expect("header"));
+        let Ok(reply) = ui.file(PAGE, &headers, false) else {
+            return (404, None, Vec::new());
+        };
+        let coding = reply
+            .headers()
+            .get("content-encoding")
+            .map(|value| value.to_str().expect("coding").to_owned());
+        let status = reply.status().as_u16();
+        let bytes = axum::body::to_bytes(reply.into_body(), 1024)
+            .await
+            .expect("body");
+        (status, coding, bytes.to_vec())
+    }
+
+    fn sent(coding: Option<&str>, bytes: &[u8]) -> (u16, Option<String>, Vec<u8>) {
+        (200, coding.map(str::to_owned), bytes.to_vec())
+    }
+
+    #[tokio::test]
+    async fn a_start_reads_the_list_and_none_of_the_files_in_it() {
+        let folder = Folder::new();
+        for suffix in ["", ".br", ".gz"] {
+            std::fs::remove_file(folder.dir.path().join(format!("{PAGE}{suffix}")))
+                .expect("file leaves before the start");
+        }
+        let ui = folder.load();
+        assert_eq!(served(&ui, "br, gzip").await.0, 404);
+        folder.write(PAGE, b"original");
+        folder.write(&format!("{PAGE}.br"), b"brotli");
+        assert_eq!(served(&ui, "br, gzip").await, sent(Some("br"), b"brotli"));
+    }
+
+    #[tokio::test]
+    async fn a_changed_file_gives_way_to_the_next_one_the_browser_takes() {
+        let folder = Folder::new();
+        let ui = folder.load();
+        assert_eq!(served(&ui, "gzip, br").await, sent(Some("br"), b"brotli"));
+        assert_eq!(
+            served(&ui, "gzip, br;q=0.5").await,
+            sent(Some("gzip"), b"gzipped")
+        );
+        folder.write(&format!("{PAGE}.br"), b"BROTLI");
+        for ui in [&ui, &folder.load()] {
+            assert_eq!(served(ui, "gzip, br").await, sent(Some("gzip"), b"gzipped"));
+            assert_eq!(served(ui, "br").await, sent(None, b"original"));
+        }
+        folder.write(&format!("{PAGE}.gz"), b"cut");
+        assert_eq!(served(&ui, "gzip, br").await, sent(None, b"original"));
+    }
+
+    #[tokio::test]
+    async fn a_compressed_file_is_not_served_without_its_original() {
+        let folder = Folder::new();
+        std::fs::remove_file(folder.dir.path().join(PAGE)).expect("original leaves");
+        assert_eq!(served(&folder.load(), "br, gzip").await.0, 404);
+    }
 }
