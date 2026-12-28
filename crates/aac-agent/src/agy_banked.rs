@@ -12,7 +12,6 @@ use crate::agy_usage::{
 use aac_core::{Cause, Failure};
 use aac_files::antigravity_store::parse_credential;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use fs2::FileExt;
 use serde_json::{Map, Value, json};
 use std::{
     io::Read,
@@ -226,28 +225,18 @@ pub fn parse_summary(summary: &Value, read_at_ms: i64) -> BankedOutcome {
 /// The computer's one banked read lock. A decorated file cannot be locked twice, so a second read
 /// on the same computer is refused with `busy` instead of starting a second server.
 struct OneAtATime {
-    file: std::fs::File,
+    _lease: aac_files::FileLease,
 }
 
 impl OneAtATime {
     fn take(parent: &Path) -> Result<Self, BankedOutcome> {
-        let path = parent.join(LOCK_FILE);
-        let file = std::fs::OpenOptions::new()
-            .create(true)
-            .read(true)
-            .write(true)
-            .truncate(false)
-            .open(&path)
-            .map_err(|_| BankedOutcome::Failed { code: "lock" })?;
-        file.try_lock_exclusive()
-            .map_err(|_| BankedOutcome::Failed { code: "busy" })?;
-        Ok(Self { file })
-    }
-}
-
-impl Drop for OneAtATime {
-    fn drop(&mut self) {
-        let _ = self.file.unlock();
+        match aac_files::try_lock_file(&parent.join(LOCK_FILE)) {
+            Ok(lease) => Ok(Self { _lease: lease }),
+            Err(failure) if failure.cause == Cause::Busy => {
+                Err(BankedOutcome::Failed { code: "busy" })
+            }
+            Err(_) => Err(BankedOutcome::Failed { code: "lock" }),
+        }
     }
 }
 
@@ -279,6 +268,20 @@ impl Drop for Server {
     }
 }
 
+/// The server file a staged home holds, read through the bounded owner and never past its cap.
+fn server_file_bytes(path: &Path) -> Option<Vec<u8>> {
+    let aac_files::read::Read::Bytes(bytes, _) = aac_files::read::read(
+        path,
+        &aac_files::read::ReadPolicy::capped(MAX_SERVER_FILE_BYTES as u64),
+    ) else {
+        return None;
+    };
+    if bytes.is_empty() {
+        return None;
+    }
+    Some(bytes)
+}
+
 /// One place a server publishes its loopback port and its CSRF token.
 struct Published {
     port: u16,
@@ -286,16 +289,7 @@ struct Published {
 }
 
 fn published(path: &Path) -> Option<Published> {
-    let mut handle = std::fs::File::open(path).ok()?;
-    let mut bytes = Vec::new();
-    handle
-        .by_ref()
-        .take((MAX_SERVER_FILE_BYTES + 1) as u64)
-        .read_to_end(&mut bytes)
-        .ok()?;
-    if bytes.len() > MAX_SERVER_FILE_BYTES {
-        return None;
-    }
+    let bytes = server_file_bytes(path)?;
     let value: Value = serde_json::from_slice(&bytes).ok()?;
     let port = u16::try_from(value.get("port")?.as_u64()?).ok()?;
     let csrf = value.get("csrfToken")?.as_str()?.to_owned();
@@ -317,10 +311,7 @@ fn published_path(home: &Path) -> PathBuf {
 
 /// The program id the server file names, when it names one.
 fn pid_at(path: &Path) -> Option<u32> {
-    let bytes = std::fs::read(path).ok()?;
-    if bytes.is_empty() || bytes.len() > MAX_SERVER_FILE_BYTES {
-        return None;
-    }
+    let bytes = server_file_bytes(path)?;
     let value: Value = serde_json::from_slice(&bytes).ok()?;
     value
         .get("pid")?
