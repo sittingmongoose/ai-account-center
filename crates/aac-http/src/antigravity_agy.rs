@@ -1,7 +1,7 @@
 //! Saved Antigravity profile quotas through an agent-side `agy usage --json` read.
 
 use crate::agent_transport::Agents;
-use crate::collection::Collection;
+use crate::collection::{Collection, Verb};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -98,7 +98,7 @@ pub(crate) fn snapshot(profile: &ProfileAsk<'_>, reply: Option<&Value>, now_ms: 
 async fn ask_agents(
     agents: Arc<Agents>,
     collection: Arc<Collection>,
-    verb: &'static str,
+    verb: &'static Verb,
     args: Value,
 ) -> Option<Value> {
     let owner = agents
@@ -121,7 +121,7 @@ async fn ask_agents(
 fn asked(
     agents: &Arc<Agents>,
     collection: &Arc<Collection>,
-    verb: &'static str,
+    verb: &'static Verb,
     args: Value,
 ) -> Option<Value> {
     tokio::runtime::Handle::try_current()
@@ -136,30 +136,11 @@ fn asked(
         })
 }
 
-/// The usage read as a host's tests drive it: one ask for `agy usage`, then the snapshot.
-#[cfg(test)]
-pub(crate) fn collect(
-    agents: &Arc<Agents>,
-    collection: &Arc<Collection>,
-    profile: &ProfileAsk<'_>,
-    credential_bytes: &[u8],
-    now_ms: i64,
-) -> Value {
-    let reply = ask(
-        agents,
-        collection,
-        "agy-usage",
-        profile.profile_id,
-        credential_bytes,
-    );
-    snapshot(profile, reply.as_ref(), now_ms)
-}
-
 /// Ask the agent on the computer that holds the login for one verb's answer.
 pub(crate) fn ask(
     agents: &Arc<Agents>,
     collection: &Arc<Collection>,
-    verb: &'static str,
+    verb: &'static Verb,
     profile_id: &str,
     credential_bytes: &[u8],
 ) -> Option<Value> {

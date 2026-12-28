@@ -291,6 +291,7 @@ fn reclaim_stale_staged_dirs(parent: &Path) {
             None => age.is_some_and(|d| d >= STALE_UNTAGGED_AGE),
         };
         if dead {
+            crate::agy_banked::end_left_server(&child, parent);
             remove_owned_tree_no_follow(&child, 0);
         }
     }

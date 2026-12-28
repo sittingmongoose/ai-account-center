@@ -454,35 +454,39 @@ impl Call {
     }
 
     pub(crate) fn bounded(&self, verb: &str) -> bool {
+        [
+            "health",
+            "cursor-open",
+            "muse-login-identity",
+            "inventory",
+            "apps",
+            "signin-expiry",
+            "quota-read",
+            "agy-usage",
+            "agy-banked",
+            "scan-usage",
+            "t3-pins",
+            "key-store",
+            "claude-history",
+            "failover-inventory",
+            "failover-collect",
+            "codex-renew",
+            "launch",
+            "claude-host",
+            "signin-session",
+            "login-inventory",
+            "login-put",
+            "login-remove",
+            "login-copy",
+            "login-apply",
+            "login-unapply",
+        ]
+        .contains(&verb)
+            && self.within_limits(verb)
+    }
+
+    pub(crate) fn within_limits(&self, verb: &str) -> bool {
         word(&self.call_id)
-            && [
-                "health",
-                "cursor-open",
-                "muse-login-identity",
-                "inventory",
-                "apps",
-                "signin-expiry",
-                "quota-read",
-                "agy-usage",
-                "agy-banked",
-                "scan-usage",
-                "t3-pins",
-                "key-store",
-                "claude-history",
-                "failover-inventory",
-                "failover-collect",
-                "codex-renew",
-                "launch",
-                "claude-host",
-                "signin-session",
-                "login-inventory",
-                "login-put",
-                "login-remove",
-                "login-copy",
-                "login-apply",
-                "login-unapply",
-            ]
-            .contains(&verb)
             && self.deadline_ms != 0
             && self.deadline_ms
                 <= if verb == "apps" {

@@ -26,8 +26,6 @@ pub const VERB: &str = "agy-banked";
 pub const METHOD: &str = "agy-banked";
 /// The Connect method agy's own server answers with the account's quota summary.
 pub const SUMMARY_METHOD: &str = "RetrieveUserQuotaSummary";
-/// How long a read stays good for: one hour, decided by the caller from `readAtMs`.
-pub const DUE_MS: i64 = 3_600_000;
 /// The most entries one answer may carry.
 pub const MAX_RESETS: usize = 32;
 const MAX_SERVER_FILE_BYTES: usize = 64 * 1024;
@@ -128,10 +126,10 @@ fn one_reset(raw: &Value, read_at_ms: i64) -> Result<Option<Value>, ()> {
         .or_else(|| row.get("reset_id"))
         .and_then(reset_id)
         .ok_or(())?;
-    let expires_at_ms = row
-        .get("expireTime")
-        .or_else(|| row.get("expire_time"))
-        .and_then(millis);
+    let expires_at_ms = match row.get("expireTime").or_else(|| row.get("expire_time")) {
+        None | Some(Value::Null) => None,
+        Some(word) => Some(millis(word).ok_or(())?),
+    };
     if expires_at_ms.is_some_and(|at| at <= read_at_ms) {
         return Ok(None);
     }
@@ -189,11 +187,10 @@ fn one_reset(raw: &Value, read_at_ms: i64) -> Result<Option<Value>, ()> {
     Ok(Some(Value::Object(kept)))
 }
 
-/// Read the list out of one quota summary answer. An entry whose expiry has passed is dropped;
-/// an entry that is not a reset at all makes the whole answer `shape`.
+/// Read the list out of one quota summary answer. An entry whose expiry has passed is dropped; an
+/// entry with a part that cannot be read makes the whole answer `shape`.
 pub fn parse_summary(summary: &Value, read_at_ms: i64) -> BankedOutcome {
     let body = summary.get("response").unwrap_or(summary);
-    let body = body.get("quotaSummary").unwrap_or(body);
     let raw = body
         .get("bankedResets")
         .or_else(|| body.get("banked_resets"));
@@ -321,29 +318,22 @@ fn pid_at(path: &Path) -> Option<u32> {
         .filter(|pid| *pid > 1)
 }
 
-/// A server left behind by a read that was cut short (its agent was killed), ended before the next
-/// one starts. Only a program whose own environment or command line names a home below `parent`
+/// End the server a staged home was left with, before that home goes: its file is the only place
+/// that names it. Only a program whose own environment or command line names a home below `parent`
 /// is touched: every staged read of ours lives there.
-fn end_leftover_servers(parent: &Path) {
-    let Ok(entries) = std::fs::read_dir(parent) else {
+pub(crate) fn end_left_server(home: &Path, parent: &Path) {
+    let Some(pid) = pid_at(&published_path(home)) else {
         return;
     };
-    for entry in entries.flatten() {
-        let home = entry.path();
-        if !home.is_dir() {
-            continue;
-        }
-        let Some(pid) = pid_at(&published_path(&home)) else {
-            continue;
-        };
-        if !aac_files::process::names_path_below(pid, parent) {
-            continue;
-        }
-        end_group(pid);
-        let deadline = Instant::now() + Duration::from_secs(2);
-        while !aac_files::process::is_dead(pid) && Instant::now() < deadline {
-            std::thread::sleep(WAIT_POLL);
-        }
+    if !aac_files::process::names_path_below(pid, parent) {
+        return;
+    }
+    end_group(pid);
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while aac_files::process::group_members(pid).is_some_and(|members| !members.is_empty())
+        && Instant::now() < deadline
+    {
+        std::thread::sleep(WAIT_POLL);
     }
 }
 
@@ -410,28 +400,22 @@ fn spawn_server(staged: &StagedAgyHome, binary: &Path) -> Option<Server> {
     cmd.spawn().ok().map(|child| Server { child })
 }
 
-fn url(port: u16, method: &str) -> String {
-    format!("http://127.0.0.1:{port}/exa.language_server_pb.LanguageServerService/{method}")
+fn url(port: u16) -> String {
+    format!("http://127.0.0.1:{port}/exa.language_server_pb.LanguageServerService/{SUMMARY_METHOD}")
 }
 
-async fn send(
-    port: u16,
-    csrf: &str,
-    method: &str,
-    body: &Value,
-    budget: Duration,
-) -> Result<(u16, Value), BankedOutcome> {
+async fn ask(port: u16, csrf: &str, budget: Duration) -> Result<Value, BankedOutcome> {
     let client = reqwest::Client::builder()
         .timeout(budget)
         .no_proxy()
         .build()
         .map_err(|_| BankedOutcome::Failed { code: "client" })?;
     let answer = client
-        .post(url(port, method))
+        .post(url(port))
         .header("Content-Type", "application/json")
         .header("Connect-Protocol-Version", "1")
         .header("x-codeium-csrf-token", csrf)
-        .body(body.to_string())
+        .body("{}")
         .send()
         .await;
     let answer = match answer {
@@ -441,7 +425,9 @@ async fn send(
         }
         Err(_) => return Err(BankedOutcome::Failed { code: "call" }),
     };
-    let status = answer.status().as_u16();
+    if !answer.status().is_success() {
+        return Err(BankedOutcome::Failed { code: "status" });
+    }
     let mut answer = answer;
     let mut body = Vec::new();
     while let Some(chunk) = answer
@@ -454,93 +440,7 @@ async fn send(
         }
         body.extend_from_slice(&chunk);
     }
-    let value = serde_json::from_slice::<Value>(&body)
-        .map_err(|_| BankedOutcome::Failed { code: "shape" })?;
-    Ok((status, value))
-}
-
-/// The computer's one server slot, taken as the house lease: a second read or claim on the same
-/// computer is refused with `busy` instead of starting a second server.
-pub(crate) struct Exclusive {
-    _lease: OneAtATime,
-}
-
-pub(crate) fn exclusive(
-    home: &Path,
-    runtime_dir: Option<&Path>,
-) -> Result<Exclusive, BankedOutcome> {
-    let parent = staged_parent_dir(home, runtime_dir)
-        .map_err(|_| BankedOutcome::Failed { code: "staging" })?;
-    let lease = OneAtATime::take(&parent)?;
-    end_leftover_servers(&parent);
-    Ok(Exclusive { _lease: lease })
-}
-
-/// One live server: its port and token, its own deadline, and one stop that ends its group.
-pub(crate) struct Live {
-    server: Server,
-    port: u16,
-    csrf: String,
-    deadline: Instant,
-}
-
-impl Live {
-    pub(crate) fn stop(mut self) {
-        self.server.stop();
-    }
-
-    pub(crate) fn left(&self) -> Duration {
-        self.deadline.saturating_duration_since(Instant::now())
-    }
-
-    pub(crate) async fn call(
-        &self,
-        method: &str,
-        body: &Value,
-        budget: Duration,
-    ) -> Result<(u16, Value), BankedOutcome> {
-        let left = self.left().min(budget);
-        if left.is_zero() {
-            return Err(BankedOutcome::Failed { code: "timeout" });
-        }
-        send(self.port, &self.csrf, method, body, left).await
-    }
-
-    pub(crate) async fn summary(&self) -> Result<Value, BankedOutcome> {
-        let (status, value) = self.call(SUMMARY_METHOD, &json!({}), CALL_BUDGET).await?;
-        if !(200..300).contains(&status) {
-            return Err(BankedOutcome::Failed { code: "status" });
-        }
-        Ok(value)
-    }
-}
-
-/// Start one server in a staged home and wait until it says on its own output that it runs.
-pub(crate) async fn live(
-    binary: &Path,
-    staged: &StagedAgyHome,
-    budget: Duration,
-) -> Result<Live, BankedOutcome> {
-    let deadline = Instant::now() + budget;
-    let Some(mut server) = spawn_server(staged, binary) else {
-        return Err(BankedOutcome::Failed { code: "spawn" });
-    };
-    let start_deadline = (Instant::now() + START_BUDGET).min(deadline);
-    let stdout = server.child.stdout.take();
-    let staged_home = staged.path().to_path_buf();
-    let waiting =
-        tokio::task::spawn_blocking(move || wait_published(&staged_home, stdout, start_deadline));
-    let found = waiting.await.ok().flatten();
-    let Some(found) = found.filter(|_| !crate::agy_usage::stop_requested()) else {
-        server.stop();
-        return Err(BankedOutcome::Failed { code: "start" });
-    };
-    Ok(Live {
-        server,
-        port: found.port,
-        csrf: found.csrf,
-        deadline,
-    })
+    serde_json::from_slice::<Value>(&body).map_err(|_| BankedOutcome::Failed { code: "shape" })
 }
 
 /// One read of the account's banked resets: one server, one call, one stop.
@@ -576,31 +476,55 @@ pub async fn read_once_within(
             code: "unsafe-binary",
         };
     }
-    let locked_home = home.to_path_buf();
-    let locked_runtime = runtime_dir.map(Path::to_path_buf);
-    let taken =
-        tokio::task::spawn_blocking(move || exclusive(&locked_home, locked_runtime.as_deref()))
-            .await;
-    let _one = match taken {
-        Ok(Ok(one)) => one,
-        Ok(Err(code)) => return code,
-        Err(_) => {
-            return BankedOutcome::Failed { code: "lock" };
-        }
-    };
-    if crate::agy_usage::stop_requested() {
-        return BankedOutcome::Failed { code: "stopped" };
-    }
-    let Ok(staged) = StagedAgyHome::create(home, runtime_dir, token_bytes) else {
+    let Ok(parent) = staged_parent_dir(home, runtime_dir) else {
         return BankedOutcome::Failed { code: "staging" };
     };
-    let server = match live(binary, &staged, budget).await {
-        Ok(server) => server,
-        Err(failed) => return failed,
+    let (staged_for, runtime_dir, token) = (
+        home.to_path_buf(),
+        runtime_dir.map(Path::to_path_buf),
+        token_bytes.to_vec(),
+    );
+    let taken = tokio::task::spawn_blocking(move || {
+        let one = OneAtATime::take(&parent)?;
+        if crate::agy_usage::stop_requested() {
+            return Err(BankedOutcome::Failed { code: "stopped" });
+        }
+        StagedAgyHome::create(&staged_for, runtime_dir.as_deref(), &token)
+            .map(|staged| (one, staged))
+            .map_err(|()| BankedOutcome::Failed { code: "staging" })
+    })
+    .await;
+    let (_one, staged) = match taken {
+        Ok(Ok(taken)) => taken,
+        Ok(Err(failed)) => return failed,
+        Err(_) => return BankedOutcome::Failed { code: "lock" },
     };
-    let read = server.summary().await;
+    let deadline = Instant::now() + budget;
+    let Some(mut server) = spawn_server(&staged, binary) else {
+        return BankedOutcome::Failed { code: "spawn" };
+    };
+    let start_deadline = (Instant::now() + START_BUDGET).min(deadline);
+    let stdout = server.child.stdout.take();
+    let staged_home = staged.path().to_path_buf();
+    let waiting =
+        tokio::task::spawn_blocking(move || wait_published(&staged_home, stdout, start_deadline));
+    let found = waiting.await.ok().flatten();
+    let Some(found) = found.filter(|_| !crate::agy_usage::stop_requested()) else {
+        server.stop();
+        return BankedOutcome::Failed { code: "start" };
+    };
+    let left = deadline.saturating_duration_since(Instant::now());
+    if left.is_zero() {
+        server.stop();
+        return BankedOutcome::Failed { code: "timeout" };
+    }
+    if crate::agy_usage::stop_requested() {
+        server.stop();
+        return BankedOutcome::Failed { code: "stopped" };
+    }
+    let answer = ask(found.port, &found.csrf, left.min(CALL_BUDGET)).await;
     server.stop();
-    match read {
+    match answer {
         Ok(summary) => parse_summary(&summary, read_at_ms),
         Err(failed) => failed,
     }
@@ -799,6 +723,23 @@ mod tests {
             matches!(parse_summary(&summary(rows), 5), BankedOutcome::Ok { .. }),
             "a thousand resets is a count this read can carry"
         );
+    }
+
+    #[test]
+    fn an_expiry_that_cannot_be_read_makes_the_answer_unreadable() {
+        for expiry in [json!("soon"), json!(""), json!(1_799_107_200)] {
+            let rows = json!([{"resetId": "a", "remainingCount": 1, "expireTime": expiry}]);
+            assert_eq!(
+                parse_summary(&summary(rows), 5),
+                BankedOutcome::Failed { code: "shape" },
+                "an expiry of {expiry} became a reset without an end"
+            );
+        }
+        let rows = json!([{"resetId": "a", "remainingCount": 1}]);
+        assert!(matches!(
+            parse_summary(&summary(rows), 5),
+            BankedOutcome::Ok { .. }
+        ));
     }
 
     #[test]
