@@ -627,7 +627,7 @@ fn a_cursor_with_no_chats_at_all_says_its_listing_was_whole() {
     let tools = &protocol::scan(&r, h, &env(h))["discovery"]["tools"];
     assert_eq!(tools["cursor"]["installed"], true);
     assert_eq!(tools["cursor"]["counts"]["filesFound"], 0);
-    assert_eq!(tools["cursor"]["listingWhole"], true, "{tools}");
+    assert_eq!(tools["cursor"]["listingWhole"], true, "{tools:?}");
 }
 
 #[test]
@@ -638,7 +638,7 @@ fn a_cursor_listing_cut_by_the_budget_is_not_a_whole_listing() {
     let tools = discover::presence(h, &env(h), &[], std::time::Duration::ZERO);
     assert_eq!(tools["cursor"]["installed"], true);
     assert_eq!(tools["cursor"]["partial"], true);
-    assert_ne!(tools["cursor"]["listingWhole"], true, "{tools}");
+    assert_ne!(tools["cursor"]["listingWhole"], true, "{tools:?}");
 }
 
 #[cfg(unix)]
@@ -653,7 +653,7 @@ fn a_linked_cursor_chat_folder_is_not_a_whole_listing() {
     r.presence = true;
     let tools = &protocol::scan(&r, h, &env(h))["discovery"]["tools"];
     assert_eq!(tools["cursor"]["counts"]["filesFound"], 0);
-    assert_ne!(tools["cursor"]["listingWhole"], true, "{tools}");
+    assert_ne!(tools["cursor"]["listingWhole"], true, "{tools:?}");
 }
 
 #[ignore = "10,000 files: one lane, before and after"]
