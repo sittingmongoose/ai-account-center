@@ -411,6 +411,10 @@ pub(crate) mod tests {
             let notes = tempfile::tempdir().expect("notes");
             let script = format!(
                 r#"#!/bin/sh
+if [ "$1" = '--version' ]; then
+  echo '{{"name":"aac-agent","version":"test1","protocol":1,"target":"x86_64-unknown-linux-gnu"}}'
+  exit 0
+fi
 read -r request
 case "$request" in *'"verb":"agy-banked"'*) ;; *) exit 1 ;; esac
 printf x >> '{notes}/asked'
