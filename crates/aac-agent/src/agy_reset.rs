@@ -87,7 +87,7 @@ fn expires_at_ms(entry: &Value) -> Option<i64> {
 }
 
 fn left_of(summary: &Value, reset_id: &str) -> Option<u64> {
-    let BankedOutcome::Ok { resets, .. } = parse_summary(summary, i64::MAX) else {
+    let BankedOutcome::Ok { resets, .. } = parse_summary(summary, 0) else {
         return None;
     };
     resets
@@ -179,6 +179,7 @@ pub async fn claim_once_within(
     .await
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn send_one(
     binary: &Path,
     home: &Path,
@@ -274,6 +275,7 @@ async fn send_one(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn prove(
     binary: &Path,
     home: &Path,
