@@ -616,3 +616,69 @@ fn more_than_512_folders_still_hit_the_signature_limit() {
         "{answer}"
     );
 }
+
+#[test]
+fn a_cursor_with_no_chats_at_all_says_its_listing_was_whole() {
+    let home = tempfile::tempdir().unwrap();
+    let h = home.path();
+    fs::create_dir_all(h.join(".cursor")).unwrap();
+    let mut r = request(&["claude"]);
+    r.presence = true;
+    let tools = &protocol::scan(&r, h, &env(h))["discovery"]["tools"];
+    assert_eq!(tools["cursor"]["installed"], true);
+    assert_eq!(tools["cursor"]["counts"]["filesFound"], 0);
+    assert_eq!(tools["cursor"]["listingWhole"], true, "{tools}");
+}
+
+#[test]
+fn a_cursor_listing_cut_by_the_budget_is_not_a_whole_listing() {
+    let home = tempfile::tempdir().unwrap();
+    let h = home.path();
+    fs::create_dir_all(h.join(".cursor/chats")).unwrap();
+    let tools = discover::presence(h, &env(h), &[], std::time::Duration::ZERO);
+    assert_eq!(tools["cursor"]["installed"], true);
+    assert_eq!(tools["cursor"]["partial"], true);
+    assert_ne!(tools["cursor"]["listingWhole"], true, "{tools}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_linked_cursor_chat_folder_is_not_a_whole_listing() {
+    let home = tempfile::tempdir().unwrap();
+    let h = home.path();
+    let elsewhere = tempfile::tempdir().unwrap();
+    fs::create_dir_all(h.join(".cursor")).unwrap();
+    std::os::unix::fs::symlink(elsewhere.path(), h.join(".cursor/chats")).unwrap();
+    let mut r = request(&["claude"]);
+    r.presence = true;
+    let tools = &protocol::scan(&r, h, &env(h))["discovery"]["tools"];
+    assert_eq!(tools["cursor"]["counts"]["filesFound"], 0);
+    assert_ne!(tools["cursor"]["listingWhole"], true, "{tools}");
+}
+
+#[ignore = "10,000 files: one lane, before and after"]
+#[test]
+fn ten_thousand_files_hold_the_presence_walk() {
+    let home = tempfile::tempdir().unwrap();
+    let h = home.path();
+    fs::create_dir_all(h.join(".cursor")).unwrap();
+    for n in 0..10_000u32 {
+        write(&h.join(format!(".cursor/projects/p{}/x{n}.db", n % 64)), "");
+    }
+    let started = std::time::Instant::now();
+    let tools = discover::presence(h, &env(h), &[], std::time::Duration::from_secs(3));
+    let spent = started.elapsed();
+    let peak = fs::read_to_string("/proc/self/status")
+        .ok()
+        .and_then(|text| {
+            text.lines()
+                .find(|line| line.starts_with("VmHWM"))
+                .map(str::to_string)
+        })
+        .unwrap_or_default();
+    println!(
+        "RESULT 10k-files {spent:?} {} peak {peak}",
+        tools["cursor"]["counts"]
+    );
+    assert_eq!(tools["cursor"]["counts"]["filesFound"], 0);
+}
