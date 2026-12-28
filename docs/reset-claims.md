@@ -28,7 +28,7 @@ or null, so any signed-in session can Check again after a reload). Inventory als
 `canonicalAccountKey`: saved profile aliases for the same provider account and organization share
 pending discovery, history and the UI's spend lock. Check again still requires evidence matching
 the attempt's original profile, host and source binding to confirm settlement; another alias's
-evidence leaves it unconfirmed. A confirmed claim or check answers `windows`:
+evidence leaves it unconfirmed. Antigravity is the exception: there the account decides, as described below. A confirmed claim or check answers `windows`:
 each verified window's id and used percent from the verification read (empty unless confirmed; for Codex, only
 the windows whose used percent fell). A confirmed Claude full or Fable reset reports any refill without a comparable
 before and after reading in `unobservedWindows`. Prepare also answers `usage`: the id and used percent of each window the
@@ -89,15 +89,29 @@ use a reset; one that is read through another program's login has no login AAC c
   the ledger; a marked attempt is never sent a second time. The agent then reads the list and sends only
   when the entry still has the confirmed count and expiry and is claimable. The request carries the attempt key
   as its one request id. No answer is ever tried again.
-- **Proof.** Google's answer to the claim proves nothing by itself. `claimed` needs a new server's
-  read in which the exact entry has one less, or in which it is gone and Google accepted this very attempt.
+- **A computer that sleeps** between the agent's last look and the send can't send late. The agent notes the wall
+  clock when the request arrives and looks again directly before the send. Past the request's own time limit, or
+  when the clock went back, it sends nothing.
 - **Refusals** by Google or by AAC's own checks spend nothing and close the attempt.
-- **A lost answer** stays `claimed-unconfirmed`, also after a restart of the dashboard, and blocks every other
-  claim on that account. Check again settles it. One less is `claimed`. From three minutes after the send, the
-  same count is `not-applied`. When two separate readable lists from then on no longer hold the entry, the
-  attempt closes with `answerLost`: as `already-used` when it went before its expiry, because this click or
-  someone else used it, and as `no-credit` when it was first missed after its expiry, because then nobody can
-  tell. An unreadable or failed read counts for neither.
+- **Never sent.** An attempt without its mark in the ledger never went out. The next check closes it as `not-sent`,
+  whatever the count shows.
+- **Whose read counts.** The claim locks the account, so any later read of that same account settles it, also under
+  another profile name after the account was removed and signed in again. A read of another account never does.
+- **How a claim ends.** Google's answer proves nothing by itself. A new server's read decides, and it counts only
+  when it began after the send, by the ledger's own order of reads. Until then the attempt is
+  `claimed-unconfirmed`, also after a restart of the dashboard, and blocks every other claim on that account.
+  Check again reads once more.
+
+| The exact entry in that read | Google accepted the claim | The answer was lost |
+| --- | --- | --- |
+| One less | `claimed` | `claimed` |
+| Two or more less | `claimed` | From three minutes: `already-used` |
+| The same count or more | From three minutes: `claimed`, with the count Google still shows | From three minutes: `not-applied`, with the count Google shows |
+| Gone | `claimed` | Two separate reads from three minutes on: `already-used`, or `no-credit` when it was first missed after its expiry |
+
+The three minutes run from the send on the dashboard's clock. When that clock went back since, they run from the
+first check after it. `already-used` and `no-credit` carry `answerLost`: this click or someone else used the reset, or
+nobody can tell. `stillLeft` is the count Google showed. An unreadable or failed read counts for nothing.
 
 ### Lost-answer recovery limits
 

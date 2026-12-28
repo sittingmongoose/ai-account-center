@@ -542,12 +542,12 @@ impl AccountState {
         if self.latest().is_some_and(|r| r.pending) {
             return plain_bad(STILL_UNCONFIRMED);
         }
-        self.closed_without_an_answer()
-            .map(|r| result_said(r, provider))
+        self.closed_late().map(|r| result_said(r, provider))
     }
-    fn closed_without_an_answer(&self) -> Option<&ClaimResult> {
+    fn closed_late(&self) -> Option<&ClaimResult> {
         self.latest().filter(|r| {
-            r.answer_lost && self.closed_by_check.as_deref() == Some(r.attempt_key.as_str())
+            (r.answer_lost || r.still_left.is_some())
+                && self.closed_by_check.as_deref() == Some(r.attempt_key.as_str())
         })
     }
     pub fn older_receipts(&self) -> Vec<String> {
@@ -559,7 +559,7 @@ impl AccountState {
             }
             _ => None,
         });
-        let own = own.or_else(|| self.closed_without_an_answer().map(|r| &r.attempt_key));
+        let own = own.or_else(|| self.closed_late().map(|r| &r.attempt_key));
         let mut rows: BTreeMap<&String, &ClaimResult> =
             self.receipts.iter().map(|(k, (_, r))| (k, r)).collect();
         if let Some(r) = self.latest() {

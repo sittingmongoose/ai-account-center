@@ -101,6 +101,7 @@ pub struct ClaimResult {
     #[serde(deserialize_with = "nullable")]
     pub unobserved_windows: Vec<String>,
     pub answer_lost: bool,
+    pub still_left: Option<u32>,
     #[serde(deserialize_with = "nullable")]
     pub sent_usage: Vec<Refilled>,
 }
@@ -694,6 +695,19 @@ pub fn result_said(r: &ClaimResult, provider: &str) -> Said {
     said
 }
 
+fn still_left_words(outcome: &str, left: u32) -> Option<String> {
+    match outcome {
+        "claimed" => Some(format!(
+            "Google confirmed this reset, but still shows {left} left."
+        )),
+        "not-applied" => Some(format!("No reset was taken off. Google shows {left} left.")),
+        "already-used" => Some(format!(
+            "This reset was used, by this click or somewhere else. Google shows {left} left."
+        )),
+        _ => None,
+    }
+}
+
 fn result_words(r: &ClaimResult, provider: &str) -> Said {
     let plain = |text: &str| Said {
         text: text.into(),
@@ -705,6 +719,12 @@ fn result_words(r: &ClaimResult, provider: &str) -> Said {
         bad: true,
         check: false,
     };
+    if let Some(words) = r
+        .still_left
+        .and_then(|left| still_left_words(&r.outcome, left))
+    {
+        return plain(&words);
+    }
     match r.outcome.as_str() {
         "claimed" if !r.unobserved_windows.is_empty() => {
             let limits = r.unobserved_windows.iter().map(|id| match id.as_str() {
@@ -726,9 +746,6 @@ fn result_words(r: &ClaimResult, provider: &str) -> Said {
             plain(&text)
         }
         "claimed" => plain("Reset applied and confirmed."),
-        "not-applied" if provider == "antigravity" => {
-            plain("The reset was not applied and was not spent. It is still there.")
-        }
         "not-applied" => plain("The reset was not applied. The same pack is still available."),
         "claimed-unconfirmed" if r.provider_success && provider == "codex" => Said {
             text: "Reset was applied, but AAC hasn't seen the credit spent yet. Check again.".into(),
@@ -4229,6 +4246,32 @@ mod tests {
     }
 
     #[test]
+    fn a_claim_that_ended_with_resets_left_says_how_many_google_shows() {
+        let said = |outcome: &str, left: serde_json::Value| {
+            let result = serde_json::json!({"outcome": outcome, "answerLost": outcome == "already-used", "stillLeft": left});
+            let said = result_said(&serde_json::from_value(result).unwrap(), "antigravity");
+            assert!(!said.bad && !said.check, "{}", said.text);
+            said.text
+        };
+        assert_eq!(
+            said("claimed", 2.into()),
+            "Google confirmed this reset, but still shows 2 left."
+        );
+        assert_eq!(
+            said("not-applied", 3.into()),
+            "No reset was taken off. Google shows 3 left."
+        );
+        assert_eq!(
+            said("already-used", 1.into()),
+            "This reset was used, by this click or somewhere else. Google shows 1 left."
+        );
+        assert_eq!(
+            said("claimed", serde_json::Value::Null),
+            "Reset applied and confirmed."
+        );
+    }
+
+    #[test]
     fn an_antigravity_claim_that_got_no_answer_ends_in_words_that_blame_nobody() {
         let said = |outcome: &str, lost: bool, provider: &str| {
             result_said(
@@ -4252,10 +4295,6 @@ mod tests {
         assert_eq!(
             said("no-credit", false, "antigravity"),
             "That reset is no longer there. Nothing was spent."
-        );
-        assert_eq!(
-            said("not-applied", false, "antigravity"),
-            "The reset was not applied and was not spent. It is still there."
         );
         assert_eq!(
             said("unavailable", false, "antigravity"),

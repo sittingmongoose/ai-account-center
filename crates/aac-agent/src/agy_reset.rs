@@ -95,8 +95,19 @@ fn objection(list: &BankedOutcome, confirmed: &Confirmed) -> Option<&'static str
     (entry["claimable"] != json!(true) || confirmed.left == 0).then_some("not-claimable")
 }
 
-/// Send one claim for exactly the confirmed entry, or say why it was not sent.
-pub async fn claim_once(asked: &Asked, confirmed: &Confirmed, budget: Duration) -> ClaimOutcome {
+/// Send one claim for exactly the confirmed entry, or say why it was not sent. `clock` is the
+/// computer's wall clock: it also runs while the computer sleeps, so a claim that slept past its
+/// budget between its last read and its send stays unsent.
+pub async fn claim_once(
+    asked: &Asked,
+    confirmed: &Confirmed,
+    budget: Duration,
+    clock: impl Fn() -> i64,
+) -> ClaimOutcome {
+    let arrived = clock();
+    let in_time = || {
+        u128::try_from(clock().saturating_sub(arrived)).is_ok_and(|past| past <= budget.as_millis())
+    };
     if !validate_agy_binary(&asked.binary) {
         return ClaimOutcome::NotSent("unsafe-binary");
     }
@@ -128,6 +139,7 @@ pub async fn claim_once(asked: &Asked, confirmed: &Confirmed, budget: Duration) 
     };
     let outcome = match objection(&list, confirmed) {
         Some(code) => ClaimOutcome::NotSent(code),
+        None if !in_time() => ClaimOutcome::NotSent("late"),
         None => {
             let body = json!({
                 "resetId": confirmed.reset_id,
@@ -185,5 +197,5 @@ pub async fn run_verb(args: &Value, deadline_ms: u64) -> Result<Value, Failure> 
     let confirmed =
         confirmed(args).ok_or_else(|| Failure::new(Cause::Refused, "no exact reset to claim"))?;
     let budget = Duration::from_millis(deadline_ms).saturating_sub(REPLY_MARGIN);
-    Ok(reply(claim_once(&asked, &confirmed, budget).await))
+    Ok(reply(claim_once(&asked, &confirmed, budget, now_ms).await))
 }

@@ -244,12 +244,28 @@ impl World {
     }
 
     async fn claim(&self, confirmed: &Confirmed) -> ClaimOutcome {
-        claim_once(&self.asked, confirmed, BUDGET).await
+        self.claim_by(confirmed, BUDGET, wall_ms).await
+    }
+
+    async fn claim_by(
+        &self,
+        confirmed: &Confirmed,
+        budget: Duration,
+        clock: impl Fn() -> i64,
+    ) -> ClaimOutcome {
+        claim_once(&self.asked, confirmed, budget, clock).await
     }
 
     fn lines(&self, name: &str) -> usize {
         fs::read_to_string(self.dir.path().join(name)).map_or(0, |text| text.lines().count())
     }
+}
+
+fn wall_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64
 }
 
 fn confirmed(reset_id: &str, left: u64) -> Confirmed {
@@ -432,11 +448,33 @@ async fn a_claim_that_waits_past_its_limit_is_busy_and_not_sent() {
     }
     let held = aac_files::lock_file(&parent.join("agy-banked.lock")).unwrap();
     let entry = confirmed(RESET, 2);
-    let waited = claim_once(&world.asked, &entry, Duration::from_millis(400)).await;
+    let waited = world
+        .claim_by(&entry, Duration::from_millis(400), wall_ms)
+        .await;
     assert_eq!(waited, ClaimOutcome::NotSent("busy"));
     assert_eq!(world.lines("starts"), 0);
     drop(held);
     assert_eq!(world.claim(&entry).await, ClaimOutcome::Accepted);
+}
+
+#[tokio::test]
+async fn a_computer_that_slept_past_the_limit_or_whose_clock_went_back_sends_nothing() {
+    let limit = BUDGET.as_millis() as i64;
+    for (woke_after, outcome, claims) in [
+        (limit, ClaimOutcome::Accepted, 1),
+        (limit + 1, ClaimOutcome::NotSent("late"), 0),
+        (-1, ClaimOutcome::NotSent("late"), 0),
+    ] {
+        let world = World::new(vec![list(2)], vec![("200 OK", Some(claimed()))]);
+        let looks = std::cell::Cell::new(0);
+        let clock = || match looks.replace(looks.get() + 1) {
+            0 => 1_000_000,
+            _ => 1_000_000 + woke_after,
+        };
+        let sent = world.claim_by(&confirmed(RESET, 2), BUDGET, clock).await;
+        assert_eq!(sent, outcome, "awake again after {woke_after} ms");
+        assert_eq!(world.server.claims().len(), claims);
+    }
 }
 
 #[tokio::test]

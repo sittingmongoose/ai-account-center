@@ -1,5 +1,23 @@
-use crate::reset::{Grant, Result, Snapshot};
+use crate::reset::{Grant, Identity, Result, Snapshot};
 use serde_json::{Value, json};
+
+pub struct Claim<'a> {
+    pub before: &'a Snapshot,
+    pub grant: &'a Grant,
+    pub said_yes: bool,
+    pub waited_ms: i64,
+    pub missed_at_ms: Option<i64>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum End {
+    Open,
+    Missed,
+    Claimed { still_left: Option<u32> },
+    NotApplied { still_left: Option<u32> },
+    Used { still_left: Option<u32> },
+    Expired,
+}
 
 pub trait Rules: Sync {
     fn kind(&self, g: &Grant) -> Option<(&'static str, &'static str)>;
@@ -17,11 +35,22 @@ pub trait Rules: Sync {
     }
     fn blocked(&self, s: &Snapshot, g: &Grant) -> Option<&'static str>;
     fn write(&self, s: &Snapshot, g: &Grant, attempt: &str) -> Result<(&'static str, Value)>;
-    fn verify(&self, before: &Snapshot, g: &Grant, after: &Snapshot, provider_said_spent: bool) -> bool;
-    fn unspent(&self, _before: &Snapshot, _g: &Grant, _after: &Snapshot, _since_send_ms: i64) -> bool {
+    fn same_account(&self, claimed: &Identity, read: &Identity) -> bool {
+        claimed == read
+    }
+    fn end(&self, claim: &Claim<'_>, after: &Snapshot) -> End {
+        if self.verify(claim.before, claim.grant, after, claim.said_yes) {
+            End::Claimed { still_left: None }
+        } else if !claim.said_yes && self.unspent(claim.before, claim.grant, after, claim.waited_ms) {
+            End::NotApplied { still_left: None }
+        } else {
+            End::Open
+        }
+    }
+    fn verify(&self, _before: &Snapshot, _g: &Grant, _after: &Snapshot, _provider_said_spent: bool) -> bool {
         false
     }
-    fn gone(&self, _g: &Grant, _after: &Snapshot, _since_send_ms: i64) -> bool {
+    fn unspent(&self, _before: &Snapshot, _g: &Grant, _after: &Snapshot, _since_send_ms: i64) -> bool {
         false
     }
 }

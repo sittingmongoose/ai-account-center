@@ -1,5 +1,5 @@
 use crate::reset::{Grant, Identity, ReadTicket, Result, Snapshot};
-use crate::reset_rules::Rules;
+use crate::reset_rules::{Claim, End, Rules};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
@@ -41,19 +41,29 @@ impl Rules for Agy {
         ))
     }
 
-    fn verify(&self, _before: &Snapshot, g: &Grant, after: &Snapshot, provider_said_spent: bool) -> bool {
-        match after.grants.iter().find(|n| n.id == g.id) {
-            Some(new) => new.left.checked_add(1) == Some(g.left),
-            None => provider_said_spent,
+    fn same_account(&self, claimed: &Identity, read: &Identity) -> bool {
+        claimed.lock_key().is_ok_and(|lock| read.lock_key() == Ok(lock))
+    }
+
+    fn end(&self, claim: &Claim<'_>, after: &Snapshot) -> End {
+        let late = claim.waited_ms >= SETTLES_AFTER_MS;
+        let Some(entry) = after.grants.iter().find(|n| n.id == claim.grant.id) else {
+            return match claim.missed_at_ms {
+                _ if claim.said_yes => End::Claimed { still_left: None },
+                _ if !late => End::Open,
+                None => End::Missed,
+                Some(at) if claim.grant.expires_at_ms.is_some_and(|expiry| expiry <= at) => End::Expired,
+                Some(_) => End::Used { still_left: None },
+            };
+        };
+        let still_left = Some(entry.left);
+        match (claim.grant.left.saturating_sub(entry.left), claim.said_yes) {
+            (1, _) | (2.., true) => End::Claimed { still_left: None },
+            _ if !late => End::Open,
+            (0, true) => End::Claimed { still_left },
+            (0, false) => End::NotApplied { still_left },
+            (2.., false) => End::Used { still_left },
         }
-    }
-
-    fn unspent(&self, _before: &Snapshot, g: &Grant, after: &Snapshot, since_send_ms: i64) -> bool {
-        since_send_ms >= SETTLES_AFTER_MS && after.grants.iter().any(|n| n.id == g.id && n.left == g.left)
-    }
-
-    fn gone(&self, g: &Grant, after: &Snapshot, since_send_ms: i64) -> bool {
-        since_send_ms >= SETTLES_AFTER_MS && after.grants.iter().all(|n| n.id != g.id)
     }
 }
 

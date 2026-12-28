@@ -360,6 +360,7 @@ fn a_check_that_closes_a_claim_without_its_answer_says_how_on_a_page_that_did_no
             "attemptKey": key("9"), "attemptOrder": "1", "pending": outcome == "claimed-unconfirmed",
             "outcome": outcome, "verification": "unconfirmed", "providerSuccess": false,
             "windows": [], "answerLost": lost,
+            "stillLeft": if outcome == "not-applied" || outcome == "claimed" { Some(2) } else { None },
         })
     };
     let read = |evidence: serde_json::Value| -> Inventory {
@@ -401,6 +402,14 @@ fn a_check_that_closes_a_claim_without_its_answer_says_how_on_a_page_that_did_no
     assert_eq!(
         after_check("no-credit", true, true).as_deref(),
         Some("This reset has expired. It isn't known whether it was used before that.")
+    );
+    assert_eq!(
+        after_check("not-applied", false, true).as_deref(),
+        Some("No reset was taken off. Google shows 2 left.")
+    );
+    assert_eq!(
+        after_check("claimed", false, true).as_deref(),
+        Some("Google confirmed this reset, but still shows 2 left.")
     );
     assert_eq!(after_check("already-used", false, true), None);
     assert_eq!(after_check("already-used", true, false), None);
