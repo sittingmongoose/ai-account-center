@@ -409,22 +409,28 @@ fn spawn_server(staged: &StagedAgyHome, binary: &Path) -> Option<Server> {
     cmd.spawn().ok().map(|child| Server { child })
 }
 
-fn url(port: u16) -> String {
-    format!("http://127.0.0.1:{port}/exa.language_server_pb.LanguageServerService/{SUMMARY_METHOD}")
+fn url(port: u16, method: &str) -> String {
+    format!("http://127.0.0.1:{port}/exa.language_server_pb.LanguageServerService/{method}")
 }
 
-async fn ask(port: u16, csrf: &str, budget: Duration) -> Result<Value, BankedOutcome> {
+async fn send(
+    port: u16,
+    csrf: &str,
+    method: &str,
+    body: &Value,
+    budget: Duration,
+) -> Result<(u16, Value), BankedOutcome> {
     let client = reqwest::Client::builder()
         .timeout(budget)
         .no_proxy()
         .build()
         .map_err(|_| BankedOutcome::Failed { code: "client" })?;
     let answer = client
-        .post(url(port))
+        .post(url(port, method))
         .header("Content-Type", "application/json")
         .header("Connect-Protocol-Version", "1")
         .header("x-codeium-csrf-token", csrf)
-        .body("{}")
+        .body(body.to_string())
         .send()
         .await;
     let answer = match answer {
@@ -434,9 +440,7 @@ async fn ask(port: u16, csrf: &str, budget: Duration) -> Result<Value, BankedOut
         }
         Err(_) => return Err(BankedOutcome::Failed { code: "call" }),
     };
-    if !answer.status().is_success() {
-        return Err(BankedOutcome::Failed { code: "status" });
-    }
+    let status = answer.status().as_u16();
     let mut answer = answer;
     let mut body = Vec::new();
     while let Some(chunk) = answer
@@ -449,7 +453,93 @@ async fn ask(port: u16, csrf: &str, budget: Duration) -> Result<Value, BankedOut
         }
         body.extend_from_slice(&chunk);
     }
-    serde_json::from_slice::<Value>(&body).map_err(|_| BankedOutcome::Failed { code: "shape" })
+    let value = serde_json::from_slice::<Value>(&body)
+        .map_err(|_| BankedOutcome::Failed { code: "shape" })?;
+    Ok((status, value))
+}
+
+/// The computer's one server slot, taken as the house lease: a second read or claim on the same
+/// computer is refused with `busy` instead of starting a second server.
+pub(crate) struct Exclusive {
+    _lease: OneAtATime,
+}
+
+pub(crate) fn exclusive(
+    home: &Path,
+    runtime_dir: Option<&Path>,
+) -> Result<Exclusive, BankedOutcome> {
+    let parent = staged_parent_dir(home, runtime_dir)
+        .map_err(|_| BankedOutcome::Failed { code: "staging" })?;
+    let lease = OneAtATime::take(&parent)?;
+    end_leftover_servers(&parent);
+    Ok(Exclusive { _lease: lease })
+}
+
+/// One live server: its port and token, its own deadline, and one stop that ends its group.
+pub(crate) struct Live {
+    server: Server,
+    port: u16,
+    csrf: String,
+    deadline: Instant,
+}
+
+impl Live {
+    pub(crate) fn stop(mut self) {
+        self.server.stop();
+    }
+
+    pub(crate) fn left(&self) -> Duration {
+        self.deadline.saturating_duration_since(Instant::now())
+    }
+
+    pub(crate) async fn call(
+        &self,
+        method: &str,
+        body: &Value,
+        budget: Duration,
+    ) -> Result<(u16, Value), BankedOutcome> {
+        let left = self.left().min(budget);
+        if left.is_zero() {
+            return Err(BankedOutcome::Failed { code: "timeout" });
+        }
+        send(self.port, &self.csrf, method, body, left).await
+    }
+
+    pub(crate) async fn summary(&self) -> Result<Value, BankedOutcome> {
+        let (status, value) = self.call(SUMMARY_METHOD, &json!({}), CALL_BUDGET).await?;
+        if !(200..300).contains(&status) {
+            return Err(BankedOutcome::Failed { code: "status" });
+        }
+        Ok(value)
+    }
+}
+
+/// Start one server in a staged home and wait until it says on its own output that it runs.
+pub(crate) async fn live(
+    binary: &Path,
+    staged: &StagedAgyHome,
+    budget: Duration,
+) -> Result<Live, BankedOutcome> {
+    let deadline = Instant::now() + budget;
+    let Some(mut server) = spawn_server(staged, binary) else {
+        return Err(BankedOutcome::Failed { code: "spawn" });
+    };
+    let start_deadline = (Instant::now() + START_BUDGET).min(deadline);
+    let stdout = server.child.stdout.take();
+    let staged_home = staged.path().to_path_buf();
+    let waiting =
+        tokio::task::spawn_blocking(move || wait_published(&staged_home, stdout, start_deadline));
+    let found = waiting.await.ok().flatten();
+    let Some(found) = found.filter(|_| !crate::agy_usage::stop_requested()) else {
+        server.stop();
+        return Err(BankedOutcome::Failed { code: "start" });
+    };
+    Ok(Live {
+        server,
+        port: found.port,
+        csrf: found.csrf,
+        deadline,
+    })
 }
 
 /// One read of the account's banked resets: one server, one call, one stop.
@@ -485,18 +575,9 @@ pub async fn read_once_within(
             code: "unsafe-binary",
         };
     }
-    let Ok(parent) = staged_parent_dir(home, runtime_dir) else {
-        return BankedOutcome::Failed { code: "staging" };
-    };
-    let lock_parent = parent.clone();
-    let taken = tokio::task::spawn_blocking(move || match OneAtATime::take(&lock_parent) {
-        Ok(one) => {
-            end_leftover_servers(&lock_parent);
-            Ok(one)
-        }
-        Err(code) => Err(code),
-    })
-    .await;
+    let home = home.to_path_buf();
+    let runtime_dir = runtime_dir.map(Path::to_path_buf);
+    let taken = tokio::task::spawn_blocking(move || exclusive(&home, runtime_dir.as_deref())).await;
     let _one = match taken {
         Ok(Ok(one)) => one,
         Ok(Err(code)) => return code,
@@ -510,32 +591,13 @@ pub async fn read_once_within(
     let Ok(staged) = StagedAgyHome::create(home, runtime_dir, token_bytes) else {
         return BankedOutcome::Failed { code: "staging" };
     };
-    let deadline = Instant::now() + budget;
-    let Some(mut server) = spawn_server(&staged, binary) else {
-        return BankedOutcome::Failed { code: "spawn" };
+    let server = match live(binary, &staged, budget).await {
+        Ok(server) => server,
+        Err(failed) => return failed,
     };
-    let start_deadline = (Instant::now() + START_BUDGET).min(deadline);
-    let stdout = server.child.stdout.take();
-    let staged_home = staged.path().to_path_buf();
-    let waiting =
-        tokio::task::spawn_blocking(move || wait_published(&staged_home, stdout, start_deadline));
-    let found = waiting.await.ok().flatten();
-    let Some(found) = found.filter(|_| !crate::agy_usage::stop_requested()) else {
-        server.stop();
-        return BankedOutcome::Failed { code: "start" };
-    };
-    let left = deadline.saturating_duration_since(Instant::now());
-    if left.is_zero() {
-        server.stop();
-        return BankedOutcome::Failed { code: "timeout" };
-    }
-    if crate::agy_usage::stop_requested() {
-        server.stop();
-        return BankedOutcome::Failed { code: "stopped" };
-    }
-    let answer = ask(found.port, &found.csrf, left.min(CALL_BUDGET)).await;
+    let read = server.summary().await;
     server.stop();
-    match answer {
+    match read {
         Ok(summary) => parse_summary(&summary, read_at_ms),
         Err(failed) => failed,
     }

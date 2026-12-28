@@ -1,6 +1,8 @@
 //! Host agent with bounded, deadline-controlled NDJSON requests.
 /// Reading Antigravity banked quota resets from agy's own local CLI server (`agy-banked` verb).
 pub mod agy_banked;
+/// Claiming one Antigravity banked quota reset through agy's own local CLI server.
+pub mod agy_reset;
 #[allow(missing_docs)]
 pub mod agy_usage;
 pub mod allocator;
