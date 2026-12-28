@@ -9,6 +9,12 @@
       "behaviourTest": "uncovered"
     },
     {
+      "file": "crates/aac-agent/src/agy_banked.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
       "file": "crates/aac-agent/src/agy_usage.rs",
       "kind": "internal",
       "evidence": [],
@@ -421,6 +427,12 @@
       "evidence": [
         "helper"
       ]
+    },
+    {
+      "file": "crates/aac-agent/tests/agy_banked.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
     },
     {
       "file": "crates/aac-agent/tests/agy_verb.rs",
@@ -885,6 +897,12 @@
     },
     {
       "file": "crates/aac-http/src/account_usage/api_credits.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
+      "file": "crates/aac-http/src/account_usage/banked.rs",
       "kind": "internal",
       "evidence": [],
       "behaviourTest": "uncovered"
@@ -3415,6 +3433,13 @@
     },
     {
       "file": "crates/aac-views/tests/analytics_usage_spec.rs",
+      "kind": "table",
+      "evidence": [
+        "table"
+      ]
+    },
+    {
+      "file": "crates/aac-views/tests/home_antigravity_banked.rs",
       "kind": "table",
       "evidence": [
         "table"
