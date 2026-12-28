@@ -4,9 +4,7 @@
 //! entry and sends the one claim; it is stopped; a second one reads the list again as the proof. The
 //! claim's own answer is never the proof, and no server is asked twice: a second call is answered
 //! from its memory.
-use crate::agy_banked::{
-    BankedOutcome, Exclusive, Live, SUMMARY_METHOD, exclusive, live, parse_summary,
-};
+use crate::agy_banked::{BankedOutcome, exclusive, live, parse_summary};
 use crate::agy_usage::{StagedAgyHome, validate_agy_binary};
 use serde_json::{Value, json};
 use std::{
