@@ -180,9 +180,29 @@ Devin is an Analytics tool (`analyticsTools` and `activitySources`), so its hour
 count in the totals, the model list and the day chart on every computer. Its
 rows carry no route and Devin is not a dashboard provider, so `toolProviders`
 has no entry for it and the rows are reported under Other, as any usage no
-provider claims. Its models (`swe-2-1-max`, `swe-2-1-high`) have no listed rate,
-so their cost is "not logged", never zero and never a guessed price; totals that
-include them say partial.
+provider claims. Its models (`swe-2-1-max`, `swe-2-1-high`) are the table's
+`swe-2-1` row, so their cost is a listed rate: $0.50 per million input, $2.50
+output and $0.05 cache read through the end of January 30, 2027 Pacific time,
+and $2.00 / $10.00 / $0.20 from January 31, 2027 on. A model with no listed rate
+is "not logged", never zero and never a guessed price; totals that include one
+say partial.
+
+A price that changed is chosen by the hour, not by the reading. An hour with no
+cost the tool logged itself costs the listed rate that held at the hour its
+tokens belong to, and a record filed later costs what it would have cost on its
+own day. A cost the tool logged stays exactly as logged. So a month that spans a
+change is right on both sides of it. A session that ran over a change is counted
+the same way, hour by hour: its turns before the change at the old price, its
+turns after at the new one. While the session is still in use it keeps its cost,
+even when the hours it began with are older than the 31 days the page reads
+again. Three models carry a dated price: Gemini 4 Argon from December 1, 2026,
+Gemini 3.8 Flash from January 1, 2027, and `swe-2-1` from January 31, 2027. They
+read the same way in filing, reimport, backfill and the hours the page prices
+itself. A model whose usage met two prices shows the price of its later hour
+beside the cost it explains. It names the day the price changed whenever that day
+falls between its first and its last hour, it says that other usage of the model
+has other prices, it says when part of its usage has no listed price, and it says
+whether that part's cost was logged with the usage or is not logged at all.
 
 A dashboard from before Devin was an Analytics tool reads the same store: the
 Devin hours stay there and are only left out of its totals again.

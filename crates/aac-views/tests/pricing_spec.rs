@@ -10,6 +10,8 @@ use serde_json::{Map, Value};
 use std::path::Path;
 use std::sync::Mutex;
 
+const CORPUS_MOMENT: i64 = 1_797_724_800_000;
+
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Corpus {
@@ -149,13 +151,13 @@ fn lookups_are_byte_equal() {
             case.service_tier.as_deref(),
         );
         assert_eq!(
-            text(&resolution.to_value()),
+            text(&resolution.to_value(CORPUS_MOMENT)),
             case.resolution,
             "{}: resolution",
             case.name
         );
         let analytics = resolver
-            .default_account_analytics_pricing(&case.model, case.provider.as_deref())
+            .default_account_analytics_pricing(&case.model, case.provider.as_deref(), CORPUS_MOMENT)
             .map(|rates| rates.to_value())
             .unwrap_or(Value::Null);
         assert_eq!(text(&analytics), case.analytics, "{}: analytics", case.name);
@@ -165,6 +167,7 @@ fn lookups_are_byte_equal() {
                 &case.model,
                 case.provider.as_deref(),
                 case.service_tier.as_deref(),
+                CORPUS_MOMENT,
             );
             let cost = serde_json::Number::from_f64(cost).expect("finite cost");
             assert_eq!(text(&Value::Number(cost)), *expected, "{}: cost", case.name);

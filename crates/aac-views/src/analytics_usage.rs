@@ -211,13 +211,164 @@ pub struct Rate {
     pub cache_read: f64,
     /// `source` (`"builtin"` when the row carries none).
     pub source: String,
+    /// Every moment the price's own table changed at, in order, each with the hours of the parts
+    /// whose table holds it. Empty when the table never changed, which is also what a model CCS
+    /// lists no rate for carries.
+    pub changed: Vec<Change>,
+    /// Whether other hours of the model have other prices than this one.
+    pub other_prices: bool,
+    /// The earliest hour this price was used at, in milliseconds.
+    pub first: i64,
+    /// The hour this price was last used at, in milliseconds.
+    pub used: i64,
+    /// Whether a part of the model has no listed price but was logged with a cost.
+    pub unlisted: bool,
+    /// Whether a part of the model has no listed price and no logged cost.
+    pub unlogged: bool,
+}
+
+/// One moment of a price's table, and the hours the parts whose table holds it were used at.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Change {
+    /// The moment the price changed at, in milliseconds.
+    pub at: i64,
+    /// The earliest hour a part whose table holds this moment was used at.
+    pub first: i64,
+    /// The latest hour a part whose table holds this moment was used at.
+    pub last: i64,
+}
+
+/// One part of a model's price: a listed price, or the facts of a part that has none.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Part {
+    /// The part's listed price, when it has one.
+    pub price: Option<Rate>,
+    /// Whether the usage behind a part with no listed price was logged with a cost.
+    pub logged: bool,
+    /// Whether a part of the usage has no listed price and no logged cost.
+    pub unlogged: bool,
+}
+
+/// The price all the parts of a model make: the later hour's, with every part's change moments, and the facts of
+/// the parts that have no listed price, whichever order they come in.
+pub fn join(parts: impl IntoIterator<Item = Part>) -> Option<Rate> {
+    let (mut unlisted, mut unlogged) = (false, false);
+    let mut kept: Option<Rate> = None;
+    for part in parts {
+        match part.price {
+            Some(rate) => {
+                kept = Some(match kept {
+                    None => rate,
+                    Some(held) => held.merge(rate),
+                });
+            }
+            None => {
+                unlisted |= part.logged;
+                unlogged |= part.unlogged;
+            }
+        }
+    }
+    kept.map(|rate| Rate {
+        unlisted: rate.unlisted || unlisted,
+        unlogged: rate.unlogged || unlogged,
+        ..rate
+    })
 }
 
 impl Rate {
+    /// The days the price changed at between the earliest and the latest hour a part that holds the
+    /// moment was used at, in order: the moments of its own table where a part was used before and
+    /// at or after them.
+    pub fn days(&self) -> Vec<i64> {
+        self.changed
+            .iter()
+            .filter(|moment| moment.first < moment.at && moment.at <= moment.last)
+            .map(|moment| moment.at)
+            .collect()
+    }
+
     /// The JSON the view writes (`{in, out, cw, cr, source}`).
     pub fn to_json(&self) -> Value {
-        json!({ "in": self.input, "out": self.output, "cw": self.cache_write, "cr": self.cache_read, "source": self.source })
+        let mut value = json!({ "in": self.input, "out": self.output, "cw": self.cache_write, "cr": self.cache_read, "source": self.source });
+        if let Value::Object(fields) = &mut value {
+            if !self.changed.is_empty() {
+                fields.insert("changedAt".into(), changes_json(&self.changed));
+            }
+            if self.other_prices {
+                fields.insert("otherPrices".into(), json!(true));
+            }
+        }
+        value
     }
+
+    fn merge(self, other: Rate) -> Rate {
+        let (kept, other) =
+            if other.used > self.used || (other.used == self.used && other.above(&self)) {
+                (other, self)
+            } else {
+                (self, other)
+            };
+        let changed = merge_changes(&kept.changed, &other.changed);
+        Rate {
+            changed,
+            first: kept.first.min(other.first),
+            other_prices: kept.other_prices || other.other_prices || kept.differs(&other),
+            unlisted: kept.unlisted || other.unlisted,
+            unlogged: kept.unlogged || other.unlogged,
+            ..kept
+        }
+    }
+
+    fn above(&self, other: &Rate) -> bool {
+        for (mine, theirs) in [
+            (self.input, other.input),
+            (self.output, other.output),
+            (self.cache_write, other.cache_write),
+            (self.cache_read, other.cache_read),
+        ] {
+            match mine.total_cmp(&theirs) {
+                std::cmp::Ordering::Greater => return true,
+                std::cmp::Ordering::Less => return false,
+                std::cmp::Ordering::Equal => {}
+            }
+        }
+        self.source > other.source
+    }
+
+    fn differs(&self, other: &Rate) -> bool {
+        self.input != other.input
+            || self.output != other.output
+            || self.cache_write != other.cache_write
+            || self.cache_read != other.cache_read
+    }
+}
+
+/// The moments of two parts' tables, united by moment: the earlier first hour of the parts that hold
+/// the moment and the later last one.
+fn merge_changes(mine: &[Change], theirs: &[Change]) -> Vec<Change> {
+    let mut out: Vec<Change> = Vec::with_capacity(mine.len() + theirs.len());
+    for moment in mine.iter().chain(theirs) {
+        match out.binary_search_by_key(&moment.at, |held| held.at) {
+            Ok(at) => {
+                out[at].first = out[at].first.min(moment.first);
+                out[at].last = out[at].last.max(moment.last);
+            }
+            Err(at) => out.insert(at, moment.clone()),
+        }
+    }
+    out
+}
+
+/// The `changedAt` the view writes: each moment with the hours the parts that hold it were used at.
+pub(crate) fn changes_json(changed: &[Change]) -> Value {
+    Value::Array(
+        changed
+            .iter()
+            .map(
+                |moment| json!({ "at": moment.at, "firstAt": moment.first, "usedAt": moment.last }),
+            )
+            .collect(),
+    )
 }
 
 fn rate_fields(row: Option<&Value>) -> Option<[f64; 4]> {
@@ -233,6 +384,16 @@ fn rate_fields(row: Option<&Value>) -> Option<[f64; 4]> {
         value("cacheCreationPerMillion")?,
         value("cacheReadPerMillion")?,
     ])
+}
+
+/// One moment of a served price's table, as `changedAt` carries it: `at`, `firstAt`, `usedAt`.
+fn change_of(value: &Value) -> Option<Change> {
+    let at = value.get("at").and_then(Value::as_i64)?;
+    Some(Change {
+        at,
+        first: value.get("firstAt").and_then(Value::as_i64).unwrap_or(at),
+        last: value.get("usedAt").and_then(Value::as_i64).unwrap_or(at),
+    })
 }
 
 /// `listedRate`: the server's published rates for a model, when they are a listed rate.
@@ -253,6 +414,24 @@ pub fn listed_rate(rates: Option<&Value>) -> Option<Rate> {
             .filter(|s| !s.is_empty())
             .unwrap_or("builtin")
             .to_owned(),
+        changed: rates
+            .get("changedAt")
+            .and_then(Value::as_array)
+            .map(|moments| {
+                moments
+                    .iter()
+                    .filter_map(change_of)
+                    .collect::<Vec<Change>>()
+            })
+            .unwrap_or_default(),
+        other_prices: rates.get("otherPrices").and_then(Value::as_bool) == Some(true),
+        first: rates
+            .get("firstAt")
+            .and_then(Value::as_i64)
+            .unwrap_or_else(|| rates.get("usedAt").and_then(Value::as_i64).unwrap_or(0)),
+        used: rates.get("usedAt").and_then(Value::as_i64).unwrap_or(0),
+        unlisted: rates.get("unlisted").and_then(Value::as_bool) == Some(true),
+        unlogged: rates.get("unlogged").and_then(Value::as_bool) == Some(true),
     })
 }
 
@@ -300,7 +479,13 @@ pub struct Split {
 
 /// `modelSplit`: the server's own split when it reconciles, else the tokens at the listed rate when they add up,
 /// else token shares of what is logged.
-pub fn model_split(row: &Map<String, Value>, tok: Tok, total: f64, known: Option<f64>) -> Split {
+pub fn model_split(
+    row: &Map<String, Value>,
+    tok: Tok,
+    total: f64,
+    known: Option<f64>,
+    at_ms: i64,
+) -> Split {
     let shares = || Tok {
         input: if total > 0.0 {
             tok.input / total * known.unwrap_or(0.0)
@@ -324,14 +509,23 @@ pub fn model_split(row: &Map<String, Value>, tok: Tok, total: f64, known: Option
         },
     };
     if !row.contains_key("rates") {
-        let reconciled = analytics_model_rates::reconcile(row);
-        let rate = model_rates(row.get("model").and_then(Value::as_str).unwrap_or(""));
+        let reconciled = analytics_model_rates::reconcile(row, at_ms);
+        let rate = model_rates(
+            row.get("model").and_then(Value::as_str).unwrap_or(""),
+            at_ms,
+        );
         let listed = (rate.source != "fallback").then(|| Rate {
             input: rate.input,
             output: rate.output,
             cache_write: rate.cache_write,
             cache_read: rate.cache_read,
             source: rate.source.to_owned(),
+            changed: Vec::new(),
+            other_prices: false,
+            first: at_ms,
+            used: at_ms,
+            unlisted: false,
+            unlogged: false,
         });
         return if listed.is_some() && reconciled.reconciled {
             Split {
@@ -426,7 +620,7 @@ pub struct Model {
     pub unk: bool,
     /// `cost`: the four type costs.
     pub cost: Tok,
-    /// `mode`: `"rates"` or `"shares"`.
+    /// `mode`: how the four parts were found, as `Split::mode` names it.
     pub mode: &'static str,
     /// `rate`.
     pub rate: Option<Rate>,
@@ -1026,7 +1220,7 @@ pub(crate) fn activity_data_with_hours(
                 && row.get("rates").is_none()
                 && row.get("costByType").is_none();
             let nl = if legacy {
-                if est.is_some() && model_rates(model).source == "fallback" {
+                if est.is_some() && model_rates(model, now).source == "fallback" {
                     est.unwrap_or(0.0)
                 } else {
                     0.0
@@ -1035,7 +1229,13 @@ pub(crate) fn activity_data_with_hours(
                 not_logged_part(Some(row), est)
             };
             let logged = est.map(|est| (est - nl).max(0.0));
-            let split = model_split(row.as_object().expect("a model row"), tok, total, logged);
+            let split = model_split(
+                row.as_object().expect("a model row"),
+                tok,
+                total,
+                logged,
+                now,
+            );
             models.push(Model {
                 model: model.to_owned(),
                 provider: provider.to_owned(),
@@ -1524,6 +1724,109 @@ pub type ByProvider<T> = HashMap<String, T>;
 
 #[cfg(test)]
 mod tests {
+    fn priced() -> Rate {
+        Rate {
+            input: 4.0,
+            output: 20.0,
+            cache_write: 0.0,
+            cache_read: 0.2,
+            source: "builtin".to_owned(),
+            changed: vec![Change {
+                at: 1_798_790_400_000,
+                first: 1_798_780_800_000,
+                last: 1_798_800_000_000,
+            }],
+            other_prices: false,
+            first: 1_798_780_800_000,
+            used: 1_798_800_000_000,
+            unlisted: false,
+            unlogged: false,
+        }
+    }
+
+    fn part(rate: Rate) -> Part {
+        Part {
+            price: Some(rate),
+            logged: false,
+            unlogged: false,
+        }
+    }
+
+    fn without_a_price(logged: bool, unlogged: bool) -> Part {
+        Part {
+            price: None,
+            logged,
+            unlogged,
+        }
+    }
+
+    #[test]
+    fn a_part_without_a_listed_price_keeps_the_others_price_and_sets_the_flag() {
+        let logged = join([part(priced())]).expect("the listed price");
+        assert_eq!(
+            (logged.input, logged.output, logged.cache_read),
+            (4.0, 20.0, 0.2)
+        );
+        assert!(
+            !logged.unlisted && !logged.unlogged,
+            "every part was priced"
+        );
+        for parts in [
+            vec![part(priced()), without_a_price(true, false)],
+            vec![without_a_price(true, false), part(priced())],
+        ] {
+            let unlisted = join(parts).expect("the listed price");
+            assert_eq!(
+                (unlisted.input, unlisted.output, unlisted.cache_read),
+                (4.0, 20.0, 0.2)
+            );
+            assert!(unlisted.unlisted, "the part without a price was logged");
+            assert!(!unlisted.unlogged);
+            assert!(!unlisted.other_prices);
+            assert_eq!(
+                unlisted.changed,
+                vec![Change {
+                    at: 1_798_790_400_000,
+                    first: 1_798_780_800_000,
+                    last: 1_798_800_000_000,
+                }]
+            );
+        }
+        for parts in [
+            vec![part(priced()), without_a_price(false, true)],
+            vec![without_a_price(false, true), part(priced())],
+        ] {
+            let unlogged = join(parts).expect("the listed price");
+            assert!(!unlogged.unlisted, "no logged cost to speak of");
+            assert!(unlogged.unlogged);
+        }
+        let both =
+            join(vec![part(priced()), without_a_price(true, true)]).expect("the listed price");
+        assert!(both.unlisted && both.unlogged, "each fact of the part");
+        assert_eq!(
+            join([without_a_price(true, true)]),
+            None::<Rate>,
+            "one part with no price has no price"
+        );
+    }
+
+    #[test]
+    fn the_join_keeps_the_later_hour_and_the_dearest_at_one_hour_in_either_order() {
+        let mut earlier = priced();
+        earlier.used = 1_798_000_000_000;
+        earlier.input = 6.0;
+        let later = priced();
+        let one = join([part(earlier.clone()), part(later.clone())]).expect("a price");
+        let other = join([part(later.clone()), part(earlier)]).expect("a price");
+        assert_eq!(one, other);
+        assert_eq!(one.input, 4.0, "the later hour holds the shown price");
+        assert!(one.other_prices, "the two prices differ");
+        let mut same = later.clone();
+        same.input = 6.0;
+        let tie = join([part(same), part(later)]).expect("a price");
+        assert_eq!(tie.input, 6.0, "at one hour the larger input wins");
+    }
+
     use super::*;
 
     #[test]

@@ -14,6 +14,7 @@
 //! | [`py`] | `round(x, n)`, `repr` and `json.dumps` float text, `datetime.fromtimestamp` and `fromisoformat` |
 //! | [`view`] | the bounded domain the M3 views (Status, Scoreboard, Home) were proven on |
 //! | [`civil`] | proleptic Gregorian day arithmetic shared by every date form |
+//! | [`holds`] | a value that holds from a moment: the endless one, then each later one with its instant |
 //!
 //! `core` and `alloc` only: the crate builds for the server and for the Leptos page (wasm32) alike.
 #![no_std]
@@ -25,6 +26,7 @@ mod big;
 pub mod civil;
 pub mod digits;
 pub mod ecma;
+pub mod holds;
 pub mod intl;
 pub mod py;
 pub mod view;
