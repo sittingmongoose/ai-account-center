@@ -280,7 +280,8 @@ fn provider_admission_matches_the_table() {
         ("codex", "banked", true),
         ("zai", "weekly", true),
         ("qwen", "weekly", false),
-        ("antigravity", "weekly", false),
+        ("antigravity", "banked", true),
+        ("cursor", "weekly", false),
     ]
     .into_iter()
     .enumerate()
@@ -294,7 +295,7 @@ fn provider_admission_matches_the_table() {
         snap.read_ticket = Some(ticket);
         let entropy = format!("{i:064x}");
         let inv = store.inventory(&route, &snap, NOW, &entropy);
-        if provider == "antigravity" {
+        if provider == "cursor" {
             assert_eq!(inv, Err("shape"));
             continue;
         }

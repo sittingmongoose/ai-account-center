@@ -66,7 +66,16 @@ pub fn source_binding(credential: &str, identity: &Identity) -> Result<String> {
 }
 
 pub fn window_key(id: &str) -> String {
-    id.to_ascii_lowercase().replace('-', "_")
+    id.chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() {
+                c.to_ascii_lowercase()
+            } else {
+                '_'
+            }
+        })
+        .take(64)
+        .collect()
 }
 
 fn windows(answer: &Value) -> BTreeMap<String, f64> {

@@ -15,12 +15,6 @@
       "behaviourTest": "uncovered"
     },
     {
-      "file": "crates/aac-agent/src/agy_reset.rs",
-      "kind": "internal",
-      "evidence": [],
-      "behaviourTest": "uncovered"
-    },
-    {
       "file": "crates/aac-agent/src/agy_usage.rs",
       "kind": "internal",
       "evidence": [],
@@ -1757,6 +1751,13 @@
     },
     {
       "file": "crates/aac-http/src/public_auth/reset_routes.rs",
+      "kind": "safety",
+      "evidence": [
+        "safety"
+      ]
+    },
+    {
+      "file": "crates/aac-http/src/public_auth/reset_routes/antigravity_road_tests.rs",
       "kind": "safety",
       "evidence": [
         "safety"
