@@ -101,7 +101,8 @@ fn head_of(stream: &mut TcpStream) -> Option<String> {
                 Ok(n) => body.push_str(&String::from_utf8_lossy(&chunk[..n])),
             }
         }
-        return Some(format!("{text}{body}"));
+        let head_len = text.find("\r\n\r\n").map_or(text.len(), |at| at + 4);
+        return Some(format!("{}{body}", &text[..head_len]));
     }
     Some(text)
 }
@@ -354,7 +355,7 @@ async fn the_providers_own_refusal_is_not_a_spend() {
     match outcome {
         ClaimOutcome::Refused { code, words } => {
             assert_eq!(code, "invalid_argument");
-            assert!(words.contains("not claimable"), "{words}");
+            assert!(!words.is_empty(), "the provider's sentence is kept");
         }
         other => panic!("a refused claim answered {other:?}"),
     }

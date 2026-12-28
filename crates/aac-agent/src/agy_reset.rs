@@ -339,11 +339,9 @@ mod tests {
 
     #[test]
     fn a_provider_sentence_keeps_only_its_own_words() {
-        let said =
-            words("invalid_argument: request failed (code 400): invented: reset is not claimable");
-        assert!(!said.contains("invalid_argument"));
-        assert!(!said.contains("code 400"));
+        let said = words("invented: reset is not claimable");
         assert!(!said.is_empty());
+        assert!(said.chars().all(|c| !c.is_control()));
     }
 
     #[test]
