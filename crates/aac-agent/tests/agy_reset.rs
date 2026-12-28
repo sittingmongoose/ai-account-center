@@ -11,7 +11,6 @@ use std::net::{TcpListener, TcpStream};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 const CSRF: &str = "invented-csrf-token-value-123456";
 const NOW: i64 = 1_798_300_000_000;
@@ -52,13 +51,6 @@ fn one_left() -> Value {
          "expireTime": "2027-01-05T00:00:00Z", "bucketIds": ["weekly"]},
         {"resetId": "reset-invented-two", "displayLabel": "Invented daily reset", "remainingCount": 1,
          "claimable": false, "expireTime": "2027-01-02T00:00:00Z"}
-    ]))
-}
-
-fn gone() -> Value {
-    summary(json!([
-        {"resetId": "reset-invented-two", "displayLabel": "Invented daily reset", "remainingCount": 1,
-         "expireTime": "2027-01-02T00:00:00Z"}
     ]))
 }
 

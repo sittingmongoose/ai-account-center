@@ -193,6 +193,7 @@ fn one_reset(raw: &Value, read_at_ms: i64) -> Result<Option<Value>, ()> {
 /// an entry that is not a reset at all makes the whole answer `shape`.
 pub fn parse_summary(summary: &Value, read_at_ms: i64) -> BankedOutcome {
     let body = summary.get("response").unwrap_or(summary);
+    let body = body.get("quotaSummary").unwrap_or(body);
     let raw = body
         .get("bankedResets")
         .or_else(|| body.get("banked_resets"));

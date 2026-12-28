@@ -63,6 +63,7 @@ pub enum ClaimOutcome {
 
 fn raw_entry<'a>(summary: &'a Value, reset_id: &str) -> Option<&'a Value> {
     let body = summary.get("response").unwrap_or(summary);
+    let body = body.get("quotaSummary").unwrap_or(body);
     let rows = body
         .get("bankedResets")
         .or_else(|| body.get("banked_resets"))?
@@ -110,6 +111,7 @@ fn staged(
 
 /// Claim one banked reset by its exact id, proving it with a second server. `now_ms` decides whether
 /// the entry the caller saw has expired in between.
+#[allow(clippy::too_many_arguments)]
 pub async fn claim_once_within(
     binary: &Path,
     home: &Path,
@@ -302,6 +304,7 @@ async fn prove(
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::unwrap_used)]
     use super::*;
 
     fn summary(rows: Value) -> Value {
