@@ -209,10 +209,10 @@ async fn a_page_that_was_made_is_not_made_late_or_failed_by_the_rule() {
     drop(held);
     assert_ne!(code(&reply), "auth_busy", "{reply}");
     assert!(!status(&reply).contains(" 503 "), "{reply}");
-    assert!(
-        waited < turns::WAIT,
-        "the finished page was held back {waited:?} at the renewal, where the bound is {:?}",
-        turns::WAIT
+    assert_eq!(
+        waited,
+        Duration::ZERO,
+        "the finished page was held back {waited:?} at the renewal, where a page that was made waits for nothing"
     );
     assert!(
         !reply.to_ascii_lowercase().contains("set-cookie:"),

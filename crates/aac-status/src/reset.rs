@@ -427,19 +427,16 @@ impl Store {
     fn capture_lease(db_path: &Path, account: &str) -> Result<aac_files::FileLease> {
         let dir = db_path.parent().ok_or("storage-unavailable")?;
         let lock = dir.join(format!("reset-capture-{}.lock", hash(account)));
-        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(100);
-        loop {
-            match aac_files::try_lock_file(&lock) {
-                Ok(lease) => return Ok(lease),
-                Err(failure) if failure.cause == aac_core::Cause::Busy => {
-                    if std::time::Instant::now() >= deadline {
-                        return Err("already-running");
-                    }
-                    std::thread::sleep(std::time::Duration::from_millis(5));
-                }
-                Err(_) => return Err("storage-unavailable"),
+        aac_files::wait_while_busy(std::time::Duration::from_millis(100), || {
+            aac_files::try_lock_file(&lock)
+        })
+        .map_err(|failure| {
+            if failure.cause == aac_core::Cause::Busy {
+                "already-running"
+            } else {
+                "storage-unavailable"
             }
-        }
+        })
     }
 
     fn capture_inner<T>(

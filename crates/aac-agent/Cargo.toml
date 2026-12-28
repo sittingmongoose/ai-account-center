@@ -68,6 +68,7 @@ aac-config.workspace = true
 aac-transport.workspace = true
 sha2.workspace = true
 tempfile.workspace = true
+tokio = { workspace = true, features = ["fs", "net", "io-util"] }
 
 [lints]
 workspace = true

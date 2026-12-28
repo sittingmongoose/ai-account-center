@@ -1,5 +1,5 @@
-#![cfg(target_os = "linux")]
 #![allow(clippy::unwrap_used, clippy::expect_used, missing_docs)]
+#![cfg(target_os = "linux")]
 
 use aac_agent::signin_session::process::relay_argv;
 use base64::Engine;

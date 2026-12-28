@@ -125,7 +125,10 @@ pub enum SessionEvent {
 }
 
 /// An external stop (the journal's cancel flag, read by the front door's wrapper).
-pub type StopRequest = Arc<dyn Fn() -> Option<(State, Option<ErrorCode>)> + Send + Sync>;
+pub type StopRequest = Arc<dyn Fn() -> StopAnswer + Send + Sync>;
+/// The answer to one stop question, read away from the async threads.
+pub type StopAnswer =
+    std::pin::Pin<Box<dyn std::future::Future<Output = Option<(State, Option<ErrorCode>)>> + Send>>;
 
 /// The session's control side.
 #[derive(Clone)]
@@ -323,7 +326,9 @@ async fn run(
                 }
             }
             _ = poll.tick() => {
-                if let Some(request) = external_stop.as_ref().and_then(|f| f()) {
+                if let Some(ask) = &external_stop
+                    && let Some(request) = ask().await
+                {
                     stopped = request.0 == State::Cancelled;
                     finish!(request.0, request.1);
                 }
@@ -386,7 +391,9 @@ async fn run(
                     }
                     ProcessEvent::Exit(code, failure) => {
                         let ended = code.is_some() || failure.is_some();
-                        if let Some(request) = external_stop.as_ref().and_then(|f| f()) {
+                        if let Some(ask) = &external_stop
+                    && let Some(request) = ask().await
+                {
                             stopped = request.0 == State::Cancelled;
                             finish!(ended: ended, request.0, request.1);
                         }

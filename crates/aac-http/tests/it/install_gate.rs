@@ -10,7 +10,12 @@ fn postinstall_refuses_an_excluded_ledger_through_dot_segments() {
     let native = root.join("dist/native");
     fs::create_dir_all(&native).expect("native folder");
     let cli = native.join(format!("ai-account-center{EXE_SUFFIX}"));
-    fs::copy(env!("CARGO_BIN_EXE_ai-account-center"), &cli).expect("shipped CLI");
+    let shipped = env!("CARGO_BIN_EXE_ai-account-center");
+    #[cfg(unix)]
+    aac_test_support::write_executable(&cli, fs::read(shipped).expect("shipped CLI"), 0o755)
+        .expect("shipped CLI");
+    #[cfg(not(unix))]
+    fs::copy(shipped, &cli).expect("shipped CLI");
     let bins: serde_json::Map<_, _> = COMMANDS
         .iter()
         .map(|name| {

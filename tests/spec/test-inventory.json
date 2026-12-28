@@ -4099,6 +4099,13 @@
       "behaviourTest": "uncovered"
     },
     {
+      "file": "tests/unit/scripts/github/rev2.test.ts",
+      "kind": "helper",
+      "evidence": [
+        "helper"
+      ]
+    },
+    {
       "file": "tests/unit/scripts/github/runner-portability.test.ts",
       "kind": "internal",
       "evidence": [],

@@ -9,7 +9,7 @@
 //! `complete` under its identity guards and registry lock, then settles the journal.
 
 use crate::signin_session::jobs::{self, ErrorCode, Kind, SessionEvent, Spec, State, valid_job_id};
-use crate::signin_session::journal::{Entry, Journal};
+use crate::signin_session::journal::{Begun, Entry, Journal};
 use crate::signin_session::process::{self, Command};
 use aac_core::{Cause, Failure, UtcMs};
 use aac_files::profile_writes::ProcessMark;
@@ -365,20 +365,13 @@ fn new_job_id() -> String {
     use std::hash::{BuildHasher, Hasher};
     let now = UtcMs::now().map(|t| t.get()).unwrap_or(0);
     let pid = std::process::id();
-    let mut bytes = Vec::with_capacity(16);
-    for seed in 0..2u64 {
-        let state = RandomState::new();
-        let mut hasher = state.build_hasher();
-        hasher.write_u64(now);
-        hasher.write_u64(u64::from(pid));
-        hasher.write_u64(seed);
-        bytes.extend_from_slice(&hasher.finish().to_le_bytes());
-    }
-    let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
-    format!("job_{hex}")
+    let mut hasher = RandomState::new().build_hasher();
+    hasher.write_u64(now);
+    hasher.write_u64(u64::from(pid));
+    format!("job_{:016x}", hasher.finish())
 }
 
-fn now_ms() -> i64 {
+pub(super) fn now_ms() -> i64 {
     UtcMs::now().map(|t| t.get() as i64).unwrap_or(0)
 }
 
@@ -387,11 +380,11 @@ pub fn one_shot(action: Action) -> Result<Value, Failure> {
     match action {
         Action::Get { job_id, ccs } => {
             let journal = Journal::open(&ccs)?;
-            Ok(journal.get(&job_id, now_ms()))
+            journal.get(&job_id, now_ms())
         }
         Action::List { ccs } => {
             let journal = Journal::open(&ccs)?;
-            Ok(journal.list(now_ms()))
+            journal.list(now_ms())
         }
         Action::Cancel { job_id, ccs } => {
             let journal = Journal::open(&ccs)?;
@@ -432,7 +425,10 @@ fn kill_and_verify(journal: &Journal, entry: &Entry) {
     let wait_until = std::time::Instant::now() + std::time::Duration::from_millis(1_000);
     while current.relay.is_none() && std::time::Instant::now() < wait_until {
         std::thread::sleep(std::time::Duration::from_millis(50));
-        if let Some(fresh) = entry.job["id"].as_str().and_then(|id| journal.read(id)) {
+        if let Some(fresh) = entry.job["id"]
+            .as_str()
+            .and_then(|id| journal.glance(id).ok().flatten())
+        {
             current = fresh;
         }
     }
@@ -468,9 +464,9 @@ fn kill_and_verify(journal: &Journal, entry: &Entry) {
                 std::thread::sleep(std::time::Duration::from_millis(50));
             }
         }
-        let mut updated = current.clone();
-        updated.cli = Some(cli);
-        let _ = journal.record(&updated);
+        if let Some(id) = entry.job["id"].as_str() {
+            let _ = journal.name_cli(id, &cli);
+        }
     }
 }
 
@@ -490,6 +486,11 @@ fn linux_children(_pid: u32) -> Vec<u32> {
     Vec::new()
 }
 
+async fn write_down(journal: &Arc<Journal>, entry: &Entry) {
+    let (journal, entry) = (journal.clone(), entry.clone());
+    let _ = crate::blocking(move || journal.record(&entry)).await;
+}
+
 /// Run one interactive session, journaling every state change and forwarding each job
 /// snapshot on `progress`. Returns the terminal value and whether a cancel/transport stop
 /// ended it (the protocol then emits `cancelled`).
@@ -501,55 +502,9 @@ pub async fn run_session(
     controls: &mut tokio::sync::mpsc::UnboundedReceiver<Control>,
     progress: tokio::sync::mpsc::UnboundedSender<Value>,
 ) -> Result<(Value, bool), Failure> {
-    let journal = Journal::open(&ccs)?;
+    let journal = Arc::new(Journal::open(&ccs)?);
     let now = now_ms();
-    journal.recover(now);
-    journal.prune(now);
-
-    let running = journal.running(now);
-    if let Some(same) = running
-        .iter()
-        .find(|entry| entry.job["provider"].as_str() == Some(spec.provider.as_str()))
-    {
-        return Ok((
-            json!({"conflict": {"code": "job_running", "jobId": same.job["id"]}}),
-            false,
-        ));
-    }
-    if running.len() >= 3 {
-        return Ok((
-            json!({"conflict": {"code": "too_many_jobs", "jobId": Value::Null}}),
-            false,
-        ));
-    }
-
-    #[cfg(target_os = "linux")]
-    let _ = nix::sys::prctl::set_child_subreaper(true);
-
     let id = job_id.unwrap_or_else(new_job_id);
-    journal.issue(&id);
-    let pid_slot: Arc<Mutex<Option<u32>>> = Arc::new(Mutex::new(None));
-    let spawner: jobs::Spawner = {
-        let slot = pid_slot.clone();
-        Arc::new(move |command: &Command| {
-            let handle = process::spawn(command);
-            if let Ok(mut slot) = slot.lock() {
-                *slot = handle.pid();
-            }
-            handle
-        })
-    };
-    let stop_journal = Journal::open(&ccs)?;
-    let stop_id = id.clone();
-    let external_stop: jobs::StopRequest = Arc::new(move || {
-        let entry = stop_journal.read(&stop_id)?;
-        if entry.cancel_requested && !entry.finished() {
-            Some((State::Cancelled, None))
-        } else {
-            None
-        }
-    });
-
     let mut entry = Entry {
         job: json!({
             "id": id,
@@ -575,17 +530,48 @@ pub async fn run_session(
         cancel_requested: false,
         finished_at: None,
     };
-    let _ = journal.record(&entry);
+    let begun = {
+        let (journal, first) = (journal.clone(), entry.clone());
+        crate::blocking(move || journal.begin(&first, now)).await?
+    };
+    let conflict = match begun {
+        Begun::Started => None,
+        Begun::SameProvider(job_id) => Some(json!({"code": "job_running", "jobId": job_id})),
+        Begun::TooMany => Some(json!({"code": "too_many_jobs", "jobId": Value::Null})),
+    };
+    if let Some(conflict) = conflict {
+        return Ok((json!({ "conflict": conflict }), false));
+    }
+
+    let pid_slot: Arc<Mutex<Option<u32>>> = Arc::new(Mutex::new(None));
+    let spawner: jobs::Spawner = {
+        let slot = pid_slot.clone();
+        Arc::new(move |command: &Command| {
+            let handle = process::spawn(command);
+            if let Ok(mut slot) = slot.lock() {
+                *slot = handle.pid();
+            }
+            handle
+        })
+    };
+    let external_stop: jobs::StopRequest = {
+        let (journal, id) = (journal.clone(), id.clone());
+        Arc::new(move || {
+            let (journal, id) = (journal.clone(), id.clone());
+            Box::pin(async move {
+                crate::blocking(move || journal.read(&id))
+                    .await
+                    .ok()
+                    .flatten()
+                    .filter(|entry| entry.cancel_requested && !entry.finished())
+                    .map(|_| (State::Cancelled, None))
+            })
+        })
+    };
 
     let relayed = spec.command.starts_a_relay();
-    let (handle, mut events) = jobs::start(
-        id.clone(),
-        spec,
-        jobs::system_clock(),
-        spawner,
-        Some(external_stop),
-    );
-    let _ = journal.record(&entry);
+    let (handle, mut events) =
+        jobs::start(id, spec, jobs::system_clock(), spawner, Some(external_stop));
 
     let mut last_job = entry.job.clone();
     let mut stopped = false;
@@ -629,7 +615,7 @@ pub async fn run_session(
                     }
                 }
                 if changed {
-                    let _ = journal.record(&entry);
+                    write_down(&journal, &entry).await;
                 }
             }
             event = events.recv() => {
@@ -638,7 +624,7 @@ pub async fn run_session(
                     SessionEvent::Job(job) => {
                         entry.job = job.clone();
                         last_job = job.clone();
-                        let _ = journal.record(&entry);
+                        write_down(&journal, &entry).await;
                         let _ = progress.send(job);
                     }
                     SessionEvent::Result(value) => {
@@ -649,7 +635,7 @@ pub async fn run_session(
                         }
                         entry.job = value["job"].clone();
                         last_job = value["job"].clone();
-                        let _ = journal.record(&entry);
+                        write_down(&journal, &entry).await;
                         terminal = Some(value);
                         break;
                     }
@@ -657,7 +643,7 @@ pub async fn run_session(
                         stopped = true;
                         entry.finished_at = Some(now_ms());
                         entry.job = last_job.clone();
-                        let _ = journal.record(&entry);
+                        write_down(&journal, &entry).await;
                         break;
                     }
                 }
@@ -738,6 +724,9 @@ pub async fn interactive(
     else {
         return Err(refused("start is interactive"));
     };
+
+    #[cfg(target_os = "linux")]
+    let _ = nix::sys::prctl::set_child_subreaper(true);
 
     let (control_tx, mut controls) = tokio::sync::mpsc::unbounded_channel();
     let mut control_tx = Some(control_tx);

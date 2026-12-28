@@ -12,7 +12,7 @@ use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
 };
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, SystemTime};
 
 /// Upper bound for individual private provider inputs.
 pub const MAX_PROFILE_BYTES: usize = 1024 * 1024;
@@ -358,6 +358,10 @@ fn mode_is(meta: &fs::Metadata, mask: u32, value: u32) -> bool {
 /// An inherited descriptor of the exact marker created by the existing lock protocol.
 pub struct LegacyLease(File);
 
+fn held(error: &io::Error) -> bool {
+    error.kind() == io::ErrorKind::WouldBlock
+}
+
 /// Exclusively hold an existing Codex lock name through a short native write.
 pub struct CodexLease {
     marker: PathBuf,
@@ -374,9 +378,7 @@ impl CodexLease {
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
             Err(error) => return Err(error),
         }
-        Self::wait(Duration::from_secs(10), Duration::from_millis(100), || {
-            Self::try_activation(home)
-        })
+        crate::wait_while(Duration::from_secs(10), held, || Self::try_activation(home))
     }
 
     /// Prefer an active dashboard transaction to a background renewal.
@@ -396,32 +398,13 @@ impl CodexLease {
         let mut marker = root.as_os_str().to_os_string();
         marker.push(".lock");
         let marker = PathBuf::from(marker);
-        Self::wait(Duration::from_secs(2), Duration::from_millis(50), || {
+        crate::wait_while(crate::BUSY_WAIT, held, || {
             Self::claim(
                 marker.clone(),
                 Duration::from_secs(10),
                 Duration::from_secs(5),
             )
         })
-    }
-
-    fn wait(
-        maximum: Duration,
-        delay: Duration,
-        mut attempt: impl FnMut() -> io::Result<Self>,
-    ) -> io::Result<Self> {
-        let started = Instant::now();
-        loop {
-            match attempt() {
-                Err(error)
-                    if error.kind() == io::ErrorKind::AlreadyExists
-                        && started.elapsed() < maximum =>
-                {
-                    std::thread::sleep(delay)
-                }
-                result => return result,
-            }
-        }
     }
 
     fn claim(marker: PathBuf, stale: Duration, update: Duration) -> io::Result<Self> {
@@ -435,10 +418,17 @@ impl CodexLease {
                     || !matches_named(&held, &marker, true)?
                     || held.metadata()?.modified()? != modified
                 {
-                    return Err(error);
+                    return Err(io::Error::new(io::ErrorKind::WouldBlock, error));
                 }
                 fs::remove_dir(&marker)?;
-                super::private_builder().create(&marker)?;
+                super::private_builder()
+                    .create(&marker)
+                    .map_err(|error| match error.kind() {
+                        io::ErrorKind::AlreadyExists => {
+                            io::Error::new(io::ErrorKind::WouldBlock, error)
+                        }
+                        _ => error,
+                    })?;
             }
             Err(error) => return Err(error),
         }
