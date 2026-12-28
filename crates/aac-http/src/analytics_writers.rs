@@ -952,6 +952,7 @@ fn presence_state(answer: &Answer, kind: &str) -> Option<(&'static str, Option<&
 
 fn never_used(tool: &Value) -> bool {
     tool.get("listingWhole") == Some(&Value::Bool(true))
+        && tool.get("partial") != Some(&Value::Bool(true))
         && tool
             .get("counts")
             .and_then(|counts| counts.get("filesFound"))
