@@ -9840,4 +9840,87 @@ mod shaped_tests {
             "all 11 passes (220,000 messages) must be stored with 0 loss"
         );
     }
+
+    #[test]
+    fn a_cursor_answer_saying_the_listing_was_whole_and_empty_is_no_usage() {
+        let state_of = |files: u64, fields: Value| {
+            let mut tool = json!({
+                "installed": true, "signals": ["binary"],
+                "cause": "no_local_usage_records", "counts": {"filesFound": files}
+            });
+            if let Some(extra) = fields.as_object() {
+                for (key, value) in extra {
+                    tool[key] = value.clone();
+                }
+            }
+            let answer = json!({
+                "version": 2,
+                "kinds": {"cursor": {"state": "not_installed"}},
+                "discovery": {"tools": {"cursor": tool}}
+            });
+            source_state(&Answer::from_value(&answer), "cursor", false)
+        };
+        assert_eq!(
+            state_of(0, json!({"listingWhole": true})),
+            ("no_usage", None),
+            "nobody used it, so nothing is missing"
+        );
+        assert_eq!(
+            state_of(0, json!({})),
+            ("no_reader", Some("no_local_usage_records")),
+            "an older agent does not say whether the listing was whole"
+        );
+        assert_eq!(
+            state_of(1, json!({"listingWhole": true})),
+            ("no_reader", Some("no_local_usage_records")),
+            "one chat file without usage stays a gap"
+        );
+        assert_eq!(
+            state_of(0, json!({"listingWhole": true, "partial": true})),
+            ("no_reader", Some("no_local_usage_records")),
+            "a listing cut short stays a gap"
+        );
+        assert_eq!(
+            state_of(0, json!({"installed": false, "listingWhole": true})),
+            ("not_installed", None)
+        );
+    }
+
+    #[test]
+    fn an_unused_cursor_reaches_the_store_as_complete() {
+        let home = tempfile::tempdir().expect("fixture home");
+        std::fs::create_dir_all(home.path().join(".cursor")).expect("cursor home");
+        let env = aac_usage::discover::Env::from([
+            (
+                "HOME".to_string(),
+                home.path().to_string_lossy().into_owned(),
+            ),
+            ("PATH".to_string(), String::new()),
+        ]);
+        let request = scan_request(
+            &["cursor".to_owned()],
+            1_790_000_000_000,
+            json!({}),
+            false,
+            None,
+            false,
+        );
+        let answer = aac_usage::protocol::scan(
+            &aac_usage::protocol::parse_request(request.to_string().as_bytes())
+                .expect("native scanner request"),
+            home.path(),
+            &env,
+        );
+        assert_eq!(answer["kinds"]["cursor"]["state"], "not_installed");
+        let answer = Answer::from_value(&answer);
+        let (state, cause) = source_state(&answer, "cursor", false);
+        assert_eq!((state, cause), ("no_usage", None));
+        let source = scan_source_state(&answer, "cursor", "odroid", 1_790_000_000_000, state, cause);
+        assert_eq!(
+            report::report_state(&source, false),
+            ("no_usage".to_string(), None),
+            "the store carries no gap"
+        );
+        assert_eq!(report::report_state(&source, true), ("ok".to_string(), None));
+    }
 }
