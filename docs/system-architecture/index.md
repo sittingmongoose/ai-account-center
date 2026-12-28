@@ -232,7 +232,9 @@ stores (`<home>/.cursor/projects/*/sdk-agent-store/*/index.db`,
 `native/aac-usage/src/read/cursor.rs`); when the SDK scanner finds no run store
 (`collector.run_stores == 0`), presence discovery (`native/aac-usage/src/protocol.rs`,
 `native/aac-usage/src/discover.rs`) checks Cursor installation signals and reports
-`no_reader` (`no_local_usage_records`) if Cursor is installed. Antigravity is read by the
+`no_reader` (`no_local_usage_records`) if Cursor is installed and either has a chat
+file from the scanned period or could not be listed whole; a whole listing without
+such a file is `no_usage`. Antigravity is read by the
 same packaged helper on every host, the VM included (reader):
 a port of T3 Code's reader over the conversation databases under `~/.gemini`,
 `~/.config/antigravity` and T3 Code's Antigravity instance folders, usage

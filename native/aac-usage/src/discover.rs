@@ -573,34 +573,48 @@ pub fn installed_signals(home: &Path, env: &Env, kind: &str, instances: &[T3Inst
     signals
 }
 
-fn count_files(root: &Path, accept: &dyn Fn(&str) -> bool, deadline: Instant) -> (usize, i64, bool) {
-    let (mut files, mut newest, mut entries) = (0usize, 0i64, 0usize);
-    let mut incomplete = false;
+#[derive(Default)]
+struct Listing {
+    files: usize,
+    newest: i64,
+    cut: bool,
+    passed_over: bool,
+}
+
+impl Listing {
+    fn cut_short(self) -> Listing {
+        Listing { cut: true, ..self }
+    }
+}
+
+fn count_files(root: &Path, accept: &dyn Fn(&str) -> bool, deadline: Instant) -> Listing {
+    let mut listing = Listing::default();
+    let mut entries = 0usize;
     let mut pending = vec![(root.to_path_buf(), 0usize)];
     while let Some((directory, depth)) = pending.pop() {
         if crate::clock::now() >= deadline {
-            return (files, newest, true);
+            return listing.cut_short();
         }
         if fsx::avoided(&directory) {
-            incomplete = true;
+            listing.cut = true;
             continue;
         }
         let list = match fs::read_dir(&directory) {
             Ok(list) => list,
             Err(error) => {
-                incomplete |= error.kind() != std::io::ErrorKind::NotFound;
+                listing.cut |= error.kind() != std::io::ErrorKind::NotFound;
                 continue;
             }
         };
         for entry in list {
             entries += 1;
             if entries > PRESENCE_MAX_ENTRIES {
-                return (files, newest, true);
+                return listing.cut_short();
             }
             let entry = match entry {
                 Ok(entry) => entry,
                 Err(error) => {
-                    incomplete |= error.kind() != std::io::ErrorKind::NotFound;
+                    listing.cut |= error.kind() != std::io::ErrorKind::NotFound;
                     continue;
                 }
             };
@@ -608,28 +622,34 @@ fn count_files(root: &Path, accept: &dyn Fn(&str) -> bool, deadline: Instant) ->
             let kind = match entry.file_type() {
                 Ok(kind) => kind,
                 Err(error) => {
-                    incomplete |= error.kind() != std::io::ErrorKind::NotFound;
+                    listing.cut |= error.kind() != std::io::ErrorKind::NotFound;
                     continue;
                 }
             };
-            if kind.is_dir() {
-                if !skipped(&name) {
-                    if depth < PRESENCE_MAX_DEPTH {
-                        pending.push((entry.path(), depth + 1));
-                    } else {
-                        incomplete = true;
-                    }
+            if kind.is_symlink() {
+                listing.passed_over = true;
+            } else if kind.is_dir() {
+                if skipped(&name) {
+                    listing.passed_over = true;
+                } else if depth < PRESENCE_MAX_DEPTH {
+                    pending.push((entry.path(), depth + 1));
+                } else {
+                    listing.cut = true;
                 }
             } else if kind.is_file() && accept(&name) {
-                files += 1;
+                listing.files += 1;
                 match entry.metadata() {
-                    Ok(meta) => newest = newest.max(util::mtime_ms(&meta)),
-                    Err(error) => incomplete |= error.kind() != std::io::ErrorKind::NotFound,
+                    Ok(meta) => listing.newest = listing.newest.max(util::mtime_ms(&meta)),
+                    Err(error) => listing.cut |= error.kind() != std::io::ErrorKind::NotFound,
                 }
             }
         }
     }
-    (files, newest, incomplete)
+    listing
+}
+
+fn cursor_store(name: &str) -> bool {
+    name == "store.db" || name == "store.db-wal"
 }
 
 pub fn cursor_chat_roots(home: &Path, env: &Env) -> Vec<PathBuf> {
@@ -754,11 +774,17 @@ pub fn presence(home: &Path, env: &Env, instances: &[T3Instance], budget: Durati
             tool: "cursor",
             dirs: cursor_chat_roots(home, env)
                 .into_iter()
-                .map(|root| (root, Box::new(|n: &str| n == "store.db") as Accept))
-                .chain(vec![(
-                    home.join(".cursor").join("projects"),
-                    Box::new(|n: &str| n == "store.db") as Accept,
-                )])
+                .map(|root| (root, Box::new(cursor_store) as Accept))
+                .chain([
+                    (
+                        home.join(".cursor").join("projects"),
+                        Box::new(|n: &str| cursor_store(n) || n.ends_with(".jsonl")) as Accept,
+                    ),
+                    (
+                        app_dir(home, env, "Cursor").join("User").join("globalStorage"),
+                        Box::new(|n: &str| n.starts_with("state.vscdb")) as Accept,
+                    ),
+                ])
                 .collect(),
             homes: vec![home.join(".cursor"), app_dir(home, env, "Cursor")],
             binaries: &["cursor-agent"],
@@ -900,15 +926,15 @@ pub fn presence(home: &Path, env: &Env, instances: &[T3Instance], budget: Durati
                 continue;
             }
             if !is_dir(directory) {
-                whole &= fsx::metadata(directory).is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound);
+                whole &= fsx::is_absent(directory);
                 continue;
             }
-            let (count, last, truncated) = count_files(directory, accept.as_ref(), deadline);
-            files += count;
-            newest = newest.max(last);
-            cut |= truncated;
+            let listing = count_files(directory, accept.as_ref(), deadline);
+            files += listing.files;
+            newest = newest.max(listing.newest);
+            cut |= listing.cut;
+            whole &= !listing.cut && !listing.passed_over;
         }
-        whole &= !cut;
         if signals.is_empty() && files == 0 {
             continue;
         }
@@ -1029,9 +1055,9 @@ pub fn discovery_kind(collector: &Collector, home: &Path, env: &Env, kind: &str,
             .deadline()
             .min(crate::clock::now() + Duration::from_millis(750));
         for root in cursor_chat_roots(home, env) {
-            let (files, _, cut) = count_files(&root, &|n| n == "store.db" || n == "store.db-wal", deadline);
-            activity_limited |= cut;
-            unmeasured_files += files;
+            let listing = count_files(&root, &cursor_store, deadline);
+            activity_limited |= listing.cut;
+            unmeasured_files += listing.files;
         }
     }
     let signals = installed_signals(home, env, kind, instances);

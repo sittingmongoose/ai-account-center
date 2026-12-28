@@ -148,6 +148,12 @@ pub fn metadata(path: &Path) -> io::Result<fs::Metadata> {
     fs::metadata(path)
 }
 
+pub fn is_absent(path: &Path) -> bool {
+    !avoided(path)
+        && fs::symlink_metadata(path).is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
+        && path.parent().is_some_and(|parent| is_dir(parent) || is_absent(parent))
+}
+
 pub fn discovery_metadata(collector: &mut Collector, kind: &str, path: &Path) -> Option<fs::Metadata> {
     match metadata(path) {
         Ok(meta) => Some(meta),

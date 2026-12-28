@@ -702,3 +702,101 @@ fn ten_thousand_files_hold_the_presence_walk() {
     println!("RESULT 10k-files {spent:?} {} peak {peak}", tools["cursor"]["counts"]);
     assert_eq!(tools["cursor"]["counts"]["filesFound"], 0);
 }
+
+fn cursor_presence(home: &Path) -> Value {
+    discover::presence(home, &env(home), &[], std::time::Duration::from_secs(3))
+        .get("cursor")
+        .cloned()
+        .unwrap_or(Value::Null)
+}
+
+fn app_data(home: &Path) -> std::path::PathBuf {
+    if cfg!(windows) {
+        home.join("AppData/Roaming")
+    } else if cfg!(target_os = "macos") {
+        home.join("Library/Application Support")
+    } else {
+        home.join(".config")
+    }
+}
+
+#[test]
+fn every_place_cursor_keeps_a_chat_counts_with_its_newest_time() {
+    let day = std::time::Duration::from_secs(86_400);
+    let newest = std::time::UNIX_EPOCH + day * 20_000;
+    for place in [
+        ".cursor/chats/p/c/store.db",
+        ".cursor/chats/p/c/store.db-wal",
+        ".cursor/projects/p/agent-transcripts/one.jsonl",
+        ".cursor/projects/p/agent-transcripts/one/one.jsonl",
+        "APP/Cursor/User/globalStorage/state.vscdb",
+        "APP/Cursor/User/globalStorage/state.vscdb-wal",
+    ] {
+        let home = tempfile::tempdir().unwrap();
+        let h = home.path();
+        let file = match place.strip_prefix("APP/") {
+            Some(rest) => app_data(h).join(rest),
+            None => h.join(place),
+        };
+        let older = h.join(".cursor/chats/old/c/store.db");
+        for (path, at) in [(&older, newest - day), (&file, newest)] {
+            write(path, "");
+            fs::File::options()
+                .write(true)
+                .open(path)
+                .unwrap()
+                .set_modified(at)
+                .unwrap();
+        }
+        let tool = cursor_presence(h);
+        assert_eq!(tool["counts"]["filesFound"], 2, "{place}: {tool}");
+        assert_eq!(tool["counts"]["newestMtime"], 20_000u64 * 86_400_000, "{place}: {tool}");
+        assert_eq!(tool["listingWhole"], true, "{place}: {tool}");
+    }
+    let home = tempfile::tempdir().unwrap();
+    write(&home.path().join(".cursor/projects/p/mcps/readme.md"), "");
+    write(&app_data(home.path()).join("Cursor/User/settings.json"), "{}");
+    let tool = cursor_presence(home.path());
+    assert_eq!(tool["counts"]["filesFound"], 0, "{tool}");
+    assert_eq!(tool["listingWhole"], true, "{tool}");
+}
+
+#[test]
+fn a_folder_the_walk_steps_over_is_named_without_calling_the_listing_cut() {
+    let home = tempfile::tempdir().unwrap();
+    write(&home.path().join(".cursor/chats/test/c/store.db"), "");
+    let tool = cursor_presence(home.path());
+    assert_eq!(tool["counts"]["filesFound"], 0, "{tool}");
+    assert_ne!(tool["listingWhole"], true, "{tool}");
+    assert_ne!(tool["partial"], true, "{tool}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_hides_what_it_leads_to_unless_the_whole_cursor_home_is_behind_it() {
+    let away = tempfile::tempdir().unwrap();
+    write(&away.path().join("chats/p/c/store.db"), "");
+    let link = |to: &Path, at: &Path| {
+        fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(to, at).unwrap();
+    };
+    for (at, to, files, whole) in [
+        (".cursor", away.path().to_path_buf(), 1, true),
+        (".cursor", away.path().join("missing-drive"), 0, false),
+        (".cursor/chats/p", away.path().join("chats/p"), 0, false),
+        (
+            ".cursor/chats/p/c/store.db",
+            away.path().join("chats/p/c/store.db"),
+            0,
+            false,
+        ),
+    ] {
+        let home = tempfile::tempdir().unwrap();
+        fs::create_dir_all(app_data(home.path()).join("Cursor")).unwrap();
+        link(&to, &home.path().join(at));
+        let tool = cursor_presence(home.path());
+        assert_eq!(tool["counts"]["filesFound"], files, "{at}: {tool}");
+        assert_eq!(tool["listingWhole"] == true, whole, "{at}: {tool}");
+        assert_ne!(tool["partial"], true, "{at}: {tool}");
+    }
+}
