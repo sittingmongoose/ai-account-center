@@ -173,9 +173,9 @@ fn fixture_attempt(store: &mut aac_status::reset::Store) -> (Snapshot, String, S
     });
     let mut wrong = write.clone();
     wrong["body"]["grantType"] = json!("OTHER");
-    assert_eq!(store.mark_zai_send(&wrong, SENT), Err("grant-changed"));
-    store.mark_zai_send(&write, SENT).unwrap();
-    assert!(store.mark_zai_send(&write, SENT).is_err());
+    assert_eq!(store.mark_send(&wrong, SENT), Err("grant-changed"));
+    store.mark_send(&write, SENT).unwrap();
+    assert!(store.mark_send(&write, SENT).is_err());
     (before, key.to_string(), attempt)
 }
 
@@ -280,7 +280,8 @@ fn provider_admission_matches_the_table() {
         ("codex", "banked", true),
         ("zai", "weekly", true),
         ("qwen", "weekly", false),
-        ("antigravity", "weekly", false),
+        ("antigravity", "banked", true),
+        ("cursor", "weekly", false),
     ]
     .into_iter()
     .enumerate()
@@ -294,7 +295,7 @@ fn provider_admission_matches_the_table() {
         snap.read_ticket = Some(ticket);
         let entropy = format!("{i:064x}");
         let inv = store.inventory(&route, &snap, NOW, &entropy);
-        if provider == "antigravity" {
+        if provider == "cursor" {
             assert_eq!(inv, Err("shape"));
             continue;
         }

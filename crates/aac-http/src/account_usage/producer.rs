@@ -1,5 +1,9 @@
 //! Read the installed account sources and publish a complete Accounts generation.
 mod antigravity;
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) mod fixtures {
+    pub(crate) use super::antigravity::tests::saved_login;
+}
 mod claude;
 mod codex_instances;
 mod codex_local;
@@ -8,7 +12,7 @@ mod failover;
 mod history;
 mod holds;
 mod observations;
-mod reading;
+pub(super) mod reading;
 pub mod recheck;
 mod selection;
 mod signin_state;
@@ -21,7 +25,7 @@ use super::{AccountUsageCache, Desktop, dashboard, rows, sampler, sources};
 use crate::last_readable::{LastReadable, Listed};
 use crate::{
     agent_transport::{Agents, Selector},
-    collection::Collection,
+    collection::{COLLECT, Collection, INVENTORY},
 };
 use aac_core::UtcMs;
 use aac_files::{
@@ -289,12 +293,12 @@ impl Producer {
         &self,
         platform: &str,
         alias: Option<&str>,
-        verb: &str,
+        verb: &'static crate::collection::Verb,
         args: &Value,
     ) -> Result<Value, &'static str> {
         #[cfg(test)]
         if let Some(fixture) = &self.ask_fixture {
-            return fixture(platform, alias, verb, args);
+            return fixture(platform, alias, verb.name, args);
         }
         self.collection
             .read_value(self.agents.clone(), platform, alias, verb, args)
@@ -350,9 +354,15 @@ impl Producer {
         };
 
         let root = self.root.clone();
-        let named = tokio::task::spawn_blocking(move || antigravity::accounts(&root))
+        let named = tokio::task::spawn_blocking(move || antigravity::known_accounts(&root))
             .await
-            .unwrap_or_default();
+            .ok()
+            .flatten();
+        if let Some(named) = &named {
+            self.forget_removed_lists(&antigravity::identities(named))
+                .await;
+        }
+        let named = named.unwrap_or_default();
         let copies = selection::Copies::of(&named);
         let additional = self.additional(
             disk.sources,
@@ -589,10 +599,7 @@ impl Producer {
             "ubuntu"
         };
         let args = json!({"version":1,"action":"inventory","provider":"codex","ccsDir":self.root});
-        let inventory = self
-            .ask(platform, None, "failover-inventory", &args)
-            .await
-            .ok();
+        let inventory = self.ask(platform, None, &INVENTORY, &args).await.ok();
         let candidate = |name: &str| pick(&inventory, "codex", &format!("codex-profile:{name}"));
         let active = candidate("default").map(|row| row["identity"].clone());
         let active = profiles
@@ -682,9 +689,7 @@ impl Producer {
         if computer.is_none() {
             args["ccsDir"] = json!(self.root);
         }
-        self.ask(platform, computer, "failover-inventory", &args)
-            .await
-            .ok()
+        self.ask(platform, computer, &INVENTORY, &args).await.ok()
     }
 
     async fn codex_fallback_read<'a>(
@@ -1275,10 +1280,7 @@ impl Producer {
         if alias.is_none() {
             args["ccsDir"] = json!(self.root);
         }
-        let reply = self
-            .ask(platform, alias, "failover-collect", &args)
-            .await
-            .ok()?;
+        let reply = self.ask(platform, alias, &COLLECT, &args).await.ok()?;
         if limited(&reply) {
             let now = now_at_least(now);
             let seconds = reply["retryAfterSeconds"]
@@ -1519,7 +1521,7 @@ fn login_of(
     codex_instances::own_login(&owned, pin).cloned()
 }
 
-fn identity_key(root: &Path, provider: &str, identity: &Value) -> String {
+pub(crate) fn identity_key(root: &Path, provider: &str, identity: &Value) -> String {
     aac_core::sha256_hex(aac_views::js_json::write(&json!([
         root, provider, {"kind":identity["kind"],"key":identity["key"]}
     ])))

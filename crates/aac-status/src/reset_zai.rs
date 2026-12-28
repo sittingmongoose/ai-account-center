@@ -105,6 +105,7 @@ impl PackList {
                         })
                     }),
                     variant: variant(&row["grantType"]).map(str::to_owned),
+                    refills: None,
                 });
             }
         }

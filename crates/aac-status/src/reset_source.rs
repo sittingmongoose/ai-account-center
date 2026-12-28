@@ -537,6 +537,7 @@ fn codex_inner_phased(
             left: if g["status"] == "redeemed" { 0 } else { 1 },
             expires_at_ms: g["expiresAt"].as_i64().and_then(|n| n.checked_mul(1000)),
             usable: g["status"] == "available",
+            refills: None,
         });
     }
     let identity = Identity {

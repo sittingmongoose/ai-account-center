@@ -1,3 +1,7 @@
+use crate::private_home::{
+    ensure_owned_dir, ensure_owner_private_dir, is_owned_real_dir, is_owner_private_dir,
+    reclaim_left_homes, remove_owned_tree,
+};
 use aac_core::{Cause, Failure};
 use aac_files::antigravity_store::{
     parse_credential, parse_iso_datetime_utc_ms, parse_strict_json_object,
@@ -13,7 +17,7 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
     mpsc,
 };
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant};
 
 pub const OUTPUT_LIMIT: usize = 256 * 1024;
 pub const STDERR_LIMIT: usize = 16 * 1024;
@@ -26,8 +30,6 @@ static STOP: AtomicBool = AtomicBool::new(false);
 pub(crate) const AGY_FILE_TOKEN_STORAGE_ENV: &str = "AGY_CLI_FORCE_FILE_TOKEN_STORAGE";
 
 const STAGED_PREFIX: &str = "aac-agy-usage-";
-const STALE_PID_FALLBACK_AGE: Duration = Duration::from_secs(3600);
-const STALE_UNTAGGED_AGE: Duration = Duration::from_secs(120);
 const MAX_ACCESS_TOKEN_BYTES: usize = 16_384;
 const MIN_USAGE_VERSION: (u64, u64, u64) = (1, 5, 22);
 const EXIT_DRAIN_GRACE: Duration = Duration::from_millis(250);
@@ -56,6 +58,12 @@ fn stop_flag() -> &'static AtomicBool {
 /// so a cancelled or timed-out request never leaves `agy` or its staged token home behind.
 pub fn stop_live_runs() {
     STOP.store(true, Ordering::Release);
+}
+
+/// Whether this process has been asked to stop its live runs, so a read of another verb stops
+/// its own program too instead of waiting out its budget.
+pub(crate) fn stop_requested() -> bool {
+    STOP.load(Ordering::Acquire)
 }
 
 pub fn remaining_timeout_ms(budget_secs: f64, elapsed_secs: f64) -> u64 {
@@ -128,175 +136,11 @@ pub fn validate_agy_binary(path: &Path) -> bool {
     true
 }
 
-fn is_owner_private_dir(path: &Path) -> bool {
-    let Ok(meta) = std::fs::symlink_metadata(path) else {
-        return false;
-    };
-    if meta.file_type().is_symlink() || !meta.is_dir() {
-        return false;
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::{MetadataExt, PermissionsExt};
-        meta.uid() == aac_files::path::uid() && (meta.permissions().mode() & 0o077) == 0
-    }
-    #[cfg(not(unix))]
-    {
-        true
-    }
-}
-
-fn is_owned_real_dir(path: &Path) -> bool {
-    let Ok(meta) = std::fs::symlink_metadata(path) else {
-        return false;
-    };
-    if meta.file_type().is_symlink() || !meta.is_dir() {
-        return false;
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        meta.uid() == aac_files::path::uid()
-    }
-    #[cfg(not(unix))]
-    {
-        true
-    }
-}
-
-fn ensure_owner_private_dir(path: &Path) -> Result<(), ()> {
-    match std::fs::symlink_metadata(path) {
-        Ok(_) => {
-            if !is_owner_private_dir(path) {
-                return Err(());
-            }
-        }
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-            #[cfg(unix)]
-            let created = {
-                use std::os::unix::fs::DirBuilderExt;
-                let mut builder = std::fs::DirBuilder::new();
-                builder.mode(0o700);
-                builder.create(path)
-            };
-            #[cfg(not(unix))]
-            let created = std::fs::create_dir(path);
-            match created {
-                Ok(()) => {}
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
-                Err(_) => return Err(()),
-            }
-            if !is_owner_private_dir(path) {
-                return Err(());
-            }
-        }
-        Err(_) => return Err(()),
-    }
-    Ok(())
-}
-
-fn ensure_owned_dir(path: &Path) -> Result<(), ()> {
-    match std::fs::symlink_metadata(path) {
-        Ok(_) => {
-            if !is_owned_real_dir(path) {
-                return Err(());
-            }
-        }
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-            ensure_owner_private_dir(path)?;
-        }
-        Err(_) => return Err(()),
-    }
-    Ok(())
-}
-
-fn remove_owned_tree_no_follow(path: &Path, depth: u8) {
-    if depth > 12 {
-        return;
-    }
-    let Ok(meta) = std::fs::symlink_metadata(path) else {
-        return;
-    };
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        if meta.uid() != aac_files::path::uid() {
-            return;
-        }
-    }
-    if meta.file_type().is_symlink() || !meta.is_dir() {
-        let _ = std::fs::remove_file(path);
-        return;
-    }
-    if let Ok(entries) = std::fs::read_dir(path) {
-        for entry in entries.flatten() {
-            remove_owned_tree_no_follow(&entry.path(), depth + 1);
-        }
-    }
-    let _ = std::fs::remove_dir(path);
-}
-
-fn entry_pid(name: &str) -> Option<u32> {
-    let rest = name.strip_prefix(STAGED_PREFIX)?;
-    let (pid_text, _) = rest.split_once('-')?;
-    if pid_text.is_empty() || !pid_text.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
-    }
-    pid_text.parse::<u32>().ok().filter(|pid| *pid > 0)
-}
-
-fn reclaim_stale_staged_dirs(parent: &Path) {
-    if !is_owner_private_dir(parent) {
-        return;
-    }
-    let self_pid = std::process::id();
-    let now = SystemTime::now();
-    let Ok(entries) = std::fs::read_dir(parent) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
-            continue;
-        };
-        if !name.starts_with(STAGED_PREFIX) {
-            continue;
-        }
-        let child = entry.path();
-        let Ok(meta) = std::fs::symlink_metadata(&child) else {
-            continue;
-        };
-        if meta.file_type().is_symlink() || !meta.is_dir() {
-            continue;
-        }
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::MetadataExt;
-            if meta.uid() != aac_files::path::uid() {
-                continue;
-            }
-        }
-        let age = meta
-            .modified()
-            .ok()
-            .and_then(|mtime| now.duration_since(mtime).ok());
-        let dead = match entry_pid(&name) {
-            Some(pid) if pid == self_pid => false,
-            Some(pid) => {
-                aac_files::process::is_dead(pid) || age.is_some_and(|d| d >= STALE_PID_FALLBACK_AGE)
-            }
-            None => age.is_some_and(|d| d >= STALE_UNTAGGED_AGE),
-        };
-        if dead {
-            remove_owned_tree_no_follow(&child, 0);
-        }
-    }
-}
-
 fn is_tmp_root(path: &Path) -> bool {
     path == Path::new("/tmp") || path == Path::new("/var/tmp")
 }
 
-fn staged_parent_dir(home: &Path, runtime_dir: Option<&Path>) -> Result<PathBuf, ()> {
+pub(crate) fn staged_parent_dir(home: &Path, runtime_dir: Option<&Path>) -> Result<PathBuf, ()> {
     if let Some(rt) = runtime_dir
         && rt.is_absolute()
         && !is_tmp_root(rt)
@@ -323,20 +167,26 @@ pub(crate) fn private_cache_dir(home: &Path) -> Result<PathBuf, ()> {
     Ok(aac_cache)
 }
 
-struct StagedAgyHome {
+pub(crate) struct StagedAgyHome {
     path: PathBuf,
     _guard: tempfile::TempDir,
 }
 
 impl StagedAgyHome {
-    fn create(home: &Path, runtime_dir: Option<&Path>, token_bytes: &[u8]) -> Result<Self, ()> {
+    pub(crate) fn create(
+        home: &Path,
+        runtime_dir: Option<&Path>,
+        token_bytes: &[u8],
+    ) -> Result<Self, ()> {
         if token_bytes.is_empty() || token_bytes.len() > MAX_ACCESS_TOKEN_BYTES {
             return Err(());
         }
         parse_credential(token_bytes).map_err(|_| ())?;
         let token_text = std::str::from_utf8(token_bytes).map_err(|_| ())?;
         let parent = staged_parent_dir(home, runtime_dir)?;
-        reclaim_stale_staged_dirs(&parent);
+        reclaim_left_homes(&parent, STAGED_PREFIX, |left| {
+            crate::agy_banked::end_left_server(left, &parent);
+        });
         let prefix = format!("{STAGED_PREFIX}{}-", std::process::id());
         let dir = tempfile::Builder::new()
             .prefix(&prefix)
@@ -375,14 +225,14 @@ impl StagedAgyHome {
         })
     }
 
-    fn path(&self) -> &Path {
+    pub(crate) fn path(&self) -> &Path {
         &self.path
     }
 }
 
 impl Drop for StagedAgyHome {
     fn drop(&mut self) {
-        remove_owned_tree_no_follow(&self.path, 0);
+        remove_owned_tree(&self.path);
     }
 }
 
@@ -490,6 +340,68 @@ fn map_bucket(raw: &Map<String, Value>) -> Result<Value, ()> {
     Ok(Value::Object(out))
 }
 
+/// The groups of one quota summary in the shape `summary_windows` reads, and how many buckets the
+/// answer carried.
+fn map_groups(raw_groups: &[Value]) -> Result<(Vec<Value>, usize), ()> {
+    let mut mapped_groups = Vec::new();
+    let mut raw_bucket_count = 0usize;
+    for group in raw_groups.iter().take(32) {
+        let Some(g_obj) = group.as_object() else {
+            return Err(());
+        };
+        let mut mapped_group = Map::new();
+        if let Some(name) = g_obj
+            .get("name")
+            .or_else(|| g_obj.get("displayName"))
+            .and_then(Value::as_str)
+        {
+            mapped_group.insert("displayName".into(), Value::String(name.to_owned()));
+        }
+        if let Some(models) = g_obj
+            .get("model_ids")
+            .or_else(|| g_obj.get("modelIds"))
+            .and_then(Value::as_array)
+        {
+            let ids: Vec<Value> = models
+                .iter()
+                .filter_map(|v| v.as_str().map(|s| Value::String(s.to_owned())))
+                .collect();
+            if !ids.is_empty() {
+                mapped_group.insert("modelIds".into(), Value::Array(ids));
+            }
+        }
+        let mut mapped_buckets = Vec::new();
+        match g_obj.get("buckets") {
+            None | Some(Value::Null) => {}
+            Some(Value::Array(buckets)) => {
+                for bucket in buckets.iter().take(32) {
+                    let Some(b_obj) = bucket.as_object() else {
+                        return Err(());
+                    };
+                    raw_bucket_count += 1;
+                    let Ok(mapped) = map_bucket(b_obj) else {
+                        return Err(());
+                    };
+                    mapped_buckets.push(mapped);
+                }
+            }
+            Some(_) => return Err(()),
+        }
+        mapped_group.insert("buckets".into(), Value::Array(mapped_buckets));
+        mapped_groups.push(Value::Object(mapped_group));
+    }
+    Ok((mapped_groups, raw_bucket_count))
+}
+
+/// The windows of the groups agy's own server answers, by the same rules as those of `agy usage`.
+/// Groups that cannot be read give no windows.
+pub(crate) fn group_windows(raw: Option<&Value>) -> Vec<Value> {
+    raw.and_then(Value::as_array)
+        .and_then(|groups| map_groups(groups).ok())
+        .map(|(groups, _)| summary_windows(&json!({ "groups": groups })))
+        .unwrap_or_default()
+}
+
 pub fn parse_agy_usage_output(
     exit_code: Option<i32>,
     stdout: &[u8],
@@ -543,53 +455,9 @@ pub fn parse_agy_usage_output(
         Some(_) => return AgyUsageOutcome::InvalidOutput,
     };
 
-    let mut mapped_groups = Vec::new();
-    let mut raw_bucket_count = 0usize;
-    for group in raw_groups.iter().take(32) {
-        let Some(g_obj) = group.as_object() else {
-            return AgyUsageOutcome::InvalidOutput;
-        };
-        let mut mapped_group = Map::new();
-        if let Some(name) = g_obj
-            .get("name")
-            .or_else(|| g_obj.get("displayName"))
-            .and_then(Value::as_str)
-        {
-            mapped_group.insert("displayName".into(), Value::String(name.to_owned()));
-        }
-        if let Some(models) = g_obj
-            .get("model_ids")
-            .or_else(|| g_obj.get("modelIds"))
-            .and_then(Value::as_array)
-        {
-            let ids: Vec<Value> = models
-                .iter()
-                .filter_map(|v| v.as_str().map(|s| Value::String(s.to_owned())))
-                .collect();
-            if !ids.is_empty() {
-                mapped_group.insert("modelIds".into(), Value::Array(ids));
-            }
-        }
-        let mut mapped_buckets = Vec::new();
-        match g_obj.get("buckets") {
-            None | Some(Value::Null) => {}
-            Some(Value::Array(buckets)) => {
-                for bucket in buckets.iter().take(32) {
-                    let Some(b_obj) = bucket.as_object() else {
-                        return AgyUsageOutcome::InvalidOutput;
-                    };
-                    raw_bucket_count += 1;
-                    let Ok(mapped) = map_bucket(b_obj) else {
-                        return AgyUsageOutcome::InvalidOutput;
-                    };
-                    mapped_buckets.push(mapped);
-                }
-            }
-            Some(_) => return AgyUsageOutcome::InvalidOutput,
-        }
-        mapped_group.insert("buckets".into(), Value::Array(mapped_buckets));
-        mapped_groups.push(Value::Object(mapped_group));
-    }
+    let Ok((mapped_groups, raw_bucket_count)) = map_groups(raw_groups) else {
+        return AgyUsageOutcome::InvalidOutput;
+    };
 
     let summary = json!({ "groups": mapped_groups });
     if raw_bucket_count == 0 {
@@ -738,32 +606,15 @@ pub fn refreshed_token(
 const USAGE_ARGS: [&str; 2] = ["usage", "--json"];
 const RENEW_ARGS: [&str; 1] = ["models"];
 
-fn run_staged<W, N>(
-    staged: &StagedAgyHome,
-    binary: &Path,
-    args: &[&str],
-    timeout_ms: u64,
-    stop: &AtomicBool,
-    wait_model: AgyWaitModel<W, N>,
-) -> AgyUsageOutcome
-where
-    W: FnMut(&mut std::process::Child) -> std::io::Result<Option<std::process::ExitStatus>>,
-    N: FnMut() -> Instant,
-{
-    let mut try_wait = wait_model.try_wait;
-    let mut now = wait_model.now;
-    #[cfg(all(test, unix))]
-    let observe_drain = wait_model.observe_drain;
+pub(crate) fn staged_command(staged: &StagedAgyHome, binary: &Path) -> Command {
     let mut dbus_addr = std::ffi::OsString::from("unix:path=");
     dbus_addr.push(staged.path().join("no-bus"));
     let staged_tmp = staged.path().join("tmp");
-
     let ssh_connection = std::env::var_os("SSH_CONNECTION")
         .filter(|value| !value.is_empty())
         .unwrap_or_else(|| std::ffi::OsString::from("127.0.0.1 0 127.0.0.1 0"));
     let mut cmd = Command::new(binary);
-    cmd.args(args)
-        .current_dir(staged.path())
+    cmd.current_dir(staged.path())
         .env_clear()
         .env("HOME", staged.path())
         .env("USERPROFILE", staged.path())
@@ -799,7 +650,27 @@ where
             }
         }
     }
+    cmd
+}
 
+fn run_staged<W, N>(
+    staged: &StagedAgyHome,
+    binary: &Path,
+    args: &[&str],
+    timeout_ms: u64,
+    stop: &AtomicBool,
+    wait_model: AgyWaitModel<W, N>,
+) -> AgyUsageOutcome
+where
+    W: FnMut(&mut std::process::Child) -> std::io::Result<Option<std::process::ExitStatus>>,
+    N: FnMut() -> Instant,
+{
+    let mut try_wait = wait_model.try_wait;
+    let mut now = wait_model.now;
+    #[cfg(all(test, unix))]
+    let observe_drain = wait_model.observe_drain;
+    let mut cmd = staged_command(staged, binary);
+    cmd.args(args);
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt as _;

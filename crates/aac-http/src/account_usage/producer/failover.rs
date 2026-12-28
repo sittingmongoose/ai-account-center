@@ -26,8 +26,8 @@ impl FailoverDeps for Effects {
     ) -> Pin<Box<dyn Future<Output = Result<Value, ()>> + Send + 'a>> {
         Box::pin(async move {
             let verb = match request.get("action").and_then(Value::as_str) {
-                Some("inventory") => "failover-inventory",
-                Some("collect") => "failover-collect",
+                Some("inventory") => &crate::collection::INVENTORY,
+                Some("collect") => &crate::collection::COLLECT,
                 _ => return Err(()),
             };
             self.collection

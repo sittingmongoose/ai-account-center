@@ -5,13 +5,16 @@
 //! on this computer: only non-secret identity bindings, public snapshots, and fixed reason codes
 //! cross stdin/stdout.
 use crate::failover::{ToolCodexLogin, ToolLogin, codex_tool_login};
+use crate::private_home::{
+    ensure_owned_dir, ensure_owner_private_dir, is_owned_real_dir, is_owner_private_dir,
+    reclaim_left_homes,
+};
 use aac_status::reset::{Grant, Identity};
 use serde_json::{Value, json};
 use std::{
     ffi::OsStr,
     io::{Read, Write},
     path::{Path, PathBuf},
-    time::Duration,
 };
 
 /// No usable pinned T3 login for this profile: no pin, no tool-owned login with the pinned
@@ -25,8 +28,6 @@ const RENEWAL_MARGIN_MS: i64 = 15 * 60 * 1000;
 const RENEWAL_AGE_MS: i64 = 7 * 24 * 60 * 60 * 1000;
 pub(crate) const SANITIZED_HOME_PREFIX: &str = "aac-codex-reset-";
 const MAX_STDIN_BYTES: usize = 2 * 1024 * 1024;
-const STALE_PID_FALLBACK_AGE: Duration = Duration::from_secs(3600);
-const STALE_UNTAGGED_AGE: Duration = Duration::from_secs(120);
 
 type Res<T> = Result<T, &'static str>;
 
@@ -100,50 +101,6 @@ pub fn sanitized_auth_bytes(login: &ToolCodexLogin) -> Res<Vec<u8>> {
     serde_json::to_vec(&doc).map_err(|_| "unsafe-profile")
 }
 
-#[cfg(unix)]
-fn current_uid() -> u32 {
-    #[allow(unsafe_code)]
-    unsafe {
-        libc::geteuid()
-    }
-}
-
-fn is_owner_private_dir(path: &Path) -> bool {
-    let Ok(meta) = std::fs::symlink_metadata(path) else {
-        return false;
-    };
-    if meta.file_type().is_symlink() || !meta.is_dir() {
-        return false;
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::{MetadataExt, PermissionsExt};
-        meta.uid() == current_uid() && (meta.permissions().mode() & 0o077) == 0
-    }
-    #[cfg(not(unix))]
-    {
-        true
-    }
-}
-
-fn is_owned_real_dir(path: &Path) -> bool {
-    let Ok(meta) = std::fs::symlink_metadata(path) else {
-        return false;
-    };
-    if meta.file_type().is_symlink() || !meta.is_dir() {
-        return false;
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        meta.uid() == current_uid()
-    }
-    #[cfg(not(unix))]
-    {
-        true
-    }
-}
-
 /// Stable 12-hex-digit tag binding a runtime temp subdirectory to one canonical `ccs` root so
 /// reclamation never touches another AAC instance's live homes.
 pub fn root_tag(ccs: &Path) -> String {
@@ -156,52 +113,6 @@ pub fn root_tag(ccs: &Path) -> String {
     #[cfg(not(unix))]
     let bytes = canonical.to_string_lossy().as_bytes().to_vec();
     aac_core::sha256_hex(&bytes)[..12].to_owned()
-}
-
-fn ensure_owner_private_dir(path: &Path) -> Res<()> {
-    match std::fs::symlink_metadata(path) {
-        Ok(_) => {
-            if !is_owner_private_dir(path) {
-                return Err("unsafe-profile");
-            }
-        }
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-            #[cfg(unix)]
-            let created = {
-                use std::os::unix::fs::DirBuilderExt;
-                let mut builder = std::fs::DirBuilder::new();
-                builder.mode(0o700);
-                builder.create(path)
-            };
-            #[cfg(not(unix))]
-            let created = std::fs::create_dir(path);
-            match created {
-                Ok(()) => {}
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
-                Err(_) => return Err("unsafe-profile"),
-            }
-            if !is_owner_private_dir(path) {
-                return Err("unsafe-profile");
-            }
-        }
-        Err(_) => return Err("unsafe-profile"),
-    }
-    Ok(())
-}
-
-fn ensure_owned_dir(path: &Path) -> Res<()> {
-    match std::fs::symlink_metadata(path) {
-        Ok(_) => {
-            if !is_owned_real_dir(path) {
-                return Err("unsafe-profile");
-            }
-        }
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-            ensure_owner_private_dir(path)?;
-        }
-        Err(_) => return Err("unsafe-profile"),
-    }
-    Ok(())
 }
 
 pub(crate) fn sanitized_codex_parent(
@@ -245,32 +156,6 @@ pub(crate) fn sanitized_codex_parent(
     Err("unsafe-profile")
 }
 
-fn remove_owned_tree_no_follow(path: &Path, depth: u8) {
-    if depth > 8 {
-        return;
-    }
-    let Ok(meta) = std::fs::symlink_metadata(path) else {
-        return;
-    };
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        if meta.uid() != current_uid() {
-            return;
-        }
-    }
-    if meta.file_type().is_symlink() || !meta.is_dir() {
-        let _ = std::fs::remove_file(path);
-        return;
-    }
-    if let Ok(entries) = std::fs::read_dir(path) {
-        for entry in entries.flatten() {
-            remove_owned_tree_no_follow(&entry.path(), depth + 1);
-        }
-    }
-    let _ = std::fs::remove_dir(path);
-}
-
 fn candidate_parents(ccs: &Path, home: Option<&Path>, runtime_dir: Option<&Path>) -> Vec<PathBuf> {
     let tag = root_tag(ccs);
     let mut parents = Vec::with_capacity(3);
@@ -294,63 +179,9 @@ fn candidate_parents(ccs: &Path, home: Option<&Path>, runtime_dir: Option<&Path>
     parents
 }
 
-fn entry_pid(name: &str) -> Option<u32> {
-    let rest = name.strip_prefix(SANITIZED_HOME_PREFIX)?;
-    let (pid_text, _) = rest.split_once('-')?;
-    if pid_text.is_empty() || !pid_text.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
-    }
-    pid_text.parse::<u32>().ok().filter(|pid| *pid > 0)
-}
-
 fn reclaim_in_parents(parents: Vec<PathBuf>) {
-    let self_pid = std::process::id();
-    let now = std::time::SystemTime::now();
     for parent in parents {
-        if !is_owner_private_dir(&parent) {
-            continue;
-        }
-        let Ok(entries) = std::fs::read_dir(&parent) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
-                continue;
-            };
-            if !name.starts_with(SANITIZED_HOME_PREFIX) {
-                continue;
-            }
-            let child = entry.path();
-            let Ok(meta) = std::fs::symlink_metadata(&child) else {
-                continue;
-            };
-            if meta.file_type().is_symlink() || !meta.is_dir() {
-                continue;
-            }
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::MetadataExt;
-                if meta.uid() != current_uid() {
-                    continue;
-                }
-            }
-            let age = meta
-                .modified()
-                .ok()
-                .and_then(|mtime| now.duration_since(mtime).ok());
-            let dead = match entry_pid(&name) {
-                Some(pid) if pid == self_pid => false,
-                Some(pid) => {
-                    aac_files::process::is_dead(pid)
-                        || age.is_some_and(|d| d >= STALE_PID_FALLBACK_AGE)
-                }
-                None => age.is_some_and(|d| d >= STALE_UNTAGGED_AGE),
-            };
-            if !dead {
-                continue;
-            }
-            remove_owned_tree_no_follow(&child, 0);
-        }
+        reclaim_left_homes(&parent, SANITIZED_HOME_PREFIX, |_| {});
     }
 }
 

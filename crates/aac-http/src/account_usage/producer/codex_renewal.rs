@@ -2,8 +2,6 @@ use super::{Producer, row_needs_reauth};
 use aac_files::login_rollback::CodexPin;
 use serde_json::{Value, json};
 
-pub(super) const RENEW_VERB: &str = "codex-renew";
-
 pub(crate) const DEADLINE_MS: u64 = aac_agent::codex_renew::RENEW_LIMIT_MS + 5_000;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -182,7 +180,7 @@ impl Producer {
             request["refused"] = json!(true);
         }
         let (platform, alias) = scope.target();
-        self.ask(platform, alias, RENEW_VERB, &request)
+        self.ask(platform, alias, &crate::collection::CODEX_RENEW, &request)
             .await
             .unwrap_or_else(|_| json!({"outcome": "failed", "reason": "no-answer"}))
     }

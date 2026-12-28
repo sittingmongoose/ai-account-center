@@ -27,6 +27,10 @@ const BANKED_CODEX = account('codex:banked', 'codex', 'banked.codex@example.inva
 	quota('primary', '5-hour usage', 25, 300, 120),
 	{ key: 'banked_resets', label: 'Banked resets', kind: 'balance', unit: 'resets', remaining: 5_000_000_000 },
 ], { plan: 'plus' });
+const BANKED_ANTIGRAVITY = account('antigravity:profile:one', 'antigravity', 'banked.antigravity@example.invalid', [
+	quota('gemini-weekly', 'Gemini weekly', 82, 10080, 3 * DAY),
+	{ key: 'banked_resets', label: 'Banked resets', kind: 'balance', unit: 'resets', remaining: 3 },
+], { plan: 'ultra', platform: 'ubuntu', host: 'ubuntu', capabilities: { antigravityProfileId: 'one' } });
 const DASHBOARD = {
 	schemaVersion: 1, updatedAt: at(-1), accounts: [CLAUDE, ZAI, QWEN],
 	providers: ['claude', 'codex', 'antigravity', 'cursor', 'muse', 'kimi-code', 'qwen', 'zai', 'opencode-go'].map((id) => ({ id, accountCount: id === 'claude' || id === 'zai' || id === 'qwen' ? 1 : 0, signIn: { available: true }, capabilities: {} })),
@@ -53,12 +57,13 @@ const inventory = (spent = false, pending = null) => ({
 	] : [],
 });
 
-function resetServer({ claim = 'claimed', emptyWeekly = false, confirmMs = 120_000, two = false, checkGate = null, claimGate = null, onHint = null, zaiLocal = false, largeCodex = false, readRefusal = null, readEvidence = false, claudeAccount = null, zaiAccount = null, history = false, codexRefusal = 'fixture-reading-only', zaiRefusal = null, unsampledCodex = false, readHold = null } = {}) {
+function resetServer({ claim = 'claimed', emptyWeekly = false, confirmMs = 120_000, two = false, checkGate = null, claimGate = null, onHint = null, zaiLocal = false, largeCodex = false, readRefusal = null, readEvidence = false, claudeAccount = null, zaiAccount = null, history = false, codexRefusal = 'fixture-reading-only', zaiRefusal = null, unsampledCodex = false, readHold = null, more = [] } = {}) {
 	const server = fakeServer();
 	const r = { spent: false, pending: null, claim };
 	const stats = { liveGets: 0, hintGets: 0 };
 	const accounts = DASHBOARD.accounts.map((a) => (a === CLAUDE && claudeAccount ? claudeAccount(structuredClone(a)) : a === ZAI && zaiAccount ? zaiAccount(structuredClone(a)) : a));
 	if (two) accounts.push(CLAUDE_TWO);
+	accounts.push(...more);
 	if (largeCodex) accounts.push(unsampledCodex ? { ...BANKED_CODEX, sampledAt: null } : BANKED_CODEX);
 	const dashboard = {
 		...DASHBOARD,
@@ -222,6 +227,47 @@ function resetServer({ claim = 'claimed', emptyWeekly = false, confirmMs = 120_0
 		]] : []),
 	);
 	return { server, r, stats };
+}
+
+function antigravityServer() {
+	const { server } = resetServer({ more: [BANKED_ANTIGRAVITY] });
+	const path = `/api/accounts/${encodeURIComponent(BANKED_ANTIGRAVITY.id)}/reset-claims`;
+	const r = { attempt: null, gone: false, revision: 1, tokenUntilMs: null };
+	const weekly = () => ({ ...grant(KEY('a'), 'banked', 'Invented weekly reset', 1, 9, true), refillsText: 'Refills the eligible Antigravity usage windows.', refills: 'Gemini weekly' });
+	const early = () => ({ ...grant(KEY('b'), 'banked', 'Invented five-hour reset', 2, 20, false, 'usage-below-threshold'), refillsText: 'Refills the eligible Antigravity usage windows.', refills: 'Claude and GPT 5-hour' });
+	const evidence = () => ({
+		canonicalAccountKey: KEY('5'), revision: String(r.revision), latestAttempt: r.attempt,
+		pendingAttempts: r.attempt?.pending ? [{ attemptKey: r.attempt.attemptKey, attemptOrder: '1' }] : [],
+		claimTokens: r.tokenUntilMs ? { untilMs: r.tokenUntilMs, tokenKeys: [KEY('2')] } : { untilMs: null, tokenKeys: [] },
+	});
+	const settle = (attempt) => {
+		r.attempt = { attemptKey: KEY('9'), attemptOrder: '1', providerSuccess: false, verification: 'unconfirmed', windows: [], ...attempt };
+		r.tokenUntilMs = null;
+		r.revision++;
+		return { ...r.attempt, evidence: evidence() };
+	};
+	const json = (payload) => ({ status: 200, contentType: 'application/json', body: JSON.stringify(payload) });
+	const on = (tail) => new RegExp(`^${path}${tail}$`);
+	server.routes.unshift(
+		['GET', on(''), () => json({
+			status: 'ok', observedAtMs: Date.now(), sourceAgeMs: 900, canonicalAccountKey: KEY('5'), bindingRevision: '1', history: [],
+			pendingAttempt: r.attempt?.pending ? r.attempt.attemptKey : null, grants: r.gone ? [early()] : [weekly(), early()], evidence: evidence(),
+		})],
+		['POST', on('/prepare'), () => {
+			r.tokenUntilMs = Date.now() + 120_000;
+			r.revision++;
+			return json({
+				account: { label: 'Antigravity: banked.antigravity@example.invalid (Ultra)' }, confirmationToken: KEY('1'), confirmationKey: KEY('2'),
+				expiresAtMs: r.tokenUntilMs, grant: weekly(), costText: 'Spends one selected reset. This cannot be undone.', evidence: evidence(),
+			});
+		}],
+		['POST', on(''), () => json(settle({ pending: true, outcome: 'claimed-unconfirmed' }))],
+		['POST', on('/check'), () => {
+			r.gone = true;
+			return json(settle({ pending: false, outcome: 'already-used', answerLost: true }));
+		}],
+	);
+	return server;
 }
 
 function fakeHintSocket() {
@@ -771,6 +817,39 @@ export const tests = {
 			await t.check('only inventory read', resetRequests(server).length > 0 && resetRequests(server).every((q) => q.method === 'GET'),
 				JSON.stringify(resetRequests(server)));
 		}
+	},
+
+	async 'resets: an Antigravity claim without an answer holds every button, also after a reload, until Check again settles it'(t) {
+		const server = antigravityServer();
+		const lost = 'AAC sent the reset but got no clear answer, so it may have been used. Check again before using another.';
+		const settled = 'This reset is no longer in the account. It was used, by this click or somewhere else.';
+		const result = () => t.page.evaluate(() => document.querySelector('.details [data-probe="reset-result"]')?.innerText ?? '');
+		const usable = () => t.page.evaluate(() => [...document.querySelectorAll('.details [data-probe="reset-use"]')].filter((b) => !b.disabled).length);
+		await open(t, server);
+		await openDetails(t, BANKED_ANTIGRAVITY.id);
+		await t.until('usable', () => !!document.querySelector('.details [data-probe="reset-use"]'), null, { timeout: 10000 });
+		const rows = await tableRows(t);
+		await t.check('each row names the limits it refills', rows.length === 2 && rows[0].text.includes('Gemini weekly') && rows[1].text.includes('Claude and GPT 5-hour'), JSON.stringify(rows));
+		await t.check('only the row Google allows has a button; the other gives the reason of Google', rows[0].button && !rows[1].button
+			&& rows[1].text.includes('Google says your usage is still too low to use this reset.'), JSON.stringify(rows));
+		await t.page.click('.details [data-probe="reset-use"]');
+		await t.until('the dialog shows', () => !!document.querySelector('[data-probe="reset-dialog-use"]'), null, { timeout: 5000 });
+		await t.text('[data-probe="reset-dialog-refills"]', 'Gemini weekly');
+		await t.check('nothing about OpenAI in the dialog', await t.page.evaluate(() => !/OpenAI/.test(document.querySelector('[data-probe="reset-dialog"]').innerText)));
+		await t.shot('resets-antigravity-dialog', 'the confirmation for one Antigravity reset: account, reset, the limit it refills, expiry and cost');
+		await t.page.click('[data-probe="reset-dialog-use"]');
+		await t.until('the lost answer is said in the dialog', (words) => (document.querySelector('[data-probe="reset-dialog-outcome"]')?.innerText || '').includes(words), lost, { timeout: 5000 });
+		await t.page.click('[data-probe="reset-dialog-close"]');
+		await t.check('no usable button beside the open claim', (await usable()) === 0, await result());
+		await t.page.reload();
+		await t.until('Accounts drawn again', () => document.querySelectorAll('.prov[data-provider]').length >= 9, null, { timeout: 45000, hard: true });
+		await openDetails(t, BANKED_ANTIGRAVITY.id);
+		await t.until('Check again is offered after the reload', () => !!document.querySelector('.details [data-probe="resets-check"]'), null, { timeout: 10000 });
+		await t.check('still no usable button after the reload', (await usable()) === 0, await result());
+		await t.shot('resets-antigravity-unconfirmed', 'the unconfirmed Antigravity claim after a reload: the sentence, Check again, no usable button');
+		await t.page.click('.details [data-probe="resets-check"]');
+		await t.until('Check again closes the claim', (words) => (document.querySelector('.details [data-probe="reset-result"]')?.innerText || '').includes(words), settled, { timeout: 5000 });
+		await t.check('one claim in all, naming its entry and confirmation', claims(server).length === 1 && claims(server)[0].body.grantKey === KEY('a') && claims(server)[0].body.confirmationToken === KEY('1'), JSON.stringify(claims(server)));
 	},
 
 	async 'resets: on a 390 phone and the folded Duo the sheet keeps every button reachable and unclipped'(t) {

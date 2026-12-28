@@ -344,10 +344,19 @@ fn clear_word(name: &str) -> R<String> {
 }
 
 pub(crate) fn clears_text(w: &Win) -> R<String> {
+    clears_text_by(w, |_| None)
+}
+
+/// The same words, with a bucket the account itself names given that limit's own name; an id the
+/// account does not carry keeps Google's words.
+pub(crate) fn clears_text_by(w: &Win, named: impl Fn(&str) -> Option<String>) -> R<String> {
     let mut words = Vec::new();
     for target in array(w.get("clears")) {
         if let Value::String(name) = target {
-            let word = clear_word(name)?;
+            let word = match named(name).filter(|word| !word.is_empty()) {
+                Some(word) => word,
+                None => clear_word(name)?,
+            };
             if !word.is_empty() {
                 words.push(word);
             }

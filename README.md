@@ -112,7 +112,7 @@ See every quota at a glance · claim resets before you hit a limit · let your a
 | --- | --- | --- | --- |
 | **Claude** | 5-hour, weekly, Fable (Max plans), extra usage | Opens each account's own desktop profile on the Mac or Windows | Desktop profile |
 | **Codex** | 5-hour, weekly, credits, banked resets; the live login on Ubuntu | — | Device code |
-| **Google Antigravity** | Gemini and Claude/GPT pools, 5-hour and weekly; the live login on Ubuntu | — | Supervised CLI login |
+| **Google Antigravity** | Gemini and Claude/GPT pools, 5-hour and weekly, banked resets; the live login on Ubuntu | — | Supervised CLI login |
 | **Cursor** | Included usage, on-demand spend | — | Desktop app session |
 | **Muse Code** | 5-hour and weekly | — | Existing `muse login` on the Mac (dashboard device-code sign-in is off by default) |
 | **Kimi Code** | 5-hour and weekly | — | API key |

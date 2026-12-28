@@ -661,8 +661,8 @@ fn claude_section(
     })
 }
 
-fn codex_amounts(cx: &Ctx, account: Acc) -> R<Vec<Run>> {
-    let ws = windows::visible(Some("codex"), account)?;
+fn amounts_of(cx: &Ctx, provider: &str, account: Acc) -> R<Vec<Run>> {
+    let ws = windows::visible(Some(provider), account)?;
     let credits = ws
         .iter()
         .find(|w| {
@@ -785,7 +785,7 @@ fn codex_section(cx: &Ctx, accounts: &[Acc]) -> R<SectionView> {
             weekly_cell.na_text = missing_words(account, "Not reported").into();
         }
         cells.push(weekly_cell);
-        let amounts = codex_amounts(cx, account)?;
+        let amounts = amounts_of(cx, "codex", account)?;
         let plan = text(account.get("plan"));
         rows.push(RowView {
             id: text(account.get("id")).into(),
@@ -983,6 +983,7 @@ fn antigravity_section(
                 .unwrap_or("")
                 .into(),
         };
+        let amounts = amounts_of(cx, "antigravity", account)?;
         rows.push(RowView {
             id: id.into(),
             provider: "antigravity".into(),
@@ -1005,9 +1006,9 @@ fn antigravity_section(
             setup: false,
             can_mac: false,
             can_windows: false,
-            amounts_line: String::new(),
-            amounts_words: Vec::new(),
-            amounts_runs: Vec::new(),
+            amounts_line: runs_text(&amounts),
+            amounts_words: words_of(&amounts),
+            amounts_runs: amounts,
             cells,
         });
     }

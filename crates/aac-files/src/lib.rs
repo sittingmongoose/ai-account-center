@@ -1664,6 +1664,12 @@ pub fn try_lock_file(path: &Path) -> Result<FileLease, Failure> {
     FileLease::try_hold(open_lock(path)?).map_err(|_| Failure::new(Cause::Busy, "file lease busy"))
 }
 
+/// Take the same kernel lease as [`try_lock_file`], sleeping in the kernel until its holder lets go.
+/// Only for a thread of its own: the wait has no limit.
+pub fn lock_file(path: &Path) -> Result<FileLease, Failure> {
+    Ok(FileLease::hold(open_lock(path)?)?)
+}
+
 fn open_folder(path: &Path) -> Result<File, Failure> {
     #[cfg(unix)]
     {
