@@ -428,7 +428,7 @@ mod tests {
     fn login(email: &str, access: &str) -> String {
         json!({"auth_method": "consumer", "id_token_email": email, "token": {
             "access_token": access, "refresh_token": format!("refresh-of-{access}"),
-            "token_type": "Bearer", "expiry": "2026-12-30T00:00:00Z", "expires_in": 3599}})
+            "token_type": "Bearer", "expiry": "2099-12-30T00:00:00Z", "expires_in": 3599}})
         .to_string()
     }
 
@@ -747,7 +747,7 @@ mod tests {
     fn of_kind(email: &str, access: &str, refresh: &str, method: &str) -> String {
         json!({"auth_method": method, "id_token_email": email, "token": {
             "access_token": access, "refresh_token": refresh,
-            "token_type": "Bearer", "expiry": "2026-12-30T00:00:00Z", "expires_in": 3599}})
+            "token_type": "Bearer", "expiry": "2099-12-30T00:00:00Z", "expires_in": 3599}})
         .to_string()
     }
 
