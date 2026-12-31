@@ -10,8 +10,11 @@ use std::collections::{HashMap, HashSet};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
-fn holds_no_logs(name: &str) -> bool {
-    name == "tool-outputs" || name.starts_with('.')
+fn holds_no_logs(folder: &Path) -> bool {
+    folder
+        .file_name()
+        .map(|name| name.to_string_lossy())
+        .is_some_and(|name| name == "tool-outputs" || name.starts_with('.'))
 }
 
 fn normalize_recorded_at(value: Option<&Value>) -> Option<i64> {
@@ -396,4 +399,30 @@ pub fn collect(
         }
     }
     "ok"
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_outputs_a_session_stores_never_end_the_search_for_logs() {
+        let home = tempfile::tempdir().expect("an invented home");
+        let session = home.path().join("session-one");
+        for folder in ["tool-outputs", ".trash"] {
+            std::fs::create_dir_all(session.join(folder)).expect("the folder");
+            for index in 0..40 {
+                std::fs::write(session.join(folder).join(index.to_string()), "x").expect("the file");
+            }
+        }
+        std::fs::write(session.join("session.jsonl"), "{}\n").expect("the log");
+        let mut collector = Collector::new(0, 60.0, serde_json::Map::new());
+        collector.walk_entries = 20;
+        let accept = |name: &str| name == "session.jsonl";
+        let found = fsx::walk_files("muse", home.path(), &accept, &mut collector, Some(&holds_no_logs));
+        assert_eq!(
+            (found, collector.truncated),
+            (vec![session.join("session.jsonl")], false)
+        );
+    }
 }

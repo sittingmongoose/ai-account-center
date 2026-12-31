@@ -42,6 +42,18 @@ pub fn is_session_filename(name: &str) -> bool {
     is_ts_prefix(name) && !name.contains('.') && name.contains('_')
 }
 
+// https://github.com/can1357/oh-my-pi/blob/c293f2db4b0db6c43b4285ad9a708580cc01a709/packages/coding-agent/src/session/artifacts-dir-entries.ts
+const SESSION_FILE_STORES: [&str; 4] = ["blobs", "local", "mcp", "url-search"];
+
+fn file_store_of_a_session(folder: &Path) -> bool {
+    let named = |path: &Path| path.file_name().map(|name| name.to_string_lossy().into_owned());
+    named(folder).is_some_and(|name| SESSION_FILE_STORES.contains(&name.as_str()))
+        && folder
+            .parent()
+            .and_then(named)
+            .is_some_and(|session| is_session_filename(&session))
+}
+
 fn session_id(path: &Path) -> Option<String> {
     let base = path.file_name()?.to_string_lossy().into_owned();
     if base != "__advisor.jsonl" && is_session_filename(&base) {
@@ -1241,7 +1253,7 @@ pub fn collect(
     for root in &roots {
         let start = paths.len();
         let mut capped = false;
-        for path in fsx::walk_files("omp", root, &accept, collector, None) {
+        for path in fsx::walk_files("omp", root, &accept, collector, Some(&file_store_of_a_session)) {
             let admitted = cap.admit(collector, "omp", &path);
             paths.push(path);
             if !admitted {
@@ -1408,6 +1420,81 @@ pub fn collect(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const EARLIER: &str = "2026-12-31T08-13-46-878Z_01a2cb29-89fe-76a7-bc0d-82ced6f1b466";
+    const LATER: &str = "2026-12-31T09-13-46-878Z_01a2cb29-89fe-76a7-bc0d-82ced6f1b467";
+
+    struct Sessions(tempfile::TempDir);
+
+    impl Sessions {
+        fn new() -> Self {
+            Self(tempfile::tempdir().expect("an invented home"))
+        }
+
+        fn put(&self, place: &str, body: &str) {
+            let path = self.0.path().join(".omp/agent/sessions").join(place);
+            std::fs::create_dir_all(path.parent().expect("a folder")).expect("the folder");
+            std::fs::write(path, body).expect("the file");
+        }
+
+        fn log(&self, place: &str, input: u64) {
+            let record = serde_json::json!({
+                "type": "message",
+                "id": format!("message-{input}"),
+                "timestamp": 1_700_000_000_i64,
+                "message": {
+                    "role": "assistant",
+                    "model": "fixture-model",
+                    "provider": "fixture-provider",
+                    "usage": {"input": input, "output": 0, "cacheRead": 0, "cacheWrite": 0}
+                }
+            });
+            self.put(place, &format!("{record}\n"));
+        }
+
+        fn crowd(&self, folder: &str) {
+            for index in 0..40 {
+                self.put(&format!("{folder}/{index}"), "x");
+            }
+        }
+
+        fn input_read_within_twenty_entries(&self) -> (u64, bool) {
+            let mut collector = Collector::new(0, 60.0, serde_json::Map::new());
+            collector.walk_entries = 20;
+            let env = discover::env_from(std::iter::empty());
+            assert_eq!(collect(&mut collector, self.0.path(), &env, &[], &[], &[]), "ok");
+            let input = collector.row_list.iter().map(|row| row.tokens[0]).sum();
+            (input, collector.truncated)
+        }
+    }
+
+    #[test]
+    fn the_files_a_session_stores_never_end_the_search_for_logs() {
+        for store in ["blobs", "local", "mcp", "url-search"] {
+            let sessions = Sessions::new();
+            sessions.log(&format!("-src-work/{EARLIER}.jsonl"), 1);
+            sessions.log(&format!("-src-work/{EARLIER}/Helper.jsonl"), 20);
+            sessions.crowd(&format!("-src-work/{EARLIER}/{store}"));
+            sessions.log(&format!("-/{LATER}.jsonl"), 300);
+            assert_eq!(sessions.input_read_within_twenty_entries(), (321, false), "{store}");
+        }
+    }
+
+    #[test]
+    fn a_crowded_folder_that_is_no_session_store_still_ends_the_search_openly() {
+        let sessions = Sessions::new();
+        sessions.log(&format!("-src-work/{EARLIER}.jsonl"), 1);
+        sessions.crowd(&format!("-src-work/{EARLIER}/Helper"));
+        assert!(sessions.input_read_within_twenty_entries().1);
+    }
+
+    #[test]
+    fn a_folder_with_a_store_name_outside_a_session_keeps_its_logs() {
+        let sessions = Sessions::new();
+        sessions.log(&format!("blobs/{EARLIER}.jsonl"), 1);
+        sessions.log(&format!("-src-work/local/{LATER}.jsonl"), 20);
+        assert_eq!(sessions.input_read_within_twenty_entries(), (21, false));
+    }
 
     fn joined_assistant() -> String {
         serde_json::json!({
