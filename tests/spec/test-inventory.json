@@ -2130,6 +2130,13 @@
       "behaviourTest": "uncovered"
     },
     {
+      "file": "crates/aac-http/tests/it/windows_auth_unread_files.rs",
+      "kind": "safety",
+      "evidence": [
+        "safety"
+      ]
+    },
+    {
       "file": "crates/aac-http/tests/private_root_mode.rs",
       "kind": "internal",
       "evidence": [],

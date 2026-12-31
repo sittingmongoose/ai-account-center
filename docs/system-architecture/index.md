@@ -296,11 +296,35 @@ Dashboard sign-in (auth routes) keeps
 the username and password login for browsers and today's trays, and adds a password
 change, a first-run setup (free on loopback, a one-time code printed by the server for
 the LAN) and "sign out other browsers" through a session epoch in `~/.ccs/auth/state.json`.
+While that file cannot be read — the operating system did not hand it over this time, so a later
+read may succeed; a file the account may not read counts as not read, never as damaged — no kept
+browser is judged: a request that needs one is refused `503 auth_unavailable`, `/api/auth/check`
+answers `signedOutReason: "unchecked"` and the page shows its sign-in form with one line that the
+check could not be made, an open socket is kept, sign-out and "sign out other browsers" are refused
+with the same 503, and a request ends no record, which is why the same cookie is signed in again
+once the file reads. A page load still counts as a use and rewrites the browser's own record. A file that is damaged — it does not parse, is another version, has no
+number, is too large, is a link, or has the wrong mode or owner — cannot come back by itself, so it
+is repaired at once with a new epoch, and every older record is then of another epoch and ends the
+ordinary way: 401 for a request, 4001 for an open page, and a tray that signs in with a password
+signs itself in again. The digest in `~/.ccs/auth/credential.json` follows the same rule on its own
+rhythm: one read that failed ends nobody, and a damaged digest, or one that names another
+credential, signs every kept session out when it is looked at — at start and when the password
+changes, not on the next request. A sign-in with the right password settles a digest nobody could
+read and writes an epoch nobody could read, at the price of signing the other browsers out, but not
+when the `auth` folder itself is open to others or something that is not a file stands in either
+place: then the sign-in fails or does not hold, and the folder has to be put right first.
 Browser sessions survive a dashboard restart: the
 session store keeps them in
 `~/.ccs/auth/sessions.json` (0600, keyed by a SHA-256 of the session id, never the id) and ends
-each one after its lifetime without use, 7 days by default and set in Settings. A sign-in or
-sign-out is on disk before it is answered; one dashboard process writes the file. A password
+each one after its lifetime without use, 7 days by default and set in Settings. At most 500 are
+kept, and `Sessions::save` and `Sessions::open` both choose by one order: a record whose
+session has ended (its epoch is no longer `auth/state.json`'s, or it is not signed in, or it
+cannot be read), then a signed-in record that did not ask to be remembered, then one that did,
+then a record whose dashboard socket is open, then the browser signing in; inside a group the
+longest unused goes first. `open` is given no open socket and no signer, so a restart keeps
+what it finds — unexpired records, at most 500 — and an ended record stays until its place is
+needed, and then goes first. A
+sign-in or sign-out is on disk before it is answered; one dashboard process writes the file. A password
 changed outside the dashboard (via environment variables or direct `config.yaml` edits) while
 it was down signs every kept session out at the next start (`~/.ccs/auth/credential.json` holds
 a digest of the last known credential; the former `dashboard auth` / `config auth` CLI family

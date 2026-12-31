@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -30,6 +30,14 @@ const DEVICES: &str = "auth/devices.json";
 const SETUP: &str = "auth/setup-code";
 const SMALL: u64 = 262_144;
 const SESSION_CAP: usize = 500;
+const MAX_EPOCH: i64 = 9_007_199_254_740_991;
+
+enum Present {
+    Bytes(Vec<u8>),
+    Missing,
+    Damaged,
+    Unread,
+}
 
 #[derive(Clone, Copy, Debug)]
 pub(super) struct StoreError;
@@ -152,7 +160,7 @@ impl Files {
         })
     }
 
-    fn bytes(&self, name: &str, cap: u64, private: bool) -> Result<Option<Vec<u8>>, StoreError> {
+    fn present(&self, name: &str, cap: u64, private: bool) -> Present {
         let mut policy = ReadPolicy::capped(cap).ancestors(Ancestors::NoLinkBelow(&self.root));
         if private {
             policy = if name == super::hub::KEY_FILE {
@@ -164,22 +172,35 @@ impl Files {
             {
                 use std::os::unix::fs::PermissionsExt;
                 let path = self.root.join(name);
-                let folder = path.parent().ok_or(StoreError)?;
-                let metadata = std::fs::symlink_metadata(folder).map_err(|_| StoreError)?;
+                let Some(folder) = path.parent() else {
+                    return Present::Unread;
+                };
+                let Ok(metadata) = std::fs::symlink_metadata(folder) else {
+                    return Present::Unread;
+                };
                 let unsafe_bits = if matches!(name, SECRET | BAR) {
                     0o002
                 } else {
                     0o022
                 };
                 if !metadata.is_dir() || metadata.permissions().mode() & unsafe_bits != 0 {
-                    return Err(StoreError);
+                    return Present::Unread;
                 }
             }
         }
         match aac_files::read::read(&self.root.join(name), &policy) {
-            Read::Bytes(bytes, _) => Ok(Some(bytes)),
-            Read::Absent => Ok(None),
-            _ => Err(StoreError),
+            Read::Bytes(bytes, _) => Present::Bytes(bytes),
+            Read::Absent => Present::Missing,
+            Read::Unreadable(_) | Read::ChainUnreadable(_) | Read::Unproved => Present::Unread,
+            _ => Present::Damaged,
+        }
+    }
+
+    fn bytes(&self, name: &str, cap: u64, private: bool) -> Result<Option<Vec<u8>>, StoreError> {
+        match self.present(name, cap, private) {
+            Present::Bytes(bytes) => Ok(Some(bytes)),
+            Present::Missing => Ok(None),
+            Present::Damaged | Present::Unread => Err(StoreError),
         }
     }
 
@@ -288,46 +309,64 @@ impl Files {
     }
 
     pub(super) fn epoch(&self) -> Result<i64, StoreError> {
-        let Some(state) = self.read_json(EPOCH, SMALL)? else {
-            return Ok(0);
-        };
-        if state["version"] != 1 {
-            return Err(StoreError);
+        match self.present(EPOCH, SMALL, true) {
+            Present::Missing => Ok(0),
+            Present::Bytes(bytes) => match epoch_of(&bytes) {
+                Some(epoch) => Ok(epoch),
+                None => self.repair_epoch(),
+            },
+            Present::Damaged => self.repair_epoch(),
+            Present::Unread => Err(StoreError),
         }
-        state["sessionEpoch"]
-            .as_i64()
-            .filter(|epoch| epoch.unsigned_abs() <= 9_007_199_254_740_991)
-            .ok_or(StoreError)
+    }
+
+    fn repair_epoch(&self) -> Result<i64, StoreError> {
+        self.save_epoch((now() / 1000).max(1))
     }
 
     pub(super) fn ensure_epoch(&self) -> Result<i64, StoreError> {
-        if let Ok(epoch) = self.epoch() {
-            return Ok(epoch);
-        }
-        self.save_epoch((now() / 1000).max(1))
+        self.epoch().or_else(|_| self.repair_epoch())
     }
 
     pub(super) fn bump_epoch(&self) -> Result<i64, StoreError> {
         match self.epoch() {
-            Ok(epoch) if epoch < 9_007_199_254_740_991 => self.save_epoch(epoch + 1),
+            Ok(epoch) if epoch < MAX_EPOCH => self.save_epoch(epoch + 1),
             _ => self.save_epoch((now() / 1000).max(1)),
         }
     }
 
     fn save_epoch(&self, epoch: i64) -> Result<i64, StoreError> {
-        self.write_json(EPOCH, &json!({"version":1,"sessionEpoch":epoch}))?;
+        self.replace_json(EPOCH, &json!({"version":1,"sessionEpoch":epoch}))?;
         Ok(epoch)
     }
 
-    pub(super) fn sync_credential(&self, config: &Config) -> Result<(), StoreError> {
+    fn replace_json(&self, file: &'static str, value: &Value) -> Result<(), StoreError> {
+        let mut text = serde_json::to_string_pretty(value).map_err(|_| StoreError)?;
+        text.push('\n');
+        self.verify_owner()?;
+        self.entries
+            .get(file)
+            .ok_or(StoreError)?
+            .replace_settings(text.as_bytes())?;
+        Ok(())
+    }
+
+    pub(super) fn sync_credential(
+        &self,
+        config: &Config,
+        unsettled: bool,
+    ) -> Result<(), StoreError> {
         if !config.configured() {
             return Ok(());
         }
         let expected = config.stamp();
-        match self.read_json(CREDENTIAL, SMALL) {
-            Ok(None) => (),
-            Ok(Some(value)) if value["version"] == 1 && value["stamp"] == expected => return Ok(()),
-            _ => {
+        match self.present(CREDENTIAL, SMALL, true) {
+            Present::Bytes(bytes) if stamp_of(&bytes).is_some_and(|stamp| stamp == *expected) => {
+                return Ok(());
+            }
+            Present::Unread => return Err(StoreError),
+            Present::Missing if !unsettled => (),
+            Present::Missing | Present::Bytes(_) | Present::Damaged => {
                 self.bump_epoch()?;
             }
         }
@@ -335,7 +374,7 @@ impl Files {
     }
 
     pub(super) fn save_credential(&self, config: &Config) -> Result<(), StoreError> {
-        self.write_json(CREDENTIAL, &json!({"version":1,"stamp":config.stamp()}))
+        self.replace_json(CREDENTIAL, &json!({"version":1,"stamp":config.stamp()}))
     }
 
     pub(super) fn secret(&self, overrides: &Overrides) -> Result<String, StoreError> {
@@ -395,6 +434,21 @@ impl Files {
         self.entries.get(SETUP).ok_or(StoreError)?.remove()?;
         Ok(())
     }
+}
+
+fn epoch_of(bytes: &[u8]) -> Option<i64> {
+    let state: Value = serde_json::from_slice(bytes).ok()?;
+    if state["version"] != 1 {
+        return None;
+    }
+    state["sessionEpoch"]
+        .as_i64()
+        .filter(|epoch| epoch.unsigned_abs() <= MAX_EPOCH.unsigned_abs())
+}
+
+fn stamp_of(bytes: &[u8]) -> Option<Value> {
+    let value: Value = serde_json::from_slice(bytes).ok()?;
+    (value["version"] == 1).then(|| value["stamp"].clone())
 }
 
 pub(super) fn is_hex(value: &str, len: usize) -> bool {
@@ -548,19 +602,21 @@ impl Session {
         self.cookie.original_max_age.is_some()
     }
 
-    pub(super) fn current(&self, epoch: Result<i64, StoreError>) -> bool {
-        self.authenticated && epoch.is_ok_and(|value| value == self.epoch)
+    pub(super) fn current(&self, epoch: i64) -> bool {
+        self.authenticated && epoch == self.epoch
     }
 
     fn roll(&mut self, now: i64, default_idle: i64) -> i64 {
-        let expiry = now.saturating_add(
-            self.cookie
-                .original_max_age
-                .or(self.idle_lifetime_ms)
-                .unwrap_or(default_idle),
-        );
+        let lifetime = self
+            .cookie
+            .original_max_age
+            .or(self.idle_lifetime_ms)
+            .unwrap_or(default_idle);
+        let expiry = now.saturating_add(lifetime);
         if self.remembers() {
             self.cookie.expires = iso(expiry);
+        } else {
+            self.idle_lifetime_ms = Some(lifetime);
         }
         expiry
     }
@@ -589,24 +645,27 @@ pub(super) struct Sessions {
 
 impl Sessions {
     pub(super) fn open(files: &Files, secret: String) -> Self {
+        let at = now();
         let mut records = BTreeMap::new();
         if let Ok(Some(doc)) = files.read_json(SESSIONS, 4 * 1024 * 1024)
             && let Some(entries) = doc["sessions"].as_array().filter(|_| doc["version"] == 1)
         {
-            for value in entries.iter().take(SESSION_CAP) {
+            for value in entries {
                 let Ok(record) = serde_json::from_value::<Stored>(value.clone()) else {
                     continue;
                 };
-                if is_hex(&record.key, 64) && record.data.len() <= 8192 && record.expires > now() {
+                if is_hex(&record.key, 64) && record.data.len() <= 8192 {
                     records.entry(record.key.clone()).or_insert(record);
                 }
             }
         }
+        let open = BTreeSet::new();
+        let facts = facts(files, records.len(), &open, None);
         Self {
-            records,
+            records: index(kept(records.into_values().collect(), at, &facts)),
             watchers: BTreeMap::new(),
             secret,
-            last_save: now(),
+            last_save: at,
         }
     }
 
@@ -669,30 +728,25 @@ impl Sessions {
         files: &Files,
         sessions: BTreeMap<String, Stored>,
         at: i64,
+        signer: Option<&str>,
     ) -> Result<(), StoreError> {
-        let mut entries: Vec<_> = sessions
-            .into_values()
-            .filter(|record| record.expires > at)
+        let open: BTreeSet<String> = self
+            .watchers
+            .iter()
+            .filter(|(_, invalidated)| invalidated.receiver_count() > 0)
+            .map(|(key, _)| key.clone())
             .collect();
-        entries.sort_by_key(|entry| std::cmp::Reverse(entry.expires));
-        entries.truncate(SESSION_CAP);
+        let facts = facts(files, sessions.len(), &open, signer);
+        let entries = kept(sessions.into_values().collect(), at, &facts);
         files.write_json(SESSIONS, &json!({"version":1,"sessions":entries}))?;
-        self.records = entries
-            .into_iter()
-            .map(|record| (record.key.clone(), record))
-            .collect();
+        self.records = index(entries);
         self.watchers
             .retain(|key, sender| self.records.contains_key(key) && sender.receiver_count() > 0);
         self.last_save = at;
         Ok(())
     }
 
-    pub(super) fn count_others(
-        &self,
-        id: Option<&str>,
-        epoch: Result<i64, StoreError>,
-        at: i64,
-    ) -> usize {
+    pub(super) fn count_others(&self, id: Option<&str>, epoch: i64, at: i64) -> usize {
         let own = id.map(sha);
         self.records
             .values()
@@ -734,7 +788,8 @@ impl Sessions {
             next.remove(&sha(old));
         }
         insert(&mut next, &id, &session, expiry)?;
-        self.save(files, next, issue.at)?;
+        let key = sha(&id);
+        self.save(files, next, issue.at, Some(&key))?;
         Ok((id, session))
     }
 
@@ -752,21 +807,21 @@ impl Sessions {
         let expiry = session.roll(at, idle);
         let _ = insert(&mut self.records, id, session, expiry);
         if at.saturating_sub(self.last_save) >= 60_000 {
-            let _ = self.save(files, self.records.clone(), at);
+            let _ = self.save(files, self.records.clone(), at, None);
         }
         true
     }
 
     pub(super) fn flush(&mut self, files: &Files) {
         if !self.records.is_empty() {
-            let _ = self.save(files, self.records.clone(), now());
+            let _ = self.save(files, self.records.clone(), now(), None);
         }
     }
 
     pub(super) fn destroy(&mut self, files: &Files, id: &str, at: i64) -> Result<(), StoreError> {
         let mut next = self.records.clone();
         next.remove(&sha(id));
-        self.save(files, next, at)
+        self.save(files, next, at, None)
     }
 
     pub(super) fn cookie(
@@ -810,6 +865,88 @@ pub(super) struct NewSession<'a> {
     pub(super) connection: &'a Connection,
     pub(super) days: i64,
     pub(super) at: i64,
+}
+
+fn kept(entries: Vec<Stored>, at: i64, facts: &SessionFacts<'_>) -> Vec<Stored> {
+    let mut live: Vec<Stored> = entries
+        .into_iter()
+        .filter(|record| record.expires > at)
+        .collect();
+    if live.len() > SESSION_CAP {
+        let mut ranked: Vec<((Standing, i64), Stored)> = live
+            .into_iter()
+            .map(|record| (standing(&record, facts), record))
+            .collect();
+        ranked.sort_by_key(|entry| entry.0);
+        let surplus = ranked.len() - SESSION_CAP;
+        ranked.drain(..surplus);
+        live = ranked.into_iter().map(|(_, record)| record).collect();
+    }
+    live.sort_by_key(|entry| std::cmp::Reverse(entry.expires));
+    live
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Standing {
+    Ended,
+    SignedInNotRemembered,
+    SignedInRemembered,
+    OpenPage,
+    SigningIn,
+}
+
+struct SessionFacts<'a> {
+    open: &'a BTreeSet<String>,
+    signer: Option<&'a str>,
+    epoch: Option<i64>,
+}
+
+fn facts<'a>(
+    files: &Files,
+    len: usize,
+    open: &'a BTreeSet<String>,
+    signer: Option<&'a str>,
+) -> SessionFacts<'a> {
+    SessionFacts {
+        open,
+        signer,
+        epoch: if len > SESSION_CAP {
+            files.epoch().ok()
+        } else {
+            None
+        },
+    }
+}
+
+fn standing(record: &Stored, facts: &SessionFacts<'_>) -> (Standing, i64) {
+    let Ok(session) = serde_json::from_str::<Session>(&record.data) else {
+        return (Standing::Ended, i64::MIN);
+    };
+    let last_used = session
+        .cookie
+        .original_max_age
+        .or(session.idle_lifetime_ms)
+        .map_or(i64::MIN, |lifetime| record.expires.saturating_sub(lifetime));
+    let signed_in = session.authenticated && facts.epoch.is_none_or(|epoch| epoch == session.epoch);
+    let standing = if !signed_in {
+        Standing::Ended
+    } else if facts.signer == Some(record.key.as_str()) {
+        Standing::SigningIn
+    } else if facts.open.contains(&record.key) {
+        Standing::OpenPage
+    } else if session.remembers() {
+        Standing::SignedInRemembered
+    } else {
+        Standing::SignedInNotRemembered
+    };
+    (standing, last_used)
+}
+
+fn index(entries: Vec<Stored>) -> BTreeMap<String, Stored> {
+    entries
+        .into_iter()
+        .map(|record| (record.key.clone(), record))
+        .collect()
 }
 
 fn insert(
