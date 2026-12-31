@@ -1430,6 +1430,83 @@ fn private_cache_metadata(meta: &fs::Metadata, directory: bool, single: bool) ->
         }
 }
 
+/// Open a file or directory without following its final link.
+pub fn open_no_follow(path: &Path, directory: bool) -> io::Result<File> {
+    profile_writes::open_leaf(path, directory)
+}
+
+/// Return the volume, file index, and link count of an opened file or directory.
+pub fn opened_identity(file: &File) -> io::Result<(u64, u64, u64)> {
+    profile_writes::file_key(file)
+}
+
+/// Open a regular file read/write without following its final link, optionally as a private new file.
+#[cfg(unix)]
+pub fn open_no_follow_read_write(path: &Path, create_new: bool) -> io::Result<File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut options = fs::OpenOptions::new();
+    options
+        .read(true)
+        .write(true)
+        .custom_flags(libc::O_NOFOLLOW);
+    if create_new {
+        options.create_new(true).mode(0o600);
+    }
+    let file = options.open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(io::Error::from(io::ErrorKind::InvalidInput));
+    }
+    Ok(file)
+}
+
+/// Rename `source` to `destination` without replacing an existing destination.
+pub fn rename_no_replace(source: &Path, destination: &Path) -> io::Result<()> {
+    #[cfg(any(
+        target_os = "linux",
+        target_os = "android",
+        target_os = "redox",
+        target_vendor = "apple"
+    ))]
+    {
+        rustix::fs::renameat_with(
+            rustix::fs::CWD,
+            source,
+            rustix::fs::CWD,
+            destination,
+            rustix::fs::RenameFlags::NOREPLACE,
+        )
+        .map_err(io::Error::from)
+    }
+    #[cfg(all(
+        unix,
+        not(any(
+            target_os = "linux",
+            target_os = "android",
+            target_os = "redox",
+            target_vendor = "apple"
+        ))
+    ))]
+    {
+        let _ = (source, destination);
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "exclusive rename is not verified on this platform",
+        ))
+    }
+    #[cfg(windows)]
+    {
+        windows_acl::rename_no_replace(source, destination)
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = (source, destination);
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "exclusive rename is not verified on this platform",
+        ))
+    }
+}
+
 /// The platform's link count for one path, or `None` when it cannot be read.
 pub fn link_count(path: &Path) -> Option<u32> {
     #[cfg(unix)]

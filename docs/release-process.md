@@ -114,6 +114,15 @@ upstream development publication lane has no script entry. Publishing packages,
 registry images or external releases requires separate
 review/authorization and an actual product target.
 
+One test cannot run on a hosted runner, because its input is not in the
+repository: the pinned case pool for the rules section's placement, which lives
+only on the computer that generated it. Run it there, with `AAC_LAYOUT_POOL`
+naming the pool file, before a release:
+
+```sh
+cargo test --locked -p aac-snapshot --lib placement_pool_matches_the_pinned_cases -- --ignored
+```
+
 ## Migration and recovery
 
 Keep existing private `~/.ccs/` state and session aliases. Record the prior local

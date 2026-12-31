@@ -1,0 +1,37 @@
+{
+  "key": "agent-sections-v1",
+  "opening": "<!-- agent-sections: v1 start -->",
+  "closing": "<!-- agent-sections: v1 end -->",
+  "starts": {
+    "t3-rules": "<!-- t3-rules: start (global rules for agents running in T3 Code; edit in ~/.claude-t3/CLAUDE.md, then run t3-rules-sync) -->",
+    "pm-mail rules": "<!-- pm-mail rules: start (managed by `pm-mail install-rules`; edits inside are overwritten) -->",
+    "aac-usage rules": "<!-- aac-usage rules: start (managed by `aac-usage install-rules`; edits inside are overwritten) -->",
+    "agent-rules": "<!-- agent-rules: start (managed by `agent-rules install` in the Cursor share Inbox folder; edits inside are overwritten) -->",
+    "browser-check": "<!-- browser-check: start (managed by browser-check/install.py) -->",
+    "review-rules": "<!-- review-rules: start (managed by `agent-rules install` in the Cursor share Inbox folder; edits inside are overwritten) -->",
+    "status-reports": "<!-- status-reports: start (managed by `agent-rules install` in the Cursor share Inbox folder; edits inside are overwritten) -->",
+    "code-rules": "<!-- code-rules: start (managed by `agent-rules install` in the Cursor share Inbox folder; edits inside are overwritten) -->"
+  },
+  "history": ".agent-rules-history-v1",
+  "transaction": [
+    "agent-sections-v1",
+    "install",
+    [
+      [
+        "/example/.codex/AGENTS.md",
+        null,
+        "full file after"
+      ]
+    ]
+  ],
+  "verbs": [
+    "install",
+    "adopt",
+    "undo"
+  ],
+  "sequence": "00000000000000000001",
+  "backup": "backup.json",
+  "done": "done",
+  "cancelled": "cancelled",
+  "lock": "writing"
+}

@@ -169,11 +169,12 @@ fn load(folder: &Path, name: &str) -> Result<Value, String> {
 /// Resolve the published native reader's sibling snapshot, after explicit and environment paths.
 pub fn snapshot_folder(explicit: Option<&Path>) -> Option<PathBuf> {
     explicit
-        .map(|p| p.components().collect::<PathBuf>())
+        .filter(|p| !p.as_os_str().is_empty())
+        .map(folder_spelling)
         .or_else(|| {
             std::env::var_os("AAC_USAGE_DIR")
                 .filter(|s| !s.is_empty())
-                .map(|p| PathBuf::from(p).components().collect::<PathBuf>())
+                .map(|p| folder_spelling(&PathBuf::from(p)))
         })
         .or_else(|| {
             let exe = std::env::current_exe().ok()?;
@@ -181,14 +182,51 @@ pub fn snapshot_folder(explicit: Option<&Path>) -> Option<PathBuf> {
             p.join("usage.json").exists().then(|| p.to_path_buf())
         })
 }
+pub(super) fn folder_spelling(folder: &Path) -> PathBuf {
+    let folded = if folder.is_absolute() {
+        std::path::absolute(folder).unwrap_or_else(|_| folder.to_path_buf())
+    } else {
+        folder
+            .components()
+            .filter(|component| *component != std::path::Component::CurDir)
+            .collect()
+    };
+    if folded.as_os_str().is_empty() {
+        PathBuf::from(".")
+    } else {
+        folded
+    }
+}
+
+pub(super) fn folder_and_name(folder: &Path, name: &str) -> PathBuf {
+    let folder = folder_spelling(folder);
+    if folder.as_os_str() == "." {
+        PathBuf::from(name)
+    } else {
+        folder.join(name)
+    }
+}
+
+/// One offline command's printed text and whether it failed.
+pub struct Outcome {
+    /// The text to print on stdout.
+    pub text: String,
+    /// True when the command reports failure (exit 1) with that text.
+    pub failed: bool,
+}
+
 /// Render one offline command at the supplied UTC millisecond clock.
-pub fn run(o: &Options, now: i64) -> Result<String, String> {
+pub fn run(o: &Options, now: i64) -> Result<Outcome, String> {
     let folder = snapshot_folder(o.directory.as_deref());
     if o.command == "rules" {
-        return Ok(rules::printed(folder.as_deref()));
+        return Ok(Outcome {
+            text: rules::printed(o.directory.as_deref()),
+            failed: false,
+        });
     }
     if o.command == "install-rules" {
-        return rules::install(folder.as_deref());
+        let (text, failed) = rules::install(o.directory.as_deref())?;
+        return Ok(Outcome { text, failed });
     }
     let folder=folder.ok_or("aac-usage: no snapshot folder. Run the copy in the folder the AI Account Center dashboard writes to, or pass --dir <folder> or set AAC_USAGE_DIR.")?;
     let labels = load(&folder, "computers.json").unwrap_or_else(|_| {
@@ -200,7 +238,7 @@ pub fn run(o: &Options, now: i64) -> Result<String, String> {
     let signins = load(&folder, "claude-signins.json")
         .ok()
         .filter(|v| v["version"] == 1);
-    match o.command.as_str() {
+    let text = match o.command.as_str() {
         "signins" => {
             let v = signins.ok_or_else(|| {
                 format!(
@@ -209,9 +247,9 @@ pub fn run(o: &Options, now: i64) -> Result<String, String> {
                 )
             })?;
             if o.json {
-                pretty(&v)
+                pretty(&v)?
             } else {
-                Ok(render::signins(&v, o, now, &labels))
+                render::signins(&v, o, now, &labels)
             }
         }
         "history" => {
@@ -239,22 +277,26 @@ pub fn run(o: &Options, now: i64) -> Result<String, String> {
                 .collect::<Vec<_>>();
             v["series"] = series.into();
             if o.json {
-                pretty(&v)
+                pretty(&v)?
             } else {
                 let snapshot = load(&folder, "usage.json")?;
                 v["staleAfterSeconds"] = snapshot["staleAfterSeconds"].clone();
-                Ok(render::history(&v, now))
+                render::history(&v, now)
             }
         }
         _ => {
             let v = load(&folder, "usage.json")?;
             if o.json {
-                pretty(&filter_snapshot(v, o, now))
+                pretty(&filter_snapshot(v, o, now))?
             } else {
-                Ok(render::show(&v, o, now, &folder, &labels, signins.as_ref()))
+                render::show(&v, o, now, &folder, &labels, signins.as_ref())
             }
         }
-    }
+    };
+    Ok(Outcome {
+        text,
+        failed: false,
+    })
 }
 fn pretty(v: &Value) -> Result<String, String> {
     serde_json::to_string_pretty(v)
