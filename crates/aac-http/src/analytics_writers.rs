@@ -807,7 +807,7 @@ fn scanned_kind(
         answer,
         kind,
         host,
-        now,
+        (now, cutoff),
         (flags.0, false, flags.1, flags.2),
         cache,
         |cache, answer, complete| {
@@ -822,13 +822,13 @@ fn scanned_kind_with(
     answer: &mut Answer,
     kind: &str,
     host: &str,
-    now: i64,
+    (now, cutoff): (i64, i64),
     (packed, ledger, limited, discovering): (bool, bool, bool, bool),
     cache: &mut scan_state::Cache,
     apply: impl FnOnce(&mut scan_state::Cache, &mut Answer, bool) -> aac_store::error::Result<bool>,
 ) -> aac_store::error::Result<Value> {
     let settle = |answer: &Answer, readable: bool| -> (&'static str, Option<&'static str>) {
-        let (state, cause) = source_state(answer, kind, readable);
+        let (state, cause) = source_state(answer, kind, readable, cutoff);
         if limited {
             ("unreadable", Some("source_limit"))
         } else if matches!(state, "ok" | "not_installed" | "no_usage") && discovering {
@@ -937,26 +937,45 @@ fn scan_source_state(
     source
 }
 
-fn presence_state(answer: &Answer, kind: &str) -> Option<(&'static str, Option<&'static str>)> {
+fn presence_state(
+    answer: &Answer,
+    kind: &str,
+    cutoff: i64,
+) -> Option<(&'static str, Option<&'static str>)> {
     let tool = answer.discovery.get("tools")?.get(kind)?;
     if tool.get("installed") != Some(&Value::Bool(true)) {
         return None;
     }
     match tool.get("cause").and_then(Value::as_str) {
+        Some("no_local_usage_records") if unused_since(tool, cutoff) => Some(("no_usage", None)),
         Some("no_local_usage_records") => Some(("no_reader", Some("no_local_usage_records"))),
         Some("no_reader_yet") => Some(("no_reader", Some("no_reader_yet"))),
         _ => Some(("installed_no_logs", None)),
     }
 }
 
+fn unused_since(tool: &Value, cutoff: i64) -> bool {
+    let counts = &tool["counts"];
+    tool["listingWhole"] == true
+        && tool["partial"] != true
+        && match counts["filesFound"].as_u64() {
+            Some(0) => true,
+            Some(_) => counts["newestMtime"]
+                .as_i64()
+                .is_some_and(|newest| newest < cutoff),
+            None => false,
+        }
+}
+
 fn source_state(
     answer: &Answer,
     kind: &str,
     readable: bool,
+    cutoff: i64,
 ) -> (&'static str, Option<&'static str>) {
     let (state, cause) = scan_state(answer, kind, readable);
     if matches!(state, "not_installed")
-        && let Some(presence) = presence_state(answer, kind)
+        && let Some(presence) = presence_state(answer, kind, cutoff)
     {
         return presence;
     }
@@ -1537,7 +1556,7 @@ fn apply_calls<'h>(
                                 &mut answer,
                                 kind,
                                 host,
-                                now,
+                                (now, cutoff),
                                 (
                                     packed.contains(kind),
                                     ledger.contains(kind),
@@ -2761,7 +2780,12 @@ mod tests {
             "no_local_usage_records"
         );
         assert_eq!(
-            source_state(&Answer::from_value(&answer), "cursor", false),
+            source_state(
+                &Answer::from_value(&answer),
+                "cursor",
+                false,
+                1_790_000_000_000
+            ),
             ("no_reader", Some("no_local_usage_records"))
         );
         assert_eq!(
@@ -9838,6 +9862,169 @@ mod shaped_tests {
             stored.len(),
             220_000,
             "all 11 passes (220,000 messages) must be stored with 0 loss"
+        );
+    }
+
+    #[test]
+    fn a_cursor_answer_saying_the_listing_was_whole_and_empty_is_no_usage() {
+        let state_of = |files: u64, fields: Value| {
+            let mut tool = json!({
+                "installed": true, "signals": ["binary"],
+                "cause": "no_local_usage_records", "counts": {"filesFound": files}
+            });
+            if let Some(extra) = fields.as_object() {
+                for (key, value) in extra {
+                    tool[key] = value.clone();
+                }
+            }
+            let answer = json!({
+                "version": 2,
+                "kinds": {"cursor": {"state": "not_installed"}},
+                "discovery": {"tools": {"cursor": tool}}
+            });
+            source_state(&Answer::from_value(&answer), "cursor", false, 1_000)
+        };
+        assert_eq!(
+            state_of(0, json!({"listingWhole": true})),
+            ("no_usage", None),
+            "nobody used it, so nothing is missing"
+        );
+        assert_eq!(
+            state_of(0, json!({})),
+            ("no_reader", Some("no_local_usage_records")),
+            "an older agent does not say whether the listing was whole"
+        );
+        assert_eq!(
+            state_of(1, json!({"listingWhole": true})),
+            ("no_reader", Some("no_local_usage_records")),
+            "a chat file of unknown age stays a gap"
+        );
+        let aged = |newest: i64| json!({"listingWhole": true, "counts": {"filesFound": 3, "newestMtime": newest}});
+        assert_eq!(
+            state_of(3, aged(999)),
+            ("no_usage", None),
+            "every chat is older than the scanned period"
+        );
+        assert_eq!(
+            state_of(3, aged(1_000)),
+            ("no_reader", Some("no_local_usage_records")),
+            "a chat from the scanned period stays a gap"
+        );
+        assert_eq!(
+            state_of(0, json!({"listingWhole": true, "partial": true})),
+            ("no_reader", Some("no_local_usage_records")),
+            "a listing cut short stays a gap"
+        );
+        assert_eq!(
+            state_of(0, json!({"installed": false, "listingWhole": true})),
+            ("not_installed", None)
+        );
+    }
+
+    fn cursor_toolgaps(
+        engine: &aac_store::engine::Engine,
+        source: Value,
+        at: i64,
+        from: i64,
+    ) -> Vec<Value> {
+        let reports = report::build_activity_reports(&report::ReportArgs {
+            local: &HashMap::new(),
+            remote: &[],
+            states: &[source],
+            window_from_ms: at - 31 * DAY,
+            now: at,
+            local_complete: &HashSet::new(),
+            scanner_owned: &HashSet::new(),
+        });
+        let typed = report::contract_reports(&reports).expect("typed reports");
+        let result = ingest_live_reports_at(engine, typed, at as u64, &UsageFindings::default())
+            .expect("reports reach the store");
+        assert!(result.refused.is_empty());
+        let body = aac_store::ops::call(
+            engine,
+            "activitySources",
+            &json!({ "fromMs": from, "toMs": at }).to_string(),
+        )
+        .expect("activitySources");
+        body["computers"][0]["toolGaps"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .flat_map(|tool| tool["gaps"].as_array().cloned().unwrap_or_default())
+            .collect()
+    }
+
+    #[test]
+    fn only_a_cursor_chat_from_the_scanned_period_keeps_a_gap() {
+        let hour = 3_600_000;
+        let now = (aac_store::engine::now_ms() as i64).div_euclid(hour) * hour - 60_000;
+        let from = now - 14 * DAY;
+        let home = tempfile::tempdir().expect("fixture home");
+        let chat = home
+            .path()
+            .join(".cursor/projects/p/agent-transcripts/one.jsonl");
+        std::fs::create_dir_all(chat.parent().expect("folder")).expect("chat folder");
+        std::fs::write(&chat, "{\"role\":\"user\"}\n").expect("chat");
+        let env = aac_usage::discover::Env::from([
+            (
+                "HOME".to_string(),
+                home.path().to_string_lossy().into_owned(),
+            ),
+            ("PATH".to_string(), String::new()),
+        ]);
+        let dir = tempfile::tempdir().expect("store");
+        let engine = aac_store::ops::open_engine(dir.path().to_str().expect("path"), None, None)
+            .expect("engine");
+        let scanned = |chat_at: i64, at: i64| {
+            std::fs::File::options()
+                .write(true)
+                .open(&chat)
+                .expect("chat opens")
+                .set_modified(
+                    std::time::UNIX_EPOCH + std::time::Duration::from_millis(chat_at as u64),
+                )
+                .expect("chat time");
+            let request = scan_request(
+                &["cursor".to_owned()],
+                at - 31 * DAY,
+                json!({}),
+                false,
+                None,
+                false,
+            );
+            let answer = aac_usage::protocol::scan(
+                &aac_usage::protocol::parse_request(request.to_string().as_bytes())
+                    .expect("native scanner request"),
+                home.path(),
+                &env,
+            );
+            assert_eq!(answer["kinds"]["cursor"]["state"], "not_installed");
+            scanned_kind(
+                &mut Answer::from_value(&answer),
+                "cursor",
+                "odroid",
+                (at, at - 31 * DAY),
+                (false, false, false),
+                &mut scan_state::Cache::default(),
+            )
+        };
+
+        let before = scanned(now - 40 * DAY, now - 7 * DAY);
+        assert_eq!(before["state"], "no_usage");
+        assert!(cursor_toolgaps(&engine, before, now - 7 * DAY, from).is_empty());
+
+        let used = scanned(now - 4 * DAY, now - 2 * DAY);
+        assert_eq!(
+            (&used["state"], &used["cause"]),
+            (&json!("no_reader"), &json!("no_local_usage_records"))
+        );
+        assert_eq!(cursor_toolgaps(&engine, used, now - 2 * DAY, from).len(), 1);
+
+        let unused = scanned(now - 32 * DAY, now);
+        assert_eq!(unused["state"], "no_usage");
+        assert_eq!(
+            cursor_toolgaps(&engine, unused, now, from),
+            Vec::<Value>::new()
         );
     }
 }
