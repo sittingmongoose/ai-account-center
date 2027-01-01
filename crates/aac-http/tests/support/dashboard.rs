@@ -24,7 +24,7 @@ pub(crate) async fn listening(mut child: Child, limit: Duration) -> (Child, Stri
             let _ = child.start_kill();
             let mut words = String::new();
             let _ = errors.read_to_string(&mut words).await;
-            let why = if matches!(other, Ok(_)) {
+            let why = if other.is_ok() {
                 "it stopped before it said it was listening"
             } else {
                 "it did not say it was listening within its limit"

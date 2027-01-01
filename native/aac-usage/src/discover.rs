@@ -151,16 +151,22 @@ fn signature_of(path: &Path) -> std::io::Result<(bool, bool)> {
 }
 
 pub fn signature_homes(home: &Path) -> (Vec<PathBuf>, Vec<PathBuf>, Option<(usize, usize)>) {
-    let (codex, claude, limit, _) =
-        signature_homes_checked(home, &mut Vec::new(), crate::clock::now() + SIGNATURE_BUDGET);
-    (codex, claude, limit)
+    let found = signature_homes_checked(home, &mut Vec::new(), crate::clock::now() + SIGNATURE_BUDGET);
+    (found.codex, found.claude, found.limit)
+}
+
+struct SignatureHomes {
+    codex: Vec<PathBuf>,
+    claude: Vec<PathBuf>,
+    limit: Option<(usize, usize)>,
+    optional_limited: bool,
 }
 
 fn signature_homes_checked(
     home: &Path,
     failures: &mut Vec<(PathBuf, &'static str)>,
     deadline: Instant,
-) -> (Vec<PathBuf>, Vec<PathBuf>, Option<(usize, usize)>, bool) {
+) -> SignatureHomes {
     let (mut codex, mut claude) = (Vec::new(), Vec::new());
     let reader = match fsx::read_dir(home) {
         Ok(reader) => reader,
@@ -168,7 +174,12 @@ fn signature_homes_checked(
             if error.kind() != std::io::ErrorKind::NotFound {
                 failures.push((home.to_path_buf(), fsx::error_cause(&error)));
             }
-            return (codex, claude, None, false);
+            return SignatureHomes {
+                codex,
+                claude,
+                limit: None,
+                optional_limited: false,
+            };
         }
     };
     let mut dirs: Vec<(String, PathBuf)> = Vec::new();
@@ -176,13 +187,23 @@ fn signature_homes_checked(
     let mut raw_limited = false;
     for entry in reader {
         if crate::clock::now() >= deadline {
-            return (codex, claude, Some((0, dirs.len().max(1))), false);
+            return SignatureHomes {
+                codex,
+                claude,
+                limit: Some((0, dirs.len().max(1))),
+                optional_limited: false,
+            };
         }
         let entry = match entry {
             Ok(entry) => entry,
             Err(error) => {
                 failures.push((home.to_path_buf(), fsx::error_cause(&error)));
-                return (codex, claude, None, false);
+                return SignatureHomes {
+                    codex,
+                    claude,
+                    limit: None,
+                    optional_limited: false,
+                };
             }
         };
         raw_seen += 1;
@@ -312,7 +333,12 @@ fn signature_homes_checked(
     } else {
         None
     };
-    (codex, claude, limit, limited)
+    SignatureHomes {
+        codex,
+        claude,
+        limit,
+        optional_limited: limited,
+    }
 }
 
 fn enterable(path: &Path, home: &Path) -> bool {
@@ -413,13 +439,13 @@ pub fn claude_roots(
             .map(|p| (p, "ccs_instance")),
     );
     let mut search_failures = Vec::new();
-    let (_, signed, limit, optional_limited) = signature_homes_checked(home, &mut search_failures, deadline);
-    others.extend(log_dirs("claude", &signed).into_iter().map(|p| (p, "signature")));
+    let found = signature_homes_checked(home, &mut search_failures, deadline);
+    others.extend(log_dirs("claude", &found.claude).into_iter().map(|p| (p, "signature")));
     RootPlan {
         defaults,
         others,
-        limit,
-        optional_limited,
+        limit: found.limit,
+        optional_limited: found.optional_limited,
         failed_bases,
         search_failures,
     }
@@ -452,13 +478,13 @@ pub fn codex_roots(home: &Path, env: &Env, extra: &[PathBuf], instances: &[T3Ins
             .map(|p| (p, "ccs_instance")),
     );
     let mut search_failures = Vec::new();
-    let (signed, _, limit, optional_limited) = signature_homes_checked(home, &mut search_failures, deadline);
-    others.extend(log_dirs("codex", &signed).into_iter().map(|p| (p, "signature")));
+    let found = signature_homes_checked(home, &mut search_failures, deadline);
+    others.extend(log_dirs("codex", &found.codex).into_iter().map(|p| (p, "signature")));
     RootPlan {
         defaults,
         others,
-        limit,
-        optional_limited,
+        limit: found.limit,
+        optional_limited: found.optional_limited,
         failed_bases,
         search_failures,
     }
@@ -1392,10 +1418,9 @@ mod tests {
         let codex = home.path().join(".codex");
         std::fs::create_dir_all(codex.join("sessions")).unwrap();
         std::fs::write(codex.join("config.toml"), "").unwrap();
-        let (found, _, limit, _) =
-            signature_homes_checked(home.path(), &mut Vec::new(), Instant::now() - Duration::from_secs(1));
-        assert!(found.is_empty(), "{found:?}");
-        assert_eq!(limit, Some((0, 1)));
+        let found = signature_homes_checked(home.path(), &mut Vec::new(), Instant::now() - Duration::from_secs(1));
+        assert!(found.codex.is_empty(), "{:?}", found.codex);
+        assert_eq!(found.limit, Some((0, 1)));
         let (found, _, limit) = signature_homes(home.path());
         assert_eq!(found, vec![codex]);
         assert_eq!(limit, None);
