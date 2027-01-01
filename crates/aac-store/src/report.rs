@@ -538,6 +538,7 @@ fn report_header(
         },
     );
     report.insert("cause".into(), json!(cause));
+    report.insert("computerAnswered".into(), json!(source["computerAnswered"].as_bool()));
     if future_dated > 0 {
         let existing = counts.get("futureDated").map(count).unwrap_or(0);
         counts.insert("futureDated".into(), json!(existing.saturating_add(future_dated)));

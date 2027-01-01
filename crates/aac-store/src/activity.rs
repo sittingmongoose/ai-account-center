@@ -665,6 +665,8 @@ pub struct ReadRow {
     pub state: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cause: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub computer_answered: Option<bool>,
     #[serde(default)]
     pub complete: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -846,7 +848,7 @@ struct SourceRow {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     last_complete: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    late_since: Option<u64>,
+    late: Option<LateGap>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     complete_coverage: Option<CompleteCoverage>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -861,6 +863,14 @@ struct SourceRow {
     skipped_before_ms: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     last_skipped_read_ms: Option<u64>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+struct LateGap {
+    from: u64,
+    since: u64,
+    #[serde(default)]
+    said: bool,
 }
 
 fn get_bytes(txn: &WriteTransaction, def: Bytes, key: &[u8]) -> Result<Option<Vec<u8>>> {
@@ -1357,10 +1367,7 @@ fn tells_a_gap(read: &ReadRow) -> bool {
 }
 
 fn computer_answered(read: &ReadRow) -> bool {
-    !matches!(
-        read.cause.as_deref(),
-        Some("ssh_unreachable" | "ssh_auth" | "ssh_host_key" | "timeout" | "bad_response" | "helper_damaged")
-    )
+    read.computer_answered.unwrap_or(true)
 }
 
 fn first_read_at(txn: &WriteTransaction, c: u32, t: u32) -> Result<Option<u64>> {
@@ -1395,25 +1402,32 @@ fn whole_read_note(
         whole,
     };
     if read.complete {
-        let Some(since) = src.late_since.take() else {
+        let Some(late) = src.late.take() else {
             return Ok(None);
         };
-        return Ok(Some(note(since, true)));
+        return Ok(late.said.then(|| note(late.since, true)));
     }
-    if src.late_since.is_some() || !tells_a_gap(read) || !computer_answered(read) {
+    if !tells_a_gap(read) || !computer_answered(read) {
         return Ok(None);
     }
-    let since = match src.last_complete {
-        Some(since) => since,
-        None => match first_read_at(txn, c, t)? {
-            Some(first) => first,
-            None => return Ok(None),
-        },
+    let Some(mut late) = src.late else {
+        let since = match src.last_complete {
+            Some(since) => since,
+            None => first_read_at(txn, c, t)?.unwrap_or(read.at),
+        };
+        src.late = Some(LateGap {
+            from: read.at,
+            since,
+            said: false,
+        });
+        return Ok(None);
     };
-    if read.at <= since + WHOLE_READ_GAP_MS {
+    if late.said || read.at < late.from.saturating_add(WHOLE_READ_GAP_MS) {
         return Ok(None);
     }
-    src.late_since = Some(since);
+    late.said = true;
+    let since = late.since;
+    src.late = Some(late);
     Ok(Some(note(since, false)))
 }
 
@@ -2446,6 +2460,7 @@ fn read_row(p: &Prepared<'_>) -> ReadRow {
         at: p.checked.read_at_ms,
         state: r.state.clone(),
         cause: r.cause.clone(),
+        computer_answered: r.computer_answered,
         complete: r.complete,
         cover_from_h,
         cover_to_h,
