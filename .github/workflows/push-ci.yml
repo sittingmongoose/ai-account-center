@@ -1040,6 +1040,10 @@ jobs:
         if: ${{ !cancelled() }}
         run: cargo test --locked -p aac-http --lib --no-fail-fast -- lifecycle_jobs signin_callbacks
 
+      - name: Test the settings routes on the Mac
+        if: ${{ !cancelled() }}
+        run: cargo test --locked -p aac-http --test it --no-fail-fast -- config_settings_routes
+
       - name: Test the agent's app updates on the Mac
         if: ${{ !cancelled() }}
         run: |
