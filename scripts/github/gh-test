@@ -118,9 +118,12 @@ def gh(*words):
 
 
 def need_the_repository_at_origin():
-    _, address, _ = told(["git", "-c", "safe.directory=*", "config", "--get", "remote.origin.url"])
-    if not re.search(rf"(^|[/@])github\.com[:/]{re.escape(REPO)}(\.git)?/?$", address.strip()):
-        refuse(f"this checkout's origin is not {REPO} on GitHub: {address.strip() or 'it has none'}")
+    code, out, _ = told(["git", "-c", "safe.directory=*", "remote", "get-url", "--push", "--all", "origin"])
+    addresses = out.splitlines() if code == 0 else []
+    ours = rf"(?:git@github\.com:|ssh://git@github\.com/|https://(?:[^/@]+@)?github\.com/){re.escape(REPO)}(?:\.git)?/?"
+    foreign = [re.sub(r"//[^/@]*@", "//", address) for address in addresses if not re.fullmatch(ours, address)]
+    if foreign or not addresses:
+        refuse(f"this checkout pushes to another place than {REPO} on GitHub: {', '.join(foreign) or 'it has no origin'}")
 
 
 def computers_of(job):
