@@ -108,6 +108,31 @@ async fn verb_reports_sign_in_and_update_from_agy_stderr() {
 }
 
 #[tokio::test]
+async fn verb_takes_a_revoked_grant_as_a_login_that_is_gone_and_a_dropped_line_as_no_answer() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    fs::create_dir_all(&home).unwrap();
+
+    let revoked_bin = fake_agy(
+        &dir.path().join("revoked"),
+        "#!/bin/sh\nprintf '%s' 'Error: the login token could not be renewed: invalid_grant' >&2\nexit 1\n",
+    );
+    let reply = aac_agent::agy_usage::run_verb(&verb_args(&home, &revoked_bin), 30_000)
+        .await
+        .unwrap();
+    assert_eq!(reply["status"], "needs_sign_in", "{reply}");
+
+    let offline_bin = fake_agy(
+        &dir.path().join("offline"),
+        "#!/bin/sh\nprintf '%s' 'Error: network is unreachable' >&2\nexit 1\n",
+    );
+    let reply = aac_agent::agy_usage::run_verb(&verb_args(&home, &offline_bin), 30_000)
+        .await
+        .unwrap();
+    assert_eq!(reply["status"], "unavailable", "{reply}");
+}
+
+#[tokio::test]
 async fn verb_without_agy_or_with_failing_agy_is_honest() {
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path().join("home");

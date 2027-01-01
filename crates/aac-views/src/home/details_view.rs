@@ -381,17 +381,36 @@ fn details(
             } else {
                 String::new()
             },
+            if banked_need_own_sign_in(account) {
+                "Banked resets are shown once this account is signed in through AI Account Center."
+                    .into()
+            } else {
+                String::new()
+            },
         ]),
         meters: meter_views,
         amounts: amount_views,
         facts,
         section_id: section_id.into(),
-        resets_mode: resets_mode(provider).into(),
+        resets_mode: resets_mode(provider, !banked_profile(account).is_empty()).into(),
         reset_rows,
         balances,
         reading: Some(reading_group(cx, account, &profile)?),
         sign_ins,
     })
+}
+
+/// An Antigravity account read through a computer's own login: AAC holds no login of its own to
+/// read the banked resets with.
+fn banked_need_own_sign_in(account: Acc) -> bool {
+    text(account.get("provider")) == "antigravity"
+        && !text(account.get("email")).is_empty()
+        && banked_profile(account).is_empty()
+}
+
+/// The AAC profile that holds an Antigravity account's own login, or "".
+fn banked_profile<'a>(account: Acc<'a>) -> &'a str {
+    text(get(account.get("capabilities"), "antigravityProfileId"))
 }
 
 #[cfg(test)]
@@ -427,6 +446,34 @@ mod tests {
 
     fn value(text: &str) -> Value {
         serde_json::from_str(text).expect("json")
+    }
+
+    #[test]
+    fn only_an_antigravity_account_with_a_saved_login_offers_its_resets_and_the_others_say_why() {
+        const WHY: &str =
+            "Banked resets are shown once this account is signed in through AI Account Center.";
+        let view = |provider: &str, email: Value, profile: Value| {
+            let data = json!({"accounts": [{
+                "id": "one", "provider": provider, "email": email, "status": "ok",
+                "source": "Verified quota", "sampledAt": "2026-11-11T14:40:00Z",
+                "capabilities": {"antigravityProfileId": profile},
+                "windows": [{"key": "gemini-5h", "label": "Gemini", "usedPercent": 12}]
+            }]});
+            details(&cx(), &context(), &data, &json!([]), &Value::Null, "one").expect("view")
+        };
+        let mode = |provider: &str, profile: Value| {
+            view(provider, json!("one@example.test"), profile).resets_mode
+        };
+        assert_eq!(mode("antigravity", json!("one")), "claim");
+        assert_eq!(mode("antigravity", Value::Null), "");
+        assert_eq!(mode("codex", Value::Null), "claim");
+        let note =
+            |provider: &str, email: Value, profile: Value| view(provider, email, profile).note;
+        let mail = json!("one@example.test");
+        assert_eq!(note("antigravity", mail.clone(), Value::Null), WHY);
+        assert_eq!(note("antigravity", mail.clone(), json!("one")), "");
+        assert_eq!(note("antigravity", Value::Null, Value::Null), "");
+        assert_eq!(note("codex", mail, Value::Null), "");
     }
 
     #[test]

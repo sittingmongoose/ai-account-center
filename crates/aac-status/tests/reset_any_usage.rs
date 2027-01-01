@@ -348,6 +348,7 @@ fn claude(week: f64) -> Snapshot {
             usable: true,
             variant: None,
             words: None,
+            refills: None,
         }],
         windows: std::collections::BTreeMap::from([("seven_day".into(), week), ("five_hour".into(), 10.0)]),
         executor_ready: true,
@@ -404,6 +405,7 @@ fn codex(five: f64, week: f64) -> Snapshot {
         usable: true,
         variant: None,
         words: None,
+        refills: None,
     };
     Snapshot {
         read_ticket: None,

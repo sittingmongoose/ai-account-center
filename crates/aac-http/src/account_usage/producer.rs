@@ -1,5 +1,9 @@
 //! Read the installed account sources and publish a complete Accounts generation.
 mod antigravity;
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) mod fixtures {
+    pub(crate) use super::antigravity::tests::saved_login;
+}
 mod claude;
 mod codex_instances;
 mod codex_local;
@@ -8,7 +12,7 @@ mod failover;
 mod history;
 mod holds;
 mod observations;
-mod reading;
+pub(super) mod reading;
 pub mod recheck;
 mod selection;
 mod signin_state;
@@ -21,7 +25,7 @@ use super::{AccountUsageCache, Desktop, dashboard, rows, sampler, sources};
 use crate::last_readable::{LastReadable, Listed};
 use crate::{
     agent_transport::{Agents, Selector},
-    collection::Collection,
+    collection::{COLLECT, Collection, INVENTORY},
 };
 use aac_core::UtcMs;
 use aac_files::{
@@ -104,6 +108,7 @@ struct CodexFound<'a> {
     sample: Option<Value>,
     failure: Option<String>,
     grade: reading::Grade,
+    other_home: Option<Value>,
 }
 
 impl<'a> CodexFound<'a> {
@@ -133,6 +138,7 @@ impl<'a> CodexFound<'a> {
             sample,
             failure,
             grade,
+            other_home: None,
         }
     }
 
@@ -154,11 +160,14 @@ impl<'a> CodexFound<'a> {
         if self.grade == Grade::Refused && renewal.is_some() && outcome != Some("signed-out") {
             let renewed = matches!(outcome, Some("renewed"))
                 || renewal.is_some_and(|answer| answer["reason"] == "renewed-before");
+            let shared = renewal.is_some_and(|answer| answer["reason"] == "shared");
             self.grade = Grade::Failed;
             self.sample = None;
             self.failure = Some(
                 if renewed {
                     "renewed-refused"
+                } else if shared {
+                    "shared-login"
                 } else {
                     "renewal-failed"
                 }
@@ -182,6 +191,12 @@ impl<'a> CodexFound<'a> {
             (Ok(primary), _) => Ok(primary),
             (Err(Unavailable::NoLogin), searched) => searched,
             (Err(why), Ok(_)) => Err(why),
+            (Err(Unavailable::LoginUnreadable), Err(Unavailable::NoLogin)) => {
+                Err(Unavailable::LoginUnreadable)
+            }
+            (Err(Unavailable::LoginUnreadable), Err(why)) => {
+                Err(Unavailable::LoginUnreadableThen(Box::new(why)))
+            }
             (Err(Unavailable::NotListed), Err(why)) => Err(why.after_unlisted_primary()),
             (Err(_), Err(why)) => Err(why),
         }
@@ -278,12 +293,12 @@ impl Producer {
         &self,
         platform: &str,
         alias: Option<&str>,
-        verb: &str,
+        verb: &'static crate::collection::Verb,
         args: &Value,
     ) -> Result<Value, &'static str> {
         #[cfg(test)]
         if let Some(fixture) = &self.ask_fixture {
-            return fixture(platform, alias, verb, args);
+            return fixture(platform, alias, verb.name, args);
         }
         self.collection
             .read_value(self.agents.clone(), platform, alias, verb, args)
@@ -338,11 +353,25 @@ impl Producer {
             current.clone()
         };
 
+        let root = self.root.clone();
+        let named = tokio::task::spawn_blocking(move || antigravity::known_accounts(&root))
+            .await
+            .ok()
+            .flatten();
+        if let Some(named) = &named {
+            self.forget_removed_lists(&antigravity::identities(named))
+                .await;
+        }
+        let named = named.unwrap_or_default();
+        let copies = selection::Copies::of(&named);
         let additional = self.additional(
             disk.sources,
             disk.legacy,
-            disk.source_problem,
-            companions.antigravity.is_some(),
+            selection::Lists {
+                problem: disk.source_problem,
+                copies_stand_in: companions.antigravity.is_some(),
+            },
+            &copies,
             now,
             force,
         );
@@ -570,10 +599,7 @@ impl Producer {
             "ubuntu"
         };
         let args = json!({"version":1,"action":"inventory","provider":"codex","ccsDir":self.root});
-        let inventory = self
-            .ask(platform, None, "failover-inventory", &args)
-            .await
-            .ok();
+        let inventory = self.ask(platform, None, &INVENTORY, &args).await.ok();
         let candidate = |name: &str| pick(&inventory, "codex", &format!("codex-profile:{name}"));
         let active = candidate("default").map(|row| row["identity"].clone());
         let active = profiles
@@ -645,6 +671,14 @@ impl Producer {
             .await
     }
 
+    pub(crate) async fn codex_homes(
+        &self,
+        platform: &str,
+        computer: Option<&str>,
+    ) -> Option<Value> {
+        self.instance_inventory("codex", platform, computer).await
+    }
+
     async fn instance_inventory(
         &self,
         provider: &str,
@@ -655,9 +689,7 @@ impl Producer {
         if computer.is_none() {
             args["ccsDir"] = json!(self.root);
         }
-        self.ask(platform, computer, "failover-inventory", &args)
-            .await
-            .ok()
+        self.ask(platform, computer, &INVENTORY, &args).await.ok()
     }
 
     async fn codex_fallback_read<'a>(
@@ -668,7 +700,7 @@ impl Producer {
     ) -> Result<CodexFound<'a>, codex_instances::Unavailable> {
         use codex_instances::Unavailable;
         use reading::Grade;
-        let mut unreadable = Vec::new();
+        let mut silent = Vec::new();
         let mut best: Option<CodexFound<'a>> = None;
         for computer in computers {
             let inventory = self.fallback_inventory(computer, "codex").await;
@@ -683,11 +715,17 @@ impl Producer {
                             now,
                         )
                         .await;
+                    let other_home = codex_instances::the_other_home_this_row_may_offer(
+                        renewed.inventory.as_ref().or(inventory.as_ref()),
+                        pin,
+                        read_locator(&renewed.login),
+                    );
                     if let Some(fresh) = renewed.inventory {
                         *computer.inventory.lock().await = Some(Some(fresh));
                     }
-                    let found = CodexFound::new(Some(computer), &renewed.login, renewed.reply)
+                    let mut found = CodexFound::new(Some(computer), &renewed.login, renewed.reply)
                         .after_renewal(renewed.renewal.as_ref());
+                    found.other_home = other_home;
                     if found.grade == Grade::Refused {
                         self.forget_codex_last_good(pin, &computer.id, None, now)
                             .await;
@@ -706,15 +744,19 @@ impl Producer {
                         None => found,
                     });
                 }
-                Err(Unavailable::NotListed) => unreadable.push(computer.label.clone()),
+                Err(Unavailable::NotListed) | Err(Unavailable::LoginUnreadable) => {
+                    if !silent.contains(&computer.label) {
+                        silent.push(computer.label.clone());
+                    }
+                }
                 Err(Unavailable::NoLogin) => {}
                 Err(why) => return Err(why),
             }
         }
         match best {
             Some(found) => Ok(found),
-            None if unreadable.is_empty() => Err(Unavailable::NoLogin),
-            None => Err(Unavailable::FallbackComputersUnreadable(unreadable)),
+            None if silent.is_empty() => Err(Unavailable::NoLogin),
+            None => Err(Unavailable::FallbackComputersUnreadable(silent)),
         }
     }
 
@@ -998,11 +1040,17 @@ impl Producer {
                         let renewed = self
                             .codex_login_reply(scope, current.as_ref(), &login, pin, now)
                             .await;
+                        let other_home = codex_instances::the_other_home_this_row_may_offer(
+                            renewed.inventory.as_ref().or(current.as_ref()),
+                            pin,
+                            read_locator(&renewed.login),
+                        );
                         if let Some(fresh) = renewed.inventory {
                             *inventory.lock().await = Some(fresh);
                         }
-                        let found = CodexFound::new(None, &renewed.login, renewed.reply)
+                        let mut found = CodexFound::new(None, &renewed.login, renewed.reply)
                             .after_renewal(renewed.renewal.as_ref());
+                        found.other_home = other_home;
                         if found.grade == Grade::Refused {
                             self.forget_codex_last_good(
                                 pin,
@@ -1014,7 +1062,11 @@ impl Producer {
                         }
                         Ok(found)
                     }
-                    Err(why @ (Unavailable::NoLogin | Unavailable::NotListed)) => Err(why),
+                    Err(
+                        why @ (Unavailable::NoLogin
+                        | Unavailable::NotListed
+                        | Unavailable::LoginUnreadable),
+                    ) => Err(why),
                     Err(why) => {
                         return codex_instances::unavailable_row(
                             &name,
@@ -1065,11 +1117,27 @@ impl Producer {
                         .codex_last_good(pin, now, computers, primary_host)
                         .await
                 {
+                    let failure = found
+                        .as_ref()
+                        .ok()
+                        .and_then(|found| found.failure.as_deref());
+                    let other_home = found
+                        .as_ref()
+                        .ok()
+                        .filter(|found| {
+                            found
+                                .computer
+                                .map_or(primary_host.0, |computer| computer.id.as_str())
+                                == cached.host()
+                        })
+                        .and_then(|found| found.other_home.as_ref());
                     return codex_instances::last_good_row(
                         &name,
                         is_active,
                         &cached,
+                        failure,
                         label.as_deref(),
+                        other_home,
                     );
                 }
                 let found = match found {
@@ -1094,6 +1162,9 @@ impl Producer {
                     found.failure.as_deref(),
                     label.as_deref(),
                 );
+                if let Some(other) = &found.other_home {
+                    row["otherHome"] = other.clone();
+                }
                 let (id, label) = found.computer.map_or(primary_host, |computer| {
                     (computer.id.as_str(), computer.label.as_str())
                 });
@@ -1209,10 +1280,7 @@ impl Producer {
         if alias.is_none() {
             args["ccsDir"] = json!(self.root);
         }
-        let reply = self
-            .ask(platform, alias, "failover-collect", &args)
-            .await
-            .ok()?;
+        let reply = self.ask(platform, alias, &COLLECT, &args).await.ok()?;
         if limited(&reply) {
             let now = now_at_least(now);
             let seconds = reply["retryAfterSeconds"]
@@ -1347,6 +1415,9 @@ impl Producer {
         let computers = codex_instances::Computers::new(self.agents.linux_usage_computers().await);
         let skip = [here.unwrap_or_default(), primary_host.as_str()];
         let mut partial_hosts = Vec::new();
+        if codex_instances::homes_unreadable(&primary_inv) {
+            partial_hosts.push(primary_label.clone());
+        }
         if let Some(fallbacks) = Self::fallback_computers(&computers, &skip) {
             for computer in fallbacks {
                 let root = self.root.clone();
@@ -1372,7 +1443,8 @@ impl Producer {
                     &computer.id,
                     &computer.label,
                     &mut seen,
-                ) {
+                ) || codex_instances::homes_unreadable(&inv)
+                {
                     partial_hosts.push(computer.label.clone());
                 }
             }
@@ -1437,6 +1509,10 @@ fn route_platform(os: &str) -> &'static str {
     }
 }
 
+fn read_locator(login: &Value) -> &str {
+    login["locator"].as_str().unwrap_or_default()
+}
+
 fn login_of(
     inventory: Option<&Value>,
     pin: &CodexPin,
@@ -1445,7 +1521,7 @@ fn login_of(
     codex_instances::own_login(&owned, pin).cloned()
 }
 
-fn identity_key(root: &Path, provider: &str, identity: &Value) -> String {
+pub(crate) fn identity_key(root: &Path, provider: &str, identity: &Value) -> String {
     aac_core::sha256_hex(aac_views::js_json::write(&json!([
         root, provider, {"kind":identity["kind"],"key":identity["key"]}
     ])))
@@ -2837,6 +2913,437 @@ for line in sys.stdin:
         assert_codex_fallback_unavailable(&row, "unreadConfiguredComputers");
     }
 
+    const AGY_NOW: f64 = 1_796_220_000_000.0;
+    const AGY_EMAIL: &str = "alpha@example.test";
+    const AGY_SUBJECT: &str = "104729";
+    const AGY_OTHER_EMAIL: &str = "beta@example.test";
+    const AGY_OTHER_SUBJECT: &str = "104730";
+    const AGY_COPY: &str = "work";
+
+    struct AgyAsks {
+        inventory: Value,
+        collect: Value,
+    }
+
+    struct AgyDeps {
+        asks: Arc<std::sync::Mutex<AgyAsks>>,
+        now: i64,
+    }
+
+    impl crate::account_usage::coordinator::FailoverDeps for AgyDeps {
+        fn transport<'a>(
+            &'a self,
+            _host: &'a crate::account_usage::coordinator::UsageHost,
+            request: &'a Value,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Value, ()>> + Send + 'a>>
+        {
+            let asks = Arc::clone(&self.asks);
+            let request = request.clone();
+            Box::pin(async move {
+                let asks = asks.lock().unwrap_or_else(|e| e.into_inner());
+                if request["action"] == "inventory" {
+                    return (!asks.inventory.is_null())
+                        .then(|| asks.inventory.clone())
+                        .ok_or(());
+                }
+                if asks.collect.is_null() {
+                    return Err(());
+                }
+                let mut reply = asks.collect.clone();
+                if reply.get("candidate").is_none() {
+                    reply["candidate"] = request["candidate"].clone();
+                }
+                Ok(reply)
+            })
+        }
+
+        fn hosts<'a>(
+            &'a self,
+        ) -> std::pin::Pin<
+            Box<
+                dyn std::future::Future<Output = Vec<crate::account_usage::coordinator::UsageHost>>
+                    + Send
+                    + 'a,
+            >,
+        > {
+            Box::pin(async { Vec::new() })
+        }
+
+        fn now(&self) -> f64 {
+            self.now as f64
+        }
+    }
+
+    fn agy_key(email: &str, subject: &str) -> String {
+        aac_core::sha256_hex(json!(["antigravity", email, subject]).to_string())
+    }
+
+    fn agy_account(email: &str, subject: &str, selectors: &[&str]) -> Value {
+        json!({
+            "locator": aac_core::sha256_hex(format!("{email}:{selectors:?}").as_bytes()),
+            "selectors": selectors,
+            "revision": "4".repeat(64),
+            "identity": {"kind": "antigravity-subject", "key": agy_key(email, subject)},
+            "email": email
+        })
+    }
+
+    fn agy_inventory(candidates: Vec<Value>, unread: &[&str]) -> Value {
+        json!({
+            "version":1,"action":"inventory","candidates":candidates,
+            "incompleteSelectors":unread
+        })
+    }
+
+    fn agy_reading(email: &str) -> Value {
+        let at = aac_num::ecma::to_iso_string(AGY_NOW as i64).expect("iso");
+        json!({"version":1,"action":"collect","sample":{
+            "status": "ok", "email": email,
+            "sampledAt": at, "fetchedAt": at,
+            "windows": [{
+                "key": "gemini-5h", "label": "5-Hour Limit Remaining",
+                "usedPercent": 25.0, "remainingPercent": 75.0,
+                "resetAt": at, "windowMinutes": 300
+            }]
+        }})
+    }
+
+    fn agy_asks(inventory: Value, collect: Value) -> Arc<std::sync::Mutex<AgyAsks>> {
+        Arc::new(std::sync::Mutex::new(AgyAsks { inventory, collect }))
+    }
+
+    fn agy_producer(dir: &Path, asks: &Arc<std::sync::Mutex<AgyAsks>>, now: i64) -> Producer {
+        let coordinator = crate::account_usage::coordinator::FailoverCoordinator::new(
+            Arc::new(AgyDeps {
+                asks: Arc::clone(asks),
+                now,
+            }),
+            collection_owners(),
+        );
+        codex_fallback_producer(dir)
+            .with_home(None)
+            .with_failover(Arc::new(coordinator))
+    }
+
+    fn agy_says(asks: &Arc<std::sync::Mutex<AgyAsks>>, inventory: Value, collect: Value) {
+        *asks.lock().unwrap_or_else(|e| e.into_inner()) = AgyAsks { inventory, collect };
+    }
+
+    fn agy_root(copies: &[(&str, &str, &str)]) -> tempfile::TempDir {
+        let dir = tempfile::tempdir().expect("fixture root");
+        let root = fs::canonicalize(dir.path()).expect("canonical root");
+        set_mode(&root, 0o700);
+        private_bytes(
+            &root.join("account-usage-accounts.json"),
+            &serde_json::to_vec(&json!({
+                "version": 2,
+                "accounts": [{
+                    "id": "antigravity:usage",
+                    "provider": "antigravity",
+                    "platform": "ubuntu",
+                    "sshHost": null,
+                    "label": null,
+                    "credential": {"kind": "discover"},
+                    "createdAt": null,
+                    "createdBy": "migration"
+                }]
+            }))
+            .expect("registry"),
+        );
+        private_bytes(
+            &root.join("computers.json"),
+            br#"{"ubuntu": {"label":"This computer", "os":"linux"}}"#,
+        );
+        let profiles: Vec<Value> = copies
+            .iter()
+            .map(|(profile, email, subject)| {
+                let credential = format!("fixture credential of {profile}");
+                json!({
+                    "id": profile,
+                    "email": email,
+                    "identityKey": agy_key(email, subject),
+                    "credential": {
+                        "fingerprint": aac_core::sha256_hex(credential.as_bytes()),
+                        "format": "antigravity-oauth",
+                        "identity": {
+                            "email": email,
+                            "subject": subject,
+                            "verifiedAt": "2026-12-01T00:00:00.000Z",
+                            "source": "provider-userinfo"
+                        },
+                        "savedAt": "2026-12-01T00:00:00.000Z"
+                    }
+                })
+            })
+            .collect();
+        private_bytes(
+            &root.join("antigravity-profiles/registry-000000000001.json"),
+            &serde_json::to_vec(&json!({
+                "version": 1, "revision": 1, "active": null, "transaction": null,
+                "profiles": profiles
+            }))
+            .expect("profiles"),
+        );
+        dir
+    }
+
+    fn agy_copy_row(profile: &str, email: &str) -> Value {
+        json!({
+            "id": format!("antigravity:profile:{profile}"),
+            "provider": "antigravity",
+            "providerLabel": "Antigravity",
+            "label": email,
+            "email": email,
+            "platform": "ubuntu",
+            "source": "Antigravity saved login on Ubuntu",
+            "status": "needs_sign_in",
+            "message": "This Antigravity profile needs a verified sign-in.",
+            "fetchedAt": Value::Null,
+            "sampledAt": Value::Null,
+            "isActive": false,
+            "windows": [],
+            "capabilities": {
+                "codexProfile": Value::Null,
+                "claudeProfileId": Value::Null,
+                "claudePlatforms": [],
+                "antigravityProfileId": profile,
+                "antigravityHostIds": ["ubuntu"]
+            }
+        })
+    }
+
+    struct AgyPage {
+        root: PathBuf,
+        asks: Arc<std::sync::Mutex<AgyAsks>>,
+        copies: Vec<Value>,
+    }
+
+    impl AgyPage {
+        fn new(
+            copies: &[(&str, &str, &str)],
+            candidates: Vec<Value>,
+            unread: &[&str],
+            reading: &str,
+        ) -> (Self, tempfile::TempDir) {
+            let kept = agy_root(copies);
+            let page = Self {
+                root: fs::canonicalize(kept.path()).expect("canonical root"),
+                asks: agy_asks(agy_inventory(candidates, unread), agy_reading(reading)),
+                copies: copies
+                    .iter()
+                    .map(|(profile, email, _)| agy_copy_row(profile, email))
+                    .collect(),
+            };
+            (page, kept)
+        }
+
+        fn off(&self) {
+            agy_says(&self.asks, Value::Null, Value::Null);
+        }
+
+        async fn rows(&self) -> Vec<Value> {
+            self.rows_at(AGY_NOW as i64).await
+        }
+
+        async fn rows_at(&self, now: i64) -> Vec<Value> {
+            let producer = agy_producer(&self.root, &self.asks, now);
+            let companions = CompanionInputs {
+                antigravity: Some(self.copies.clone()),
+                ..CompanionInputs::default()
+            };
+            producer
+                .collect(companions)
+                .await
+                .expect("collect")
+                .remove(0)
+                .dashboard["accounts"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default()
+        }
+    }
+
+    fn antigravity_ids(rows: &[Value]) -> Vec<String> {
+        rows.iter()
+            .filter(|row| row["provider"] == "antigravity")
+            .filter_map(|row| row["id"].as_str().map(str::to_owned))
+            .collect()
+    }
+
+    fn sorted(mut ids: Vec<String>) -> Vec<String> {
+        ids.sort();
+        ids
+    }
+
+    fn antigravity_row<'a>(rows: &'a [Value], id: &str) -> &'a Value {
+        rows.iter()
+            .find(|row| row["id"] == id)
+            .unwrap_or_else(|| panic!("row {id} is missing: {:?}", antigravity_ids(rows)))
+    }
+
+    fn digest_id(email: &str, subject: &str) -> String {
+        format!("antigravity:usage:{}", &agy_key(email, subject)[..8])
+    }
+
+    #[tokio::test]
+    async fn one_saved_copy_and_the_same_account_in_t3_are_one_row() {
+        let (page, _kept) = AgyPage::new(
+            &[(AGY_COPY, AGY_EMAIL, AGY_SUBJECT)],
+            vec![agy_account(AGY_EMAIL, AGY_SUBJECT, &["discover", "t3"])],
+            &[],
+            AGY_EMAIL,
+        );
+
+        assert_eq!(
+            antigravity_ids(&page.rows().await),
+            [format!("antigravity:profile:{AGY_COPY}")],
+            "the copy is the one row this account gets"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_second_account_only_in_t3_gets_a_row_of_its_own() {
+        let (page, _kept) = AgyPage::new(
+            &[(AGY_COPY, AGY_EMAIL, AGY_SUBJECT)],
+            vec![
+                agy_account(AGY_EMAIL, AGY_SUBJECT, &["discover", "t3"]),
+                agy_account(AGY_OTHER_EMAIL, AGY_OTHER_SUBJECT, &["t3"]),
+            ],
+            &[],
+            AGY_OTHER_EMAIL,
+        );
+        let rows = page.rows().await;
+
+        assert_eq!(
+            sorted(antigravity_ids(&rows)),
+            sorted(vec![
+                format!("antigravity:profile:{AGY_COPY}"),
+                digest_id(AGY_OTHER_EMAIL, AGY_OTHER_SUBJECT)
+            ])
+        );
+        let own = antigravity_row(&rows, &digest_id(AGY_OTHER_EMAIL, AGY_OTHER_SUBJECT));
+        assert_eq!(own["email"], AGY_OTHER_EMAIL);
+        assert_eq!(own["status"], "ok");
+        assert_eq!(own["windows"][0]["remainingPercent"], 75.0);
+        assert!(
+            own["capabilities"]["antigravityProfileId"].is_null(),
+            "no saved copy stands behind this row, so the page offers it no action: {own}"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_account_agy_holds_alone_keeps_the_row_its_source_has() {
+        let (page, _kept) = AgyPage::new(
+            &[],
+            vec![agy_account(AGY_EMAIL, AGY_SUBJECT, &["discover"])],
+            &[],
+            AGY_EMAIL,
+        );
+        let rows = page.rows().await;
+
+        assert_eq!(antigravity_ids(&rows), ["antigravity:usage"]);
+        let row = antigravity_row(&rows, "antigravity:usage");
+        assert_eq!(row["email"], AGY_EMAIL);
+        assert_eq!(row["status"], "ok");
+        assert_eq!(row["windows"][0]["remainingPercent"], 75.0);
+    }
+
+    #[tokio::test]
+    async fn no_agy_login_leaves_no_bare_row_beside_the_t3_account() {
+        let (page, _kept) = AgyPage::new(
+            &[],
+            vec![agy_account(AGY_OTHER_EMAIL, AGY_OTHER_SUBJECT, &["t3"])],
+            &[],
+            AGY_OTHER_EMAIL,
+        );
+        let rows = page.rows().await;
+
+        assert_eq!(
+            antigravity_ids(&rows),
+            [digest_id(AGY_OTHER_EMAIL, AGY_OTHER_SUBJECT)],
+            "nothing is held by agy itself, so no row says it is"
+        );
+    }
+
+    #[tokio::test]
+    async fn no_agy_login_and_nothing_else_keeps_the_bare_row() {
+        let (page, _kept) = AgyPage::new(&[], Vec::new(), &[], AGY_EMAIL);
+        let rows = page.rows().await;
+
+        assert_eq!(
+            antigravity_ids(&rows),
+            ["antigravity:usage"],
+            "it is the only Antigravity row there, so the page still says a sign-in is missing"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_copy_beside_no_agy_login_is_the_row_the_page_keeps() {
+        let (page, _kept) = AgyPage::new(
+            &[(AGY_COPY, AGY_EMAIL, AGY_SUBJECT)],
+            Vec::new(),
+            &[],
+            AGY_EMAIL,
+        );
+
+        assert_eq!(
+            antigravity_ids(&page.rows().await),
+            [format!("antigravity:profile:{AGY_COPY}")]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_copy_that_holds_the_only_account_leaves_no_bare_row_behind() {
+        let (page, _kept) = AgyPage::new(
+            &[(AGY_COPY, AGY_EMAIL, AGY_SUBJECT)],
+            vec![agy_account(AGY_EMAIL, AGY_SUBJECT, &["discover"])],
+            &[],
+            AGY_EMAIL,
+        );
+
+        assert_eq!(
+            antigravity_ids(&page.rows().await),
+            [format!("antigravity:profile:{AGY_COPY}")],
+            "the copy holds the account the source would name"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_remembered_account_keeps_its_row_while_the_computer_is_off() {
+        let (page, _kept) = AgyPage::new(
+            &[],
+            vec![agy_account(AGY_EMAIL, AGY_SUBJECT, &["discover"])],
+            &[],
+            AGY_EMAIL,
+        );
+        let before = page.rows().await;
+        assert_eq!(
+            antigravity_row(&before, "antigravity:usage")["status"],
+            "ok"
+        );
+
+        page.off();
+        let after = page.rows_at(AGY_NOW as i64 + 60_000).await;
+
+        let row = antigravity_row(&after, "antigravity:usage");
+        assert_eq!(row["status"], "cached", "{row}");
+        assert_eq!(row["email"], AGY_EMAIL);
+        assert_eq!(row["windows"][0]["remainingPercent"], 75.0);
+    }
+
+    #[tokio::test]
+    async fn a_computer_that_cannot_be_asked_keeps_the_source_row() {
+        let (page, _kept) = AgyPage::new(&[], Vec::new(), &[], AGY_EMAIL);
+        page.off();
+
+        let rows = page.rows().await;
+        assert_eq!(
+            antigravity_ids(&rows),
+            ["antigravity:usage"],
+            "the row stays and says the account could not be read"
+        );
+        assert_ne!(antigravity_row(&rows, "antigravity:usage")["status"], "ok");
+    }
     fn fallback_inventory(listed: bool) -> Value {
         let candidates = listed
             .then(|| {
@@ -3056,6 +3563,51 @@ for line in sys.stdin:
         (host.to_owned(), format!("failover-{verb}"))
     }
 
+    async fn kept_from_then_note_from_ubuntu(kept_from: &'static str) -> Value {
+        let dir = tempfile::tempdir().expect("fixture root");
+        let mut producer = codex_fallback_producer_owned(dir.path(), collection_owners());
+        let pins = [("work", 'a')];
+        let (first, _) = outage_pass(&mut producer, &pins, move |host, verb, args| match verb {
+            "failover-inventory" if host == kept_from => {
+                outage_inventory(vec![outage_login('a', '5')])
+            }
+            "failover-inventory" => outage_inventory(vec![]),
+            "failover-collect" => outage_collect(args, None, 18.0, "2026-11-29T14:00:00.000Z"),
+            _ => Err("not in this case"),
+        })
+        .await;
+        assert_eq!(first[0]["host"], kept_from, "{}", first[0]);
+        let (second, _) = outage_pass(&mut producer, &pins, |host, verb, args| match verb {
+            "failover-inventory" if host == "ubuntu" => Ok(json!({
+                "version": 1,
+                "action": "inventory",
+                "candidates": [outage_login('a', '5')],
+                "homes": [{"key": "2".repeat(64), "kind": "terminal", "locator": "7".repeat(64),
+                    "offers": [{"identity": "a".repeat(64), "needsSignIn": true, "proof": "login"}]}],
+            })),
+            "failover-collect" => outage_collect(args, Some("unavailable"), 0.0, ""),
+            _ => Err("fixture computer unavailable"),
+        })
+        .await;
+        second[0].clone()
+    }
+
+    #[tokio::test]
+    async fn neighbour_a_kept_row_of_the_same_computer_names_it() {
+        let row = kept_from_then_note_from_ubuntu("ubuntu").await;
+        assert_eq!(row["host"], "ubuntu", "{row}");
+        assert_eq!(row["otherHome"]["kind"], "terminal", "{row}");
+    }
+
+    #[tokio::test]
+    async fn a_kept_row_never_shows_another_computers_home_under_its_own_name() {
+        let row = kept_from_then_note_from_ubuntu("nas1").await;
+        assert!(
+            row["otherHome"].is_null() || row["host"] == "ubuntu",
+            "{row}"
+        );
+    }
+
     #[tokio::test]
     async fn step3_codex_reads_another_computer_when_the_t3_computer_is_unreachable() {
         let dir = tempfile::tempdir().expect("fixture root");
@@ -3085,6 +3637,30 @@ for line in sys.stdin:
                 outage_call("1070ti", "collect"),
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn damage_on_one_other_computer_hides_no_login_on_the_next() {
+        let dir = tempfile::tempdir().expect("fixture root");
+        let (rows, calls) = outage_rows(dir.path(), &[("work", 'a')], |host, verb, args| {
+            match (host, verb) {
+                ("nas1", "failover-inventory") => Ok(json!({
+                    "version": 1,
+                    "action": "inventory",
+                    "candidates": [outage_login('b', '6')],
+                    "unreadable": ["d".repeat(64)],
+                })),
+                ("ubuntu" | "odroid", "failover-inventory") => outage_inventory(vec![]),
+                ("1070ti", "failover-inventory") => outage_inventory(vec![outage_login('a', '5')]),
+                ("1070ti", "failover-collect") => {
+                    outage_collect(args, None, 18.0, "2026-11-29T14:00:00.000Z")
+                }
+                _ => panic!("unexpected call {host} {verb}"),
+            }
+        })
+        .await;
+
+        assert_eq!(rows[0]["status"], "ok", "{} {calls:?}", rows[0]);
     }
 
     #[tokio::test]
@@ -4289,6 +4865,501 @@ for line in sys.stdin:
                 .as_str()
                 .expect("message")
                 .contains("Pinned in step 3 but missing from the profile list")
+        );
+    }
+
+    async fn kept_then_signed_out_at_home_then_read_on_nas1(kept_from: &'static str) -> Value {
+        let dir = tempfile::tempdir().expect("fixture root");
+        let mut producer = codex_fallback_producer_owned(dir.path(), collection_owners());
+        let pins = [("work", 'a')];
+        let (first, _) = outage_pass(&mut producer, &pins, move |host, verb, args| match verb {
+            "failover-inventory" if host == kept_from => {
+                outage_inventory(vec![outage_login('a', '5')])
+            }
+            "failover-inventory" => outage_inventory(vec![]),
+            "failover-collect" => outage_collect(args, None, 18.0, "2026-11-29T14:00:00.000Z"),
+            _ => Err("not in this case"),
+        })
+        .await;
+        assert_eq!(first[0]["host"], kept_from, "{}", first[0]);
+        let (second, _) = outage_pass(&mut producer, &pins, |host, verb, args| match verb {
+            "failover-inventory" if host == "nas1" => Ok(json!({
+                "version": 1,
+                "action": "inventory",
+                "candidates": [outage_login('a', '5')],
+                "homes": [{"key": "2".repeat(64), "kind": "terminal", "locator": "7".repeat(64),
+                    "offers": [{"identity": "a".repeat(64), "needsSignIn": true, "proof": "login"}]}],
+            })),
+            "failover-inventory" => outage_inventory(vec![]),
+            "failover-collect" => outage_collect(args, Some("unavailable"), 0.0, ""),
+            _ => Err("fixture computer unavailable"),
+        })
+        .await;
+        second[0].clone()
+    }
+
+    #[tokio::test]
+    async fn a_note_kept_from_home_is_not_put_under_nas1s_name() {
+        let row = kept_then_signed_out_at_home_then_read_on_nas1("ubuntu").await;
+        assert_eq!(row["host"], "ubuntu", "{row}");
+        assert!(row["otherHome"].is_null(), "{row}");
+    }
+
+    #[tokio::test]
+    async fn neighbour_nas1s_note_stays_under_nas1s_name() {
+        let row = kept_then_signed_out_at_home_then_read_on_nas1("nas1").await;
+        assert_eq!(row["host"], "nas1", "{row}");
+        assert_eq!(row["otherHome"]["kind"], "terminal", "{row}");
+    }
+
+    async fn only_login_damaged_on_the_t3_computer(one_other_is_silent: bool) -> Value {
+        let dir = tempfile::tempdir().expect("fixture root");
+        let (rows, calls) =
+            outage_rows(dir.path(), &[("work", 'a')], move |host, verb, _| {
+                match (host, verb) {
+                    ("ubuntu", "failover-inventory") => Ok(json!({
+                        "version": 1,
+                        "action": "inventory",
+                        "candidates": [],
+                        "unreadable": ["d".repeat(64)],
+                    })),
+                    ("nas1", "failover-inventory") if one_other_is_silent => {
+                        Err("fixture computer unavailable")
+                    }
+                    (_, "failover-inventory") => outage_inventory(vec![]),
+                    _ => panic!("unexpected call {host} {verb}"),
+                }
+            })
+            .await;
+        assert!(!calls.is_empty());
+        rows[0].clone()
+    }
+
+    #[tokio::test]
+    async fn damage_is_still_said_when_another_computer_is_silent() {
+        let row = only_login_damaged_on_the_t3_computer(true).await;
+        let said = row["message"].as_str().unwrap_or_default();
+        let damage = said
+            .find("A Codex login on this computer cannot be read")
+            .unwrap_or_else(|| panic!("the damage is said: {row}"));
+        let silent = said
+            .find("could not be checked on these fallback computers")
+            .unwrap_or_else(|| panic!("the silent computer is said: {row}"));
+        assert!(damage < silent, "the damage comes first: {row}");
+        assert!(said.contains("Nas1"), "{row}");
+    }
+
+    #[tokio::test]
+    async fn neighbour_every_other_computer_answers_and_the_damage_is_said() {
+        let row = only_login_damaged_on_the_t3_computer(false).await;
+        let said = row["message"].as_str().unwrap_or_default();
+        assert!(said.contains("cannot be read"), "{row}");
+    }
+
+    async fn computers_read_in_one_pass(the_first_has_the_login: bool) -> Vec<String> {
+        let dir = tempfile::tempdir().expect("fixture root");
+        let (_, calls) =
+            outage_rows(
+                dir.path(),
+                &[("work", 'a')],
+                move |host, verb, args| match verb {
+                    "failover-inventory" if host == "ubuntu" && !the_first_has_the_login => {
+                        outage_inventory(vec![])
+                    }
+                    "failover-inventory" => outage_inventory(vec![outage_login('a', '5')]),
+                    "failover-collect" => {
+                        outage_collect(args, None, 18.0, "2026-11-29T14:00:00.000Z")
+                    }
+                    _ => Err("not in this case"),
+                },
+            )
+            .await;
+        calls
+            .into_iter()
+            .filter(|(_, verb)| verb == "failover-inventory")
+            .map(|(host, _)| host)
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn only_the_first_computer_that_answers_is_read_in_a_pass() {
+        let read = computers_read_in_one_pass(true).await;
+        assert_eq!(read, vec!["ubuntu".to_owned()], "{read:?}");
+    }
+
+    #[tokio::test]
+    async fn neighbour_the_first_computer_lacks_the_account_so_the_others_are_read() {
+        let read = computers_read_in_one_pass(false).await;
+        assert!(read.iter().any(|host| host == "nas1"), "{read:?}");
+    }
+
+    fn r3_unconfirmed(candidates: Vec<Value>) -> Value {
+        json!({"version":1,"action":"inventory","candidates":candidates,
+            "unconfirmedSelectors":["discover"]})
+    }
+
+    fn r3_other() -> Value {
+        agy_account(AGY_OTHER_EMAIL, AGY_OTHER_SUBJECT, &["t3"])
+    }
+
+    async fn r3_second_reading(second: Value) -> Vec<Value> {
+        let (page, _kept) = AgyPage::new(&[], vec![r3_other()], &[], AGY_OTHER_EMAIL);
+        let id = digest_id(AGY_OTHER_EMAIL, AGY_OTHER_SUBJECT);
+        assert_eq!(antigravity_row(&page.rows().await, &id)["status"], "ok");
+        let collect = if second.is_null() {
+            Value::Null
+        } else {
+            agy_reading(AGY_OTHER_EMAIL)
+        };
+        agy_says(&page.asks, second, collect);
+        page.rows_at(AGY_NOW as i64 + 60_000).await
+    }
+
+    #[tokio::test]
+    async fn r3_s1_fault_an_unconfirmed_agy_login_hides_no_confirmed_t3_account() {
+        let (page, _kept) = AgyPage::new(&[], vec![r3_other()], &[], AGY_OTHER_EMAIL);
+        agy_says(
+            &page.asks,
+            r3_unconfirmed(vec![r3_other()]),
+            agy_reading(AGY_OTHER_EMAIL),
+        );
+        let ids = antigravity_ids(&page.rows().await);
+        assert!(
+            ids.contains(&digest_id(AGY_OTHER_EMAIL, AGY_OTHER_SUBJECT)),
+            "R3 S1: the confirmed T3 account has no row, the page shows {ids:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn r3_s1_fault_nor_beside_a_saved_copy() {
+        let (page, _kept) = AgyPage::new(
+            &[(AGY_COPY, AGY_EMAIL, AGY_SUBJECT)],
+            vec![r3_other()],
+            &[],
+            AGY_OTHER_EMAIL,
+        );
+        agy_says(
+            &page.asks,
+            r3_unconfirmed(vec![r3_other()]),
+            agy_reading(AGY_OTHER_EMAIL),
+        );
+        let ids = antigravity_ids(&page.rows().await);
+        assert!(
+            ids.contains(&digest_id(AGY_OTHER_EMAIL, AGY_OTHER_SUBJECT)),
+            "R3 S1b: the confirmed T3 account has no row beside the copy, the page shows {ids:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn r3_s1_neighbour_without_an_agy_login_the_t3_account_has_its_row() {
+        let (page, _kept) = AgyPage::new(
+            &[(AGY_COPY, AGY_EMAIL, AGY_SUBJECT)],
+            vec![r3_other()],
+            &[],
+            AGY_OTHER_EMAIL,
+        );
+        let ids = antigravity_ids(&page.rows().await);
+        assert!(
+            ids.contains(&digest_id(AGY_OTHER_EMAIL, AGY_OTHER_SUBJECT)),
+            "{ids:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn r3_s2_fault_a_t3_store_that_cannot_be_read_keeps_the_row() {
+        let rows = r3_second_reading(agy_inventory(Vec::new(), &["t3"])).await;
+        let ids = antigravity_ids(&rows);
+        assert!(
+            ids.contains(&digest_id(AGY_OTHER_EMAIL, AGY_OTHER_SUBJECT)),
+            "R3 S2: the agent said T3 could not be read and the account's row is gone, the page shows {ids:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn r3_s2_neighbour_a_t3_account_that_is_signed_out_loses_its_row() {
+        let rows = r3_second_reading(agy_inventory(Vec::new(), &[])).await;
+        assert_eq!(antigravity_ids(&rows), ["antigravity:usage"]);
+    }
+    #[tokio::test]
+    async fn r3_s2_fault_two_silent_readings_in_a_row_keep_the_account() {
+        let (page, _kept) = AgyPage::new(&[], vec![r3_other()], &[], AGY_OTHER_EMAIL);
+        let id = digest_id(AGY_OTHER_EMAIL, AGY_OTHER_SUBJECT);
+        assert!(antigravity_ids(&page.rows().await).contains(&id));
+        for (step, later) in [(1, 60_000), (2, 120_000)] {
+            agy_says(
+                &page.asks,
+                agy_inventory(Vec::new(), &["t3"]),
+                agy_reading(AGY_OTHER_EMAIL),
+            );
+            let ids = antigravity_ids(&page.rows_at(AGY_NOW as i64 + later).await);
+            assert!(
+                ids.contains(&id),
+                "R3 S2: silent reading {step} in a row dropped the account, the page shows {ids:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn r3_q3_a_t3_accounts_row_stays_as_saved_while_the_computer_is_off() {
+        let rows = r3_second_reading(Value::Null).await;
+        let row = antigravity_row(&rows, &digest_id(AGY_OTHER_EMAIL, AGY_OTHER_SUBJECT));
+        assert_eq!(
+            row["status"], "cached",
+            "R3 Q3: the computer is off and the row is not the saved one: {row}"
+        );
+        assert_eq!(row["email"], AGY_OTHER_EMAIL, "{row}");
+        assert_eq!(
+            row["windows"][0]["remainingPercent"], 75.0,
+            "R3 Q3: the row keeps no numbers the record knew: {row}"
+        );
+    }
+
+    #[tokio::test]
+    async fn r3_h9_a_row_without_numbers_keeps_its_address_while_the_computer_is_off() {
+        let (page, _kept) = AgyPage::new(&[], vec![r3_other()], &[], AGY_OTHER_EMAIL);
+        agy_says(
+            &page.asks,
+            agy_inventory(vec![r3_other()], &[]),
+            Value::Null,
+        );
+        page.rows().await;
+        page.off();
+        let rows = page.rows_at(AGY_NOW as i64 + 60_000).await;
+        let row = antigravity_row(&rows, &digest_id(AGY_OTHER_EMAIL, AGY_OTHER_SUBJECT));
+        assert_eq!(
+            row["label"], AGY_OTHER_EMAIL,
+            "R3 H9: a row without numbers loses the address the record kept: {row}"
+        );
+    }
+
+    #[tokio::test]
+    async fn r3_s2_neighbour_an_account_that_moved_to_agy_beside_a_gap_is_one_row() {
+        let (page, _kept) = AgyPage::new(&[], vec![r3_other()], &[], AGY_OTHER_EMAIL);
+        let id = digest_id(AGY_OTHER_EMAIL, AGY_OTHER_SUBJECT);
+        assert!(antigravity_ids(&page.rows().await).contains(&id));
+        agy_says(
+            &page.asks,
+            agy_inventory(
+                vec![agy_account(
+                    AGY_OTHER_EMAIL,
+                    AGY_OTHER_SUBJECT,
+                    &["discover"],
+                )],
+                &["t3"],
+            ),
+            agy_reading(AGY_OTHER_EMAIL),
+        );
+        let ids = antigravity_ids(&page.rows_at(AGY_NOW as i64 + 60_000).await);
+        assert_eq!(
+            ids.len(),
+            1,
+            "one row, never two: {ids:?} took the place of the moved account"
+        );
+        assert_eq!(
+            ids.iter().filter(|seen| **seen == id).count(),
+            0,
+            "the account moved to agy's own login, so its own store no longer names it: {ids:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn lead_a_the_copys_own_account_gets_no_second_row_when_its_folder_cannot_be_listed() {
+        for gap in ["antigravity-profile:work", "antigravity-profile:*", "*"] {
+            let (page, _kept) = AgyPage::new(
+                &[(AGY_COPY, AGY_EMAIL, AGY_SUBJECT)],
+                vec![agy_account(AGY_EMAIL, AGY_SUBJECT, &["t3"])],
+                &[gap],
+                AGY_EMAIL,
+            );
+            let ids = antigravity_ids(&page.rows().await);
+            println!("LEAD-A gap {gap} ids {ids:?}");
+            assert!(
+                !ids.contains(&digest_id(AGY_EMAIL, AGY_SUBJECT)),
+                "LEAD A: gap {gap}: the saved copy's account has a second row: {ids:?}"
+            );
+        }
+    }
+
+    struct LeadTwoComputers {
+        here: Vec<&'static str>,
+        mac_answers: bool,
+        ubuntu_answers: bool,
+        now: i64,
+    }
+
+    impl crate::account_usage::coordinator::FailoverDeps for LeadTwoComputers {
+        fn transport<'a>(
+            &'a self,
+            host: &'a crate::account_usage::coordinator::UsageHost,
+            request: &'a Value,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Value, ()>> + Send + 'a>>
+        {
+            Box::pin(async move {
+                let mac = host.platform == "mac";
+                if (mac && !self.mac_answers) || (!mac && !self.ubuntu_answers) {
+                    return Err(());
+                }
+                let stored = |selector: &str, key: &str| {
+                    json!({
+                        "locator":aac_core::sha256_hex(format!("{selector}{key}").as_bytes()),
+                        "selectors":[selector], "revision":"2".repeat(64),
+                        "identity":{"kind":"opencode-go-credential","key":key.repeat(64)}
+                    })
+                };
+                if request["action"] == "inventory" {
+                    let candidates: Vec<Value> = if mac {
+                        vec![stored("aac-key:2e034ec2", "d")]
+                    } else {
+                        self.here
+                            .iter()
+                            .map(|key| stored("discover", key))
+                            .collect()
+                    };
+                    return Ok(json!({"version":1,"action":"inventory","candidates":candidates}));
+                }
+                let at = aac_num::ecma::to_iso_string(self.now).expect("iso");
+                Ok(json!({
+                    "version":1,"action":"collect","candidate":request["candidate"],
+                    "failureCode":null,
+                    "sample":{"status":"ok","sampledAt":at,"fetchedAt":at,
+                        "windows":[{"key":"weekly","label":"Weekly","usedPercent":12}]}
+                }))
+            })
+        }
+
+        fn hosts<'a>(
+            &'a self,
+        ) -> std::pin::Pin<
+            Box<
+                dyn std::future::Future<Output = Vec<crate::account_usage::coordinator::UsageHost>>
+                    + Send
+                    + 'a,
+            >,
+        > {
+            Box::pin(async { Vec::new() })
+        }
+
+        fn now(&self) -> f64 {
+            self.now as f64
+        }
+    }
+
+    async fn lead_after(
+        mac_answers: bool,
+        ubuntu_answers: bool,
+        here: Vec<&'static str>,
+    ) -> Vec<String> {
+        let dir = tempfile::tempdir().expect("fixture root");
+        let root = fs::canonicalize(dir.path()).expect("canonical root");
+        set_mode(&root, 0o700);
+        let entry = |id: &str, platform: &str, ssh: Value, credential: Value| {
+            json!({"id":id,"provider":"opencode-go","platform":platform,"sshHost":ssh,
+                "label":"OpenCode Go","credential":credential,"createdAt":null,"createdBy":null})
+        };
+        private_bytes(
+            &root.join("account-usage-accounts.json"),
+            &serde_json::to_vec(&json!({"version":2,"accounts":[
+                entry("opencode-go:usage", "ubuntu", Value::Null, json!({"kind":"discover"})),
+                entry("opencode-go:acct:2e034ec2", "mac", json!("fixture-mac"),
+                    json!({"kind":"aac-key","keyId":"2e034ec2"}))
+            ]}))
+            .expect("registry"),
+        );
+        private_bytes(
+            &root.join("computers.json"),
+            br#"{"ubuntu": {"label":"This computer", "os":"linux"}}"#,
+        );
+        let mut last = Vec::new();
+        for (step, deps) in [
+            LeadTwoComputers {
+                here: vec!["a", "b"],
+                mac_answers: true,
+                ubuntu_answers: true,
+                now: AGY_NOW as i64,
+            },
+            LeadTwoComputers {
+                here,
+                mac_answers,
+                ubuntu_answers,
+                now: AGY_NOW as i64 + 60_000,
+            },
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let coordinator = crate::account_usage::coordinator::FailoverCoordinator::new(
+                Arc::new(deps),
+                collection_owners(),
+            );
+            let rows = codex_fallback_producer(&root)
+                .with_home(None)
+                .with_failover(Arc::new(coordinator))
+                .collect(CompanionInputs::default())
+                .await
+                .expect("collect")
+                .remove(0)
+                .dashboard["accounts"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default();
+            last = rows
+                .iter()
+                .filter(|row| row["provider"] == "opencode-go")
+                .filter_map(|row| row["id"].as_str().map(str::to_owned))
+                .collect();
+            println!("LEAD-B step {step} mac {mac_answers} ubuntu {ubuntu_answers} ids {last:?}");
+        }
+        last
+    }
+
+    #[tokio::test]
+    async fn lead_b_a_key_removed_here_leaves_the_page_while_another_computer_sleeps() {
+        let ids = lead_after(false, true, vec!["a"]).await;
+        assert!(
+            !ids.contains(&"opencode-go:usage:bbbbbbbb".to_owned()),
+            "LEAD B: this computer was read whole and no longer lists the key, the page shows {ids:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn lead_b_neighbour_both_computers_answer() {
+        let ids = lead_after(true, true, vec!["a"]).await;
+        assert!(
+            !ids.contains(&"opencode-go:usage:bbbbbbbb".to_owned()),
+            "{ids:?}"
+        );
+        assert!(
+            ids.contains(&"opencode-go:usage:aaaaaaaa".to_owned()),
+            "{ids:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn lead_b_neighbour_this_computer_sleeps() {
+        let ids = lead_after(true, false, vec!["a"]).await;
+        assert!(
+            ids.contains(&"opencode-go:usage:bbbbbbbb".to_owned()),
+            "{ids:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn lead_c_the_entrys_own_row_stays_beside_another_account_when_its_login_is_a_gap() {
+        let (page, _kept) = AgyPage::new(
+            &[],
+            vec![agy_account(AGY_OTHER_EMAIL, AGY_OTHER_SUBJECT, &["t3"])],
+            &["discover"],
+            AGY_OTHER_EMAIL,
+        );
+        let ids = antigravity_ids(&page.rows().await);
+        println!("LEAD-C ids {ids:?}");
+        assert!(
+            ids.contains(&digest_id(AGY_OTHER_EMAIL, AGY_OTHER_SUBJECT)),
+            "{ids:?}"
+        );
+        assert!(
+            ids.contains(&"antigravity:usage".to_owned()),
+            "LEAD C: agy's own login could not be read and no row says so: {ids:?}"
         );
     }
 }

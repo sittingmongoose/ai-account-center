@@ -90,22 +90,68 @@ one entry per login file (two paths to one file are one entry): its locator, the
 identity key, when the access token ends, and whether there is a refresh token.
 It holds no path, no secret and no email. The round and the reading path both ask
 that list, so an agent too old to answer it leaves nothing due and nothing asked.
-The agent orders that list, because it alone knows T3's settings, in three
+The agent orders that list, because it alone knows T3's settings, in four
 groups, each by lowest locator: first the login home of an instance in the
-settings (its `shadowHomePath` when set, else its `homePath`); then a folder
-under `~/.codex-t3`, or a T3 `shadow` folder, that no instance in the settings
-uses, such as a leftover copy; then the rest, `~/.codex` and a `homePath` shared
-beside a shadow home among them. Reading, reset claims, renewal and sign-in take
-the first entry of the pinned identity, so they always mean the same login.
-Sign-in puts a signed-out instance named for the account before a login of the
-last two groups. For an agent too old to send the list, the reading takes the
-lowest locator.
+settings (its `shadowHomePath` when set, else its `homePath`); then `~/.codex`
+itself when an instance in the settings writes there, which it does when it names
+`~/.codex` as its own `homePath` with no shadow home and when it names neither
+path; then a folder under `~/.codex-t3`, or a T3 `shadow` folder, that no
+instance in the settings uses, such as a leftover copy; then the rest, a
+`homePath` shared beside a shadow home among them. `~/.codex` is never in the
+first group. These four groups are the Codex reading's own: Claude's reading
+keeps `~/.claude` first and the instance folders after it, whether or not an
+instance writes `~/.claude`. Reading, reset claims, renewal and sign-in take the
+first entry of the pinned identity, so they always mean the same login. Sign-in
+puts a signed-out instance named for the account before a login of the last two
+groups. For an agent too old to send the list, the reading takes the lowest
+locator.
+
+A computer can hold two homes of one account, and AAC reads only the first of
+them. The inventory also answers, per home, which accounts it may serve and
+whether one of them needs a sign-in there - `~/.codex` itself always listed
+beside the instances' homes, whether or not an instance names it. A home is
+offered to the account AAC last saw signed in there: the reading writes that down
+in one private file per computer (`codex-homes.json` beside the renewal state, in
+`~/.ccs`, whatever data folder that reading was given). The first computer that
+answers is read once a minute; the others are read when the first lacks the
+account, and by the renewal round, two minutes after the start and then every six
+hours. Until one of those reads it, AAC can still name the earlier account there,
+and what comes and goes between two readings, or while the dashboard is off, is
+never seen. An instance's name is no evidence for an offer;
+it is only what the button says. A home holding a login of the asked account that
+has ended and that Codex can no longer renew is offered by that login's own
+identity. Either way an instance has to write there now, and the home must hold no
+login AAC may not touch.
+The row then says so under the account's label, "The terminal's Codex on
+<computer> is signed out" or "T3's Codex on <computer> is signed out", with a
+button to sign in at that home alone; a home the row was read from is never
+offered, and a home no account claims is not shown; a kept reading keeps the home
+its row offered. The agent refuses a home that another account owns, or one that
+stops needing a sign-in before the click, and nothing is written.
+
+A home whose `auth.json` does not parse is not a reason to refuse the computer's
+reading while another home answers: it is left out of the list and named in
+`incompleteSelectors`, so the other homes still answer, and that home can be
+signed in at. A home that holds tokens without an account, or a folder where the
+login file belongs, is left out too, but AAC never writes over it and does not
+offer it: Codex may still be using that login. A file that does not parse also
+stops renewal and reset claims on that computer, as it always has, because half a
+file may hold the login being renewed; tokens without an account only keep those
+two away from that one home. A reading that could not be made at all is `failed`;
+a computer whose only home is one of the two above is not, because that home is
+named. Which of them it is decides what the home still allows: a home whose file
+does not parse can be signed in at, in place of the login it cannot read, while a
+home that holds tokens without an account cannot, and nothing is written over it.
 
 A reading asks for a renewal in the same pass when OpenAI refuses the login or its
 access token has ended. The request says why (`refused`), so Codex renews although
 days are left; the file, the backoff and an earlier refusal still count. After a
 renewal AAC takes that computer's inventory again and reads with the new row,
 because a renewed login is a new revision.
+
+A sign-in that never reaches its install leaves its staged home behind on that
+computer. The next reading pass there clears it once it is half an hour old; a
+sign-in session ends after fifteen minutes, so one still running is never cleared.
 
 Codex's own clocks bound the work: 20 seconds to start, then 50 seconds for the
 token request. Those two numbers give the verb's whole limit and the dashboard's
@@ -121,7 +167,9 @@ remembers the login it produced; when OpenAI refuses that same login again it is
 not renewed again until the file changes or 24 hours pass, and the row says so
 plainly. A login whose refresh token another home on the same computer also holds
 is not renewed at all (the answer is `shared`), the same rule that protects saved
-logins above: spending it would sign the other copy out. AAC never contacts the
+logins above: spending it would sign the other copy out. The row says so: that two
+folders on that computer hold one login, and that Sign in again separates them by
+giving that home its own login. AAC never contacts the
 token service itself and never writes a login; Codex does, with its own file and
 its own lock.
 

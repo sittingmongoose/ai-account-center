@@ -25,10 +25,12 @@ pub(super) enum Unavailable {
     PinOnly,
     NotListed,
     NoLogin,
+    LoginUnreadable,
     Held,
     FallbackListUnreadable,
     FallbackComputersUnreadable(Vec<String>),
     NotListedThen(Box<Unavailable>),
+    LoginUnreadableThen(Box<Unavailable>),
     RouteRefused(aac_status::computers::RouteRefusal),
 }
 
@@ -48,6 +50,9 @@ impl Unavailable {
             Unavailable::NoLogin => {
                 "No T3 Codex instance on this computer is signed in to this account."
             }
+            Unavailable::LoginUnreadable => {
+                "A Codex login on this computer cannot be read, so AAC does not say this account is signed out."
+            }
             Unavailable::Held => {
                 "This Codex account is rate limited, so AAC waits before looking for it on other computers."
             }
@@ -63,6 +68,14 @@ impl Unavailable {
             }
             Unavailable::NotListedThen(then) => {
                 return format!("{} {}", Unavailable::NotListed.message(), then.message()).into();
+            }
+            Unavailable::LoginUnreadableThen(then) => {
+                return format!(
+                    "{} {}",
+                    Unavailable::LoginUnreadable.message(),
+                    then.message()
+                )
+                .into();
             }
             Unavailable::RouteRefused(reason) => reason.message(),
         };
@@ -81,6 +94,8 @@ impl Unavailable {
             self,
             Unavailable::NotListed
                 | Unavailable::NotListedThen(_)
+                | Unavailable::LoginUnreadableThen(_)
+                | Unavailable::LoginUnreadable
                 | Unavailable::Held
                 | Unavailable::FallbackListUnreadable
                 | Unavailable::FallbackComputersUnreadable(_)
@@ -92,6 +107,12 @@ pub(super) struct LastGood {
     reading: Value,
     shown: Value,
     host: (String, String),
+}
+
+impl LastGood {
+    pub(super) fn host(&self) -> &str {
+        &self.host.0
+    }
 }
 
 pub(super) struct Computers {
@@ -122,6 +143,19 @@ impl Computers {
                 .map(|_| aac_status::computers::machine_label(id).to_owned()),
         }
     }
+}
+
+fn unreadable(inventory: &Option<Value>) -> Option<&[Value]> {
+    inventory
+        .as_ref()?
+        .get("unreadable")?
+        .as_array()
+        .map(Vec::as_slice)
+        .filter(|keys| !keys.is_empty())
+}
+
+pub(super) fn homes_unreadable(inventory: &Option<Value>) -> bool {
+    unreadable(inventory).is_some()
 }
 
 pub(super) fn identity(pin: &CodexPin) -> Value {
@@ -217,10 +251,10 @@ pub(super) fn own_login<'a>(
     inventory: &'a Option<Value>,
     pin: &CodexPin,
 ) -> Result<&'a Value, Unavailable> {
-    if !inventory_complete(inventory, "t3") || !inventory_complete(inventory, "discover") {
+    let raw = inventory.as_ref().ok_or(Unavailable::NotListed)?;
+    if raw["version"] != 1 || raw["action"] != "inventory" || raw["failed"] == true {
         return Err(Unavailable::NotListed);
     }
-    let raw = inventory.as_ref().ok_or(Unavailable::NoLogin)?;
     let readable: Vec<&Value> = raw["candidates"]
         .as_array()
         .into_iter()
@@ -232,7 +266,7 @@ pub(super) fn own_login<'a>(
                 && row["identity"]["key"] == pin.identity.as_str()
         })
         .collect();
-    raw["logins"]
+    if let Some(login) = raw["logins"]
         .as_array()
         .into_iter()
         .flatten()
@@ -241,9 +275,19 @@ pub(super) fn own_login<'a>(
                 .iter()
                 .find(|row| row["locator"] == login["locator"])
         })
-        .or_else(|| readable.iter().min_by_key(|row| row["locator"].as_str()))
-        .copied()
-        .ok_or(Unavailable::NoLogin)
+    {
+        return Ok(login);
+    }
+    if let Some(login) = readable.iter().min_by_key(|row| row["locator"].as_str()) {
+        return Ok(login);
+    }
+    if unreadable(inventory).is_some() {
+        return Err(Unavailable::LoginUnreadable);
+    }
+    if !inventory_complete(inventory, "t3") || !inventory_complete(inventory, "discover") {
+        return Err(Unavailable::NotListed);
+    }
+    Err(Unavailable::NoLogin)
 }
 
 pub(super) fn active<'a>(
@@ -281,11 +325,47 @@ pub(super) fn unavailable_row(
     row
 }
 
+pub(super) fn the_other_home_this_row_may_offer(
+    inventory: Option<&Value>,
+    pin: &CodexPin,
+    read: &str,
+) -> Option<Value> {
+    inventory?
+        .get("homes")?
+        .as_array()?
+        .iter()
+        .find(|home| {
+            home["locator"].as_str() != Some(read)
+                && home["offers"].as_array().is_some_and(|offers| {
+                    offers.iter().any(|offer| {
+                        offer["needsSignIn"] == true
+                            && offer["identity"].as_str() == Some(pin.identity.as_str())
+                    })
+                })
+        })
+        .map(|home| json!({"key": home["key"], "kind": home["kind"]}))
+}
+
+pub(super) fn failure_words(failure: Option<&str>) -> Option<&'static str> {
+    match failure {
+        Some("renewed-refused") => {
+            Some("OpenAI refuses AAC's reading although Codex renewed the login.")
+        }
+        Some("shared-login") => Some(
+            "AAC does not renew this login: two folders on that computer hold one login. \
+             Sign in again repairs it.",
+        ),
+        _ => None,
+    }
+}
+
 pub(super) fn last_good_row(
     name: &str,
     active: bool,
     cached: &LastGood,
+    failure: Option<&str>,
     display: Option<&str>,
+    other_home: Option<&Value>,
 ) -> Value {
     let mut row = rows::codex(
         name,
@@ -296,6 +376,12 @@ pub(super) fn last_good_row(
         None,
         display,
     );
+    if let Some(words) = failure_words(failure) {
+        row["message"] = json!(words);
+    }
+    if let Some(other) = other_home {
+        row["otherHome"] = other.clone();
+    }
     from_computer(&mut row, &cached.host.0, &cached.host.1);
     row
 }
@@ -317,8 +403,8 @@ pub(super) fn read_row(
             "OpenAI no longer accepts this Codex login, so it cannot be renewed. Use Sign in again."
         );
     }
-    if failure == Some("renewed-refused") {
-        row["message"] = json!("OpenAI refuses AAC's reading although Codex renewed the login.");
+    if let Some(words) = failure_words(failure) {
+        row["message"] = json!(words);
     }
     row
 }
@@ -451,6 +537,154 @@ mod tests {
     fn write_private(path: &std::path::Path, bytes: &[u8]) {
         std::fs::write(path, bytes).expect("fixture file");
         set_mode(path, 0o600);
+    }
+
+    fn homes(entries: Vec<Value>) -> Option<Value> {
+        Some(json!({"version":1,"action":"inventory","candidates":[],"homes":entries}))
+    }
+
+    fn offer(identity: char, needs_sign_in: bool) -> Value {
+        json!({"identity":key(identity),"needsSignIn":needs_sign_in,"proof":"login"})
+    }
+
+    fn home(name: char, locator: char, kind: &str, offers: Vec<Value>) -> Value {
+        json!({"key":key(name),"kind":kind,"locator":key(locator),"offers":offers})
+    }
+
+    #[test]
+    fn the_other_home_is_one_the_agent_offers_to_this_account_and_that_is_not_the_one_read() {
+        let listed = homes(vec![
+            home('1', 'a', "t3", vec![offer('a', false)]),
+            home('2', 'b', "terminal", vec![offer('a', true)]),
+        ]);
+
+        let chosen = the_other_home_this_row_may_offer(listed.as_ref(), &pin('a'), &key('a'));
+
+        assert_eq!(chosen, Some(json!({"key":key('2'),"kind":"terminal"})));
+        assert_eq!(
+            the_other_home_this_row_may_offer(listed.as_ref(), &pin('a'), &key('b')),
+            None,
+            "the home the row was read from is never the other home"
+        );
+        assert_eq!(
+            the_other_home_this_row_may_offer(listed.as_ref(), &pin('b'), &key('a')),
+            None,
+            "another account is offered nothing here"
+        );
+    }
+
+    #[test]
+    fn a_home_no_account_claims_is_offered_to_nobody() {
+        let listed = homes(vec![home('3', 'c', "t3", vec![])]);
+
+        assert_eq!(
+            the_other_home_this_row_may_offer(listed.as_ref(), &pin('a'), &key('a')),
+            None
+        );
+    }
+
+    #[test]
+    fn a_damaged_login_on_the_computer_is_never_called_signed_out() {
+        let listed = Some(json!({
+            "version":1,"action":"inventory","candidates":[],"logins":[],
+            "unreadable":[key('d')],
+        }));
+
+        assert_eq!(
+            own_login(&listed, &pin('a')),
+            Err(Unavailable::LoginUnreadable)
+        );
+    }
+
+    #[test]
+    fn neighbour_without_damage_the_same_list_is_signed_out() {
+        let listed = Some(json!({"version":1,"action":"inventory","candidates":[],"logins":[]}));
+
+        assert_eq!(own_login(&listed, &pin('a')), Err(Unavailable::NoLogin));
+    }
+
+    #[test]
+    fn a_found_login_never_asks_about_the_damage_beside_it() {
+        let listed = Some(json!({
+            "version":1,"action":"inventory",
+            "candidates":[login(&["t3"], 'a', 'b', "work@example.test")],
+            "logins":[{"locator":key('b'),"identity":key('a'),"endsAt":null,
+                "refreshTokenPresent":true}],
+            "unreadable":[key('d')],
+        }));
+
+        assert!(own_login(&listed, &pin('a')).is_ok());
+    }
+
+    #[test]
+    fn an_unreadable_home_keeps_the_accounts_that_were_found() {
+        let listed = Some(json!({
+            "version":1,"action":"inventory",
+            "candidates":[login(&["t3"], 'a', 'b', "found@example.test")],
+            "unreadable":[key('d')],
+        }));
+        let mut seen = BTreeMap::new();
+
+        let complete = collect_unpinned_from_inventory(
+            &listed,
+            &BTreeMap::new(),
+            &[],
+            "ubuntu",
+            "Ubuntu",
+            &mut seen,
+        );
+
+        assert!(complete && seen.len() == 1, "{seen:?}");
+        assert!(homes_unreadable(&listed));
+    }
+
+    #[test]
+    fn an_older_agents_list_offers_no_second_home() {
+        let listed = Some(json!({"version":1,"action":"inventory","candidates":[]}));
+
+        assert_eq!(
+            the_other_home_this_row_may_offer(listed.as_ref(), &pin('a'), &key('a')),
+            None,
+            "an agent that sends no homes is no note"
+        );
+    }
+
+    #[test]
+    fn the_other_home_is_the_one_the_agent_offered() {
+        let listed = homes(vec![home('2', 'b', "terminal", vec![offer('a', true)])]);
+
+        assert_eq!(
+            the_other_home_this_row_may_offer(listed.as_ref(), &pin('a'), &key('a')),
+            Some(json!({"key":key('2'),"kind":"terminal"})),
+            "the agent's own offer is the whole of the proof"
+        );
+    }
+
+    #[test]
+    fn a_kept_reading_keeps_the_other_home_the_row_offered() {
+        let cached = LastGood {
+            reading: json!({"status":"cached","sampledAt":key('c'),"windows":[]}),
+            shown: json!({"email":"work@example.test","plan":"plus"}),
+            host: ("ubuntu".into(), "Ubuntu".into()),
+        };
+        let other = json!({"key":key('2'),"kind":"terminal"});
+
+        let kept = last_good_row(
+            "work",
+            false,
+            &cached,
+            Some("renewed-refused"),
+            None,
+            Some(&other),
+        );
+        let plain = last_good_row("work", false, &cached, Some("renewed-refused"), None, None);
+
+        assert_eq!(kept["otherHome"], other);
+        assert_eq!(
+            kept["message"],
+            json!("OpenAI refuses AAC's reading although Codex renewed the login.")
+        );
+        assert!(plain.get("otherHome").is_none(), "{plain}");
     }
 
     #[test]

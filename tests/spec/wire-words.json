@@ -106,6 +106,13 @@
     ]
   },
   {
+    "word": "agy-too-old",
+    "cause": null,
+    "sources": [
+      "crates/aac-http/src/public_auth/reset_routes.rs:SAFE_REASONS"
+    ]
+  },
+  {
     "word": "already-active",
     "cause": null,
     "sources": [
@@ -2675,6 +2682,13 @@
     ]
   },
   {
+    "word": "plan-manager-only",
+    "cause": null,
+    "sources": [
+      "crates/aac-http/src/public_auth/reset_routes.rs:SAFE_REASONS"
+    ]
+  },
+  {
     "word": "platform",
     "cause": null,
     "sources": [
@@ -4444,6 +4458,13 @@
       "src/web-server/services/app-update-contract.ts:row.status",
       "src/web-server/services/app-update-diagnostics.ts:CAUSE_CODE_RULES",
       "src/web-server/services/app-update-diagnostics.ts:status"
+    ]
+  },
+  {
+    "word": "usage-below-threshold",
+    "cause": null,
+    "sources": [
+      "crates/aac-http/src/public_auth/reset_routes.rs:SAFE_REASONS"
     ]
   },
   {

@@ -144,9 +144,8 @@ impl RenewState {
         let _ = aac_files::share::write_atomically(parent, name, &text, 0o600);
     }
 
-    fn refused(&self, before: &AuthFile) -> bool {
-        self.refused_end == Some(before.expires)
-            && self.refused_login.as_deref() == before.last_refresh.as_deref()
+    fn refused(&self, expires: i64, last_refresh: Option<&str>) -> bool {
+        self.refused_end == Some(expires) && self.refused_login.as_deref() == last_refresh
     }
 
     fn renewed_for_refusal(&self, before: &AuthFile, now: i64) -> bool {
@@ -438,7 +437,7 @@ fn settle(before: &AuthFile, latest: &AuthFile, renewed: bool) -> Value {
     answer("signed-out", Some(latest.expires))
 }
 
-fn tag_of(auth: &Path) -> String {
+pub(crate) fn tag_of(auth: &Path) -> String {
     let resolved = std::fs::canonicalize(auth).unwrap_or_else(|_| auth.to_path_buf());
     #[cfg(unix)]
     let bytes = {
@@ -449,6 +448,84 @@ fn tag_of(auth: &Path) -> String {
     let bytes = resolved.to_string_lossy().as_bytes().to_vec();
     let tag = aac_core::sha256_hex(&bytes);
     tag[..32].to_owned()
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct SeenHome {
+    pub(crate) folder: PathBuf,
+    pub(crate) identity: String,
+    pub(crate) address: String,
+}
+
+const SEEN_HOMES: &str = "codex-homes.json";
+
+pub(crate) fn seen_homes(data: &Path) -> std::collections::BTreeMap<String, SeenHome> {
+    let aac_files::read::Read::Bytes(bytes, _) =
+        aac_files::read::private_store(&data.join(SEEN_HOMES), MAX_STATE_BYTES)
+    else {
+        return std::collections::BTreeMap::new();
+    };
+    let Ok(raw) = serde_json::from_slice::<Value>(&bytes) else {
+        return std::collections::BTreeMap::new();
+    };
+    if raw["version"] != 1 {
+        return std::collections::BTreeMap::new();
+    }
+    raw["homes"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter_map(|(tag, home)| {
+            let seen = SeenHome {
+                folder: PathBuf::from(home["folder"].as_str()?),
+                identity: home["identity"].as_str()?.to_owned(),
+                address: home["address"].as_str()?.to_lowercase(),
+            };
+            (!seen.identity.is_empty() && !seen.address.is_empty()).then_some((tag.clone(), seen))
+        })
+        .collect()
+}
+
+pub(crate) fn remember_seen_homes(data: &Path, homes: &[SeenHome]) -> bool {
+    let data = &state_root(data);
+    let mut picture: std::collections::BTreeMap<String, SeenHome> = seen_homes(data)
+        .into_iter()
+        .filter(|(_, seen)| std::fs::metadata(&seen.folder).is_ok_and(|meta| meta.is_dir()))
+        .collect();
+    let before = picture.clone();
+    for seen in homes {
+        let tag = tag_of(&seen.folder.join("auth.json"));
+        picture.insert(tag, seen.clone());
+    }
+    if picture == before {
+        return false;
+    }
+    let homes: serde_json::Map<String, Value> = picture
+        .iter()
+        .map(|(tag, seen)| {
+            (
+                tag.clone(),
+                json!({
+                    "folder": seen.folder.to_string_lossy(),
+                    "identity": seen.identity,
+                    "address": seen.address,
+                }),
+            )
+        })
+        .collect();
+    let body = json!({"version": 1, "homes": homes});
+    aac_files::share::write_atomically(data, SEEN_HOMES, &format!("{body}\n"), 0o600).is_ok()
+}
+
+pub(crate) fn the_memory_refused_this_login(
+    ccs: &Path,
+    folder: &Path,
+    expires: i64,
+    last_refresh: Option<&str>,
+) -> bool {
+    let auth = folder.join("auth.json");
+    let state = RenewState::read(&ccs.join(format!("codex-renew-{}.json", tag_of(&auth))));
+    state.refused(expires, last_refresh)
 }
 
 struct Terms<'a> {
@@ -497,7 +574,7 @@ fn renew(login: &ToolCodexLogin, ccs: &Path, terms: &Terms<'_>, others: &[String
     if terms.refused && state.renewed_for_refusal(&before, terms.now) {
         return failed("renewed-before");
     }
-    if state.refused(&before) {
+    if state.refused(before.expires, before.last_refresh.as_deref()) {
         return answer("signed-out", Some(before.expires));
     }
     if !due(&before, terms.now, terms.refused) {

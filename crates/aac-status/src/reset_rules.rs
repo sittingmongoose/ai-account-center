@@ -1,5 +1,23 @@
-use crate::reset::{Grant, Result, Snapshot};
+use crate::reset::{Grant, Identity, Result, Snapshot};
 use serde_json::{Value, json};
+
+pub struct Claim<'a> {
+    pub before: &'a Snapshot,
+    pub grant: &'a Grant,
+    pub said_yes: bool,
+    pub waited_ms: i64,
+    pub missed_at_ms: Option<i64>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum End {
+    Open,
+    Missed,
+    Claimed { still_left: Option<u32> },
+    NotApplied { still_left: Option<u32> },
+    Used { still_left: Option<u32> },
+    Expired,
+}
 
 pub trait Rules: Sync {
     fn kind(&self, g: &Grant) -> Option<(&'static str, &'static str)>;
@@ -9,12 +27,29 @@ pub trait Rules: Sync {
     fn identity_refusal(&self, _s: &Snapshot) -> Option<&'static str> {
         None
     }
-    fn unusable_reason(&self) -> &'static str {
+    fn label<'a>(&self, _g: &'a Grant) -> Option<&'a str> {
+        None
+    }
+    fn unusable_reason(&self, _g: &Grant) -> &'static str {
         "grant-unavailable"
     }
     fn blocked(&self, s: &Snapshot, g: &Grant) -> Option<&'static str>;
     fn write(&self, s: &Snapshot, g: &Grant, attempt: &str) -> Result<(&'static str, Value)>;
-    fn verify(&self, before: &Snapshot, g: &Grant, after: &Snapshot, provider_said_spent: bool) -> bool;
+    fn same_account(&self, claimed: &Identity, read: &Identity) -> bool {
+        claimed == read
+    }
+    fn end(&self, claim: &Claim<'_>, after: &Snapshot) -> End {
+        if self.verify(claim.before, claim.grant, after, claim.said_yes) {
+            End::Claimed { still_left: None }
+        } else if !claim.said_yes && self.unspent(claim.before, claim.grant, after, claim.waited_ms) {
+            End::NotApplied { still_left: None }
+        } else {
+            End::Open
+        }
+    }
+    fn verify(&self, _before: &Snapshot, _g: &Grant, _after: &Snapshot, _provider_said_spent: bool) -> bool {
+        false
+    }
     fn unspent(&self, _before: &Snapshot, _g: &Grant, _after: &Snapshot, _since_send_ms: i64) -> bool {
         false
     }
@@ -44,6 +79,7 @@ pub fn rules(provider: &str) -> Option<&'static dyn Rules> {
         "claude" => Some(&Claude),
         "codex" => Some(&Codex),
         "zai" => Some(&crate::reset_zai::Zai),
+        crate::reset_agy::PROVIDER => Some(&crate::reset_agy::Agy),
         _ => None,
     }
 }
@@ -133,7 +169,7 @@ impl Rules for Codex {
     fn kind(&self, g: &Grant) -> Option<(&'static str, &'static str)> {
         (g.kind == "banked").then_some(("Banked reset", "Refills the eligible Codex usage windows."))
     }
-    fn unusable_reason(&self) -> &'static str {
+    fn unusable_reason(&self, _g: &Grant) -> &'static str {
         "redeeming"
     }
     fn blocked(&self, s: &Snapshot, g: &Grant) -> Option<&'static str> {

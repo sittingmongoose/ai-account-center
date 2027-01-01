@@ -193,6 +193,14 @@ pub fn sign_in_again(id: &str) -> Request {
     )
 }
 
+pub fn sign_in_there(id: &str, home_key: &str) -> Request {
+    Request::write(
+        "POST",
+        format!("/api/accounts/{}/signin-again", enc(id)),
+        json!({ "homeKey": home_key }),
+    )
+}
+
 pub fn replace_key(id: &str, key: &str) -> Request {
     Request::write(
         "PUT",

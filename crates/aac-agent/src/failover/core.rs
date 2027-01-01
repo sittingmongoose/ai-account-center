@@ -22,12 +22,34 @@ impl Adapter for Native {
                 proof::reject();
                 return Value::Null;
             }
-            let mut answer =
-                json!({"candidates":super::core_candidates(&c.provider,&c.home,&c.ccs)});
-            if c.provider == "codex"
-                && let Some(logins) = super::codex_login_facts(&c.home, &c.ccs)
-            {
-                answer["logins"] = json!(logins);
+            let mut answer = json!({"candidates": []});
+            if c.provider == "codex" {
+                #[cfg(unix)]
+                crate::failover_special::sweep_left_sign_ins(
+                    &c.ccs,
+                    aac_files::profile_staging::SignInTool::Codex,
+                );
+                match super::codex_inventory(&c.home, &c.ccs) {
+                    Some(read) => {
+                        let homes = &read.homes;
+                        answer["candidates"] = json!(read.candidates);
+                        answer["logins"] = json!(read.logins);
+                        answer["homes"] = json!(super::the_homes_a_page_may_name_back(homes));
+                        if !homes.unreadable.is_empty() {
+                            answer["unreadable"] = json!(homes.unreadable);
+                        }
+                        if !homes.damaged_saved_home_selectors.is_empty() {
+                            answer["incompleteSelectors"] =
+                                json!(homes.damaged_saved_home_selectors);
+                        }
+                    }
+                    None => answer["failed"] = json!(true),
+                }
+            } else {
+                match super::claude_candidates(&c.home, &c.ccs) {
+                    Some(candidates) => answer["candidates"] = json!(candidates),
+                    None => answer["failed"] = json!(true),
+                }
             }
             answer
         })

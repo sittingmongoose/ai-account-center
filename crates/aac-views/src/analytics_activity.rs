@@ -11,8 +11,10 @@
 //! ASCII, extended to a total order for any UTF-8 so non-ASCII activity labels answer instead of
 //! declining; every zone word comes from the envelope's proven offset segments. Anything else is a
 //! named [`Decline`], and the TS computation answers.
+use crate::analytics_usage::{Part, Rate};
 use crate::analytics_usage_tokens::CacheSavings;
 use crate::decline::Decline;
+use crate::pricing::resolver::Price;
 use aac_num::{civil, ecma, intl};
 use serde_json::{Map, Value, json};
 use std::borrow::Cow;
@@ -47,13 +49,6 @@ const FIELDS: [&str; 6] = [
     "cacheReadTokens",
     "estimatedCostUsd",
     "fallbackCostUsd",
-];
-const RATE_KEYS: [&str; 5] = [
-    "inputPerMillion",
-    "outputPerMillion",
-    "cacheCreationPerMillion",
-    "cacheReadPerMillion",
-    "source",
 ];
 
 fn provider_label(provider: &str) -> String {
@@ -107,6 +102,10 @@ fn time(value: f64) -> R<i64> {
         Err(Decline::Date)
     }
 }
+fn moment_of(row: &Object, key: &str) -> R<i64> {
+    ecma::parse_instant(text(row.get(key))?).ok_or(Decline::Date)
+}
+
 fn iso(ms: f64) -> R<String> {
     ecma::to_iso_string(time(ms)?).ok_or(Decline::Date)
 }
@@ -508,60 +507,120 @@ fn clone_source<'a>(source: &AttributedSource<'a>) -> AttributedSource<'a> {
 }
 
 #[derive(Clone, Debug)]
-struct Rates {
-    input: f64,
-    output: f64,
-    cache_creation: f64,
-    cache_read: f64,
+struct Row {
+    price: crate::pricing::resolver::Price,
     source: String,
 }
-pub(crate) struct Pricing {
-    rates: HashMap<String, Option<Rates>>,
+
+#[derive(Clone, Debug, PartialEq)]
+struct HourRate {
+    rates: crate::pricing::resolver::Rates,
+    source: String,
 }
+
+pub(crate) struct Pricing {
+    rows: HashMap<String, Option<Row>>,
+}
+
+fn four_rates(row: &Object) -> R<crate::pricing::resolver::Rates> {
+    let rate = |field: &str| -> R<f64> {
+        let n = num(row.get(field))?;
+        if n >= 0.0 {
+            Ok(n)
+        } else {
+            Err(Decline::Number)
+        }
+    };
+    Ok(crate::pricing::resolver::Rates {
+        input_per_million: rate("inputPerMillion")?,
+        output_per_million: rate("outputPerMillion")?,
+        cache_creation_per_million: rate("cacheCreationPerMillion")?,
+        cache_read_per_million: rate("cacheReadPerMillion")?,
+    })
+}
+
+fn price_of(row: &Object) -> R<crate::pricing::resolver::Price> {
+    let mut later = Vec::new();
+    for entry in row
+        .get("holdsFrom")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or(&[])
+    {
+        let entry = obj(entry)?;
+        later.push((time(num(entry.get("at"))?)?, four_rates(entry)?));
+    }
+    Ok(crate::pricing::resolver::Price::new(
+        four_rates(row)?,
+        later,
+    ))
+}
+
 impl Pricing {
     pub(crate) fn decode(value: Option<&Value>) -> R<Self> {
         let table = obj(value.ok_or(Decline::Shape)?)?;
-        let mut rates = HashMap::new();
+        let mut rows = HashMap::new();
         for (key, value) in table {
             if value.is_null() {
-                rates.insert(key.clone(), None);
+                rows.insert(key.clone(), None);
                 continue;
             }
             let row = obj(value)?;
-            let rate = |field: &str| -> R<f64> {
-                let n = num(row.get(field))?;
-                if n >= 0.0 {
-                    Ok(n)
-                } else {
-                    Err(Decline::Number)
-                }
-            };
-            rates.insert(
+            rows.insert(
                 key.clone(),
-                Some(Rates {
-                    input: rate("inputPerMillion")?,
-                    output: rate("outputPerMillion")?,
-                    cache_creation: rate("cacheCreationPerMillion")?,
-                    cache_read: rate("cacheReadPerMillion")?,
+                Some(Row {
+                    price: price_of(row)?,
                     source: text(row.get("source"))?.to_owned(),
                 }),
             );
         }
-        Ok(Self { rates })
+        Ok(Self { rows })
     }
-    fn lookup(&self, model: &str, provider: Option<&str>) -> R<Option<Rates>> {
+
+    pub(crate) fn changes_within(&self, from_ms: i64, to_ms: i64) -> bool {
+        self.rows
+            .values()
+            .flatten()
+            .any(|row| row.price.changes_within(from_ms, to_ms))
+    }
+
+    fn lookup(&self, model: &str, provider: Option<&str>) -> R<Option<&Row>> {
         let key = format!("{model}\0{}", provider.unwrap_or(""));
-        self.rates.get(&key).cloned().ok_or(Decline::Unsupported)
+        self.rows
+            .get(&key)
+            .map(|row| row.as_ref())
+            .ok_or(Decline::Unsupported)
     }
-    fn value(rates: &Rates) -> Value {
-        json!({
-            "inputPerMillion": rates.input,
-            "outputPerMillion": rates.output,
-            "cacheCreationPerMillion": rates.cache_creation,
-            "cacheReadPerMillion": rates.cache_read,
-            "source": rates.source,
-        })
+}
+
+fn served_rate(rate: Rate) -> Value {
+    let mut out = json!({
+        "inputPerMillion": rate.input,
+        "outputPerMillion": rate.output,
+        "cacheCreationPerMillion": rate.cache_write,
+        "cacheReadPerMillion": rate.cache_read,
+        "source": rate.source,
+        "firstAt": rate.first,
+        "usedAt": rate.used,
+    });
+    if let Value::Object(fields) = &mut out {
+        if !rate.changed.is_empty() {
+            fields.insert(
+                "changedAt".into(),
+                crate::analytics_usage::changes_json(&rate.changed),
+            );
+        }
+        if rate.other_prices {
+            fields.insert("otherPrices".into(), json!(true));
+        }
+        if rate.unlisted {
+            fields.insert("unlisted".into(), json!(true));
+        }
+        if rate.unlogged {
+            fields.insert("unlogged".into(), json!(true));
+        }
     }
+    out
 }
 
 struct SourceData {
@@ -574,22 +633,22 @@ struct WorkerResult {
     session: Vec<Object>,
 }
 
-fn listed(pricing: &Pricing, route: &str, model: &str, tokens: [f64; 4]) -> R<(f64, f64)> {
-    let resolved = pricing
+fn listed(
+    pricing: &Pricing,
+    route: &str,
+    model: &str,
+    tokens: [f64; 4],
+    at_ms: i64,
+) -> R<(f64, f64)> {
+    let row = pricing
         .lookup(model, if route.is_empty() { None } else { Some(route) })?
         .ok_or(Decline::Unsupported)?;
-    let cost = (tokens[0] / 1e6) * resolved.input
-        + (tokens[1] / 1e6) * resolved.output
-        + (tokens[2] / 1e6) * resolved.cache_creation
-        + (tokens[3] / 1e6) * resolved.cache_read;
-    Ok((
-        cost,
-        if resolved.source == "fallback" {
-            cost
-        } else {
-            0.0
-        },
-    ))
+    let rates = row.price.at(at_ms);
+    let cost = (tokens[0] / 1e6) * rates.input_per_million
+        + (tokens[1] / 1e6) * rates.output_per_million
+        + (tokens[2] / 1e6) * rates.cache_creation_per_million
+        + (tokens[3] / 1e6) * rates.cache_read_per_million;
+    Ok((cost, if row.source == "fallback" { cost } else { 0.0 }))
 }
 
 fn range_to_sources(
@@ -613,10 +672,14 @@ fn range_to_sources(
     let mut known_counts: HashMap<String, bool> = HashMap::new();
     for row in rows {
         let row = arr(Some(&row))?;
-        if row.len() != 14 {
+        if row.len() < 14 || row.len() > 16 {
             return Err(Decline::Shape);
         }
         let bucket = num(row.first())?;
+        let row_daily = match row.get(14) {
+            Some(value) => value.as_u64() == Some(1),
+            None => daily,
+        };
         let tool = word(tools, row.get(2))?;
         let route = match row.get(3) {
             None | Some(Value::Null) => String::new(),
@@ -642,16 +705,16 @@ fn range_to_sources(
         };
         let (cost, fallback) = match cost_nano {
             None => {
-                let priced = listed(pricing, &route, &model, tokens)?;
+                let priced = listed(pricing, &route, &model, tokens, time(bucket)?)?;
                 let logged = logged_nano.unwrap_or(0.0) / 1e9;
                 if logged > 0.0 { (logged, 0.0) } else { priced }
             }
             Some(cost) => (cost / 1e9, fallback_nano.unwrap_or(0.0) / 1e9),
         };
-        let at = if daily {
-            (bucket / HOUR_MS).ceil() * HOUR_MS
-        } else {
-            bucket
+        let at = match (row_daily, row.get(15).filter(|last| last.is_number())) {
+            (_, Some(last)) => num(Some(last))?,
+            (true, None) => (bucket / HOUR_MS).ceil() * HOUR_MS,
+            (false, None) => bucket,
         };
         if by_tool.get(&tool).is_none() {
             by_tool.set(tool.clone(), OrderedMap::new());
@@ -1247,6 +1310,15 @@ fn coverage_of(sources_state: &Value) -> R<Value> {
     }))
 }
 
+fn logged_and_unlogged(values: &[f64; 6]) -> (bool, bool) {
+    let est = values[4];
+    let covered = nano_dollars(values[5]).min(est).max(0.0);
+    (
+        est - covered > crate::analytics_stats::TINY,
+        covered > crate::analytics_stats::TINY,
+    )
+}
+
 fn totals(row: &Object) -> [f64; 6] {
     let cost = match row.get("totalCost") {
         None | Some(Value::Null) => finite(row.get("cost")),
@@ -1349,7 +1421,8 @@ struct PricedModel {
     name: Option<String>,
     values: [f64; 6],
     parts: Option<[f64; 4]>,
-    rates: Option<Rates>,
+    rates: Option<HourRate>,
+    price: Option<Price>,
     quality: f64,
 }
 struct PricedBreakdowns {
@@ -1358,7 +1431,12 @@ struct PricedBreakdowns {
     models: Vec<PricedModel>,
 }
 
-fn price_breakdowns(row: &Object, pricing: &Pricing) -> R<PricedBreakdowns> {
+fn price_breakdowns(
+    row: &Object,
+    pricing: &Pricing,
+    at_ms: i64,
+    span: Option<(i64, i64)>,
+) -> R<PricedBreakdowns> {
     let row_values = totals(row);
     let mut covered = Accumulator::new();
     let mut sum = [0.0f64; 4];
@@ -1376,19 +1454,26 @@ fn price_breakdowns(row: &Object, pricing: &Pricing) -> R<PricedBreakdowns> {
         let values = totals(breakdown);
         covered.add_values(&values);
         let name = valid_model_name(breakdown.get("modelName")).map(str::to_owned);
-        let rates = match &name {
+        let found = match &name {
             None => None,
             Some(name) => {
                 pricing.lookup(name, breakdown.get("provider").and_then(Value::as_str))?
             }
         };
+        let rates = found.map(|row| HourRate {
+            rates: row.price.at(at_ms),
+            source: row.source.clone(),
+        });
+        let straddles = span.is_some_and(|(first, last)| {
+            found.is_some_and(|row| row.price.changes_within(first, last))
+        });
         let list_rate = rates.as_ref().filter(|rates| rates.source != "fallback");
-        let parts = list_rate.map(|rate| {
+        let parts = list_rate.filter(|_| !straddles).map(|rate| {
             [
-                (values[0] / 1_000_000.0) * rate.input,
-                (values[1] / 1_000_000.0) * rate.output,
-                (values[2] / 1_000_000.0) * rate.cache_creation,
-                (values[3] / 1_000_000.0) * rate.cache_read,
+                (values[0] / 1_000_000.0) * rate.rates.input_per_million,
+                (values[1] / 1_000_000.0) * rate.rates.output_per_million,
+                (values[2] / 1_000_000.0) * rate.rates.cache_creation_per_million,
+                (values[3] / 1_000_000.0) * rate.rates.cache_read_per_million,
             ]
         });
         let quality = breakdown
@@ -1400,6 +1485,7 @@ fn price_breakdowns(row: &Object, pricing: &Pricing) -> R<PricedBreakdowns> {
             values,
             parts,
             rates,
+            price: found.map(|row| row.price.clone()),
             quality,
         });
         match parts {
@@ -1885,9 +1971,17 @@ fn project(
         model: String,
         provider: String,
         totals: Accumulator,
-        rates: Option<Rates>,
-        rates_seen: bool,
+        prices: Vec<Held>,
         tools: Vec<String>,
+    }
+    #[derive(Clone)]
+    struct Held {
+        price: Price,
+        source: String,
+        first_at: i64,
+        last_at: i64,
+        logged: bool,
+        unlogged: bool,
     }
     let mut model_buckets: OrderedMap<ModelBucket> = OrderedMap::new();
     let mut day_models: OrderedMap<DayModelRow> = OrderedMap::new();
@@ -1942,7 +2036,7 @@ fn project(
                     tools.push(result.tool.clone());
                 }
                 let date = date_of(epoch, &mut dates)?;
-                let priced = price_breakdowns(hour, options.pricing)?;
+                let priced = price_breakdowns(hour, options.pricing, time(epoch)?, None)?;
                 let mut values = Accumulator::new();
                 values.add_values(&totals(hour));
                 values.add_parts(priced.parts.as_ref());
@@ -1969,6 +2063,7 @@ fn project(
                     ));
                 bucket.2.add(&values, hour.get("requestCount"));
                 usage_events += finite(hour.get("requestCount"));
+                let at_ms = time(epoch)?;
                 for model in &priced.models {
                     add_day_model(
                         &mut day_models,
@@ -1989,26 +2084,25 @@ fn project(
                         && name != SYNTHETIC_MODEL_NAME
                         && let Some(rate) = model.rates.as_ref().filter(|r| r.source != "fallback")
                     {
-                        bucket
-                            .2
-                            .savings
-                            .add(model.values[3], (rate.input - rate.cache_read).max(0.0));
+                        bucket.2.savings.add(
+                            model.values[3],
+                            (rate.rates.input_per_million - rate.rates.cache_read_per_million)
+                                .max(0.0),
+                        );
                     }
                     let key = format!("{}:{name}", source.provider);
                     let mut existing = model_buckets.get(&key).map(|bucket| ModelBucket {
                         model: bucket.model.clone(),
                         provider: bucket.provider.clone(),
                         totals: clone_accumulator(&bucket.totals),
-                        rates: bucket.rates.clone(),
-                        rates_seen: bucket.rates_seen,
+                        prices: bucket.prices.clone(),
                         tools: bucket.tools.clone(),
                     });
                     let bucket = existing.get_or_insert(ModelBucket {
                         model: name.clone(),
                         provider: source.provider.clone(),
                         totals: Accumulator::new(),
-                        rates: None,
-                        rates_seen: false,
+                        prices: Vec::new(),
                         tools: Vec::new(),
                     });
                     if !bucket.tools.contains(&result.tool) {
@@ -2016,15 +2110,36 @@ fn project(
                     }
                     bucket.totals.add_values(&model.values);
                     bucket.totals.add_parts(model.parts.as_ref());
-                    if !bucket.rates_seen {
-                        bucket.rates = model.rates.clone();
-                    } else if bucket.rates.is_some()
-                        && (model.rates.is_none()
-                            || !same_rates(bucket.rates.as_ref(), model.rates.as_ref()))
-                    {
-                        bucket.rates = None;
+                    if let Some(price) = &model.price {
+                        let source = model
+                            .rates
+                            .as_ref()
+                            .map(|rates| rates.source.clone())
+                            .unwrap_or_else(|| "builtin".to_owned());
+                        let (logged, unlogged) = logged_and_unlogged(&model.values);
+                        match bucket
+                            .prices
+                            .iter_mut()
+                            .find(|held| held.source == source && &held.price == price)
+                        {
+                            Some(held) => {
+                                held.first_at = held.first_at.min(at_ms);
+                                held.logged |= logged;
+                                held.unlogged |= unlogged;
+                                if at_ms >= held.last_at {
+                                    held.last_at = at_ms;
+                                }
+                            }
+                            None => bucket.prices.push(Held {
+                                price: price.clone(),
+                                source,
+                                first_at: at_ms,
+                                last_at: at_ms,
+                                logged,
+                                unlogged,
+                            }),
+                        }
                     }
-                    bucket.rates_seen = true;
                     if let Some(bucket) = existing {
                         model_buckets.set(key, bucket);
                     }
@@ -2273,7 +2388,11 @@ fn project(
         let Some(key) = aac_core::SessionKey::published(&tool, session_id) else {
             continue;
         };
-        let priced = price_breakdowns(session, options.pricing)?;
+        let last = moment_of(session, "lastActivity")?;
+        let span = moment_of(session, "firstActivity")
+            .ok()
+            .map(|first| (first, last));
+        let priced = price_breakdowns(session, options.pricing, last, span)?;
         let mut values = Accumulator::new();
         values.add_values(&totals(session));
         values.add_parts(priced.parts.as_ref());
@@ -2454,13 +2573,42 @@ fn project(
                 }
             }
             if let Some(target) = out.as_object_mut() {
-                target.insert(
-                    "rates".into(),
-                    row.rates
-                        .as_ref()
-                        .map(Pricing::value)
-                        .unwrap_or(Value::Null),
-                );
+                let listed = row.prices.iter().any(|held| held.source != "fallback");
+                let parts: Vec<Part> = row
+                    .prices
+                    .iter()
+                    .map(|held| Part {
+                        price: (held.source != "fallback" || !listed).then(|| {
+                            let rates = held.price.at(held.last_at);
+                            Rate {
+                                input: rates.input_per_million,
+                                output: rates.output_per_million,
+                                cache_write: rates.cache_creation_per_million,
+                                cache_read: rates.cache_read_per_million,
+                                source: held.source.clone(),
+                                changed: held
+                                    .price
+                                    .later()
+                                    .iter()
+                                    .map(|(at, _)| crate::analytics_usage::Change {
+                                        at: *at,
+                                        first: held.first_at,
+                                        last: held.last_at,
+                                    })
+                                    .collect(),
+                                other_prices: false,
+                                first: held.first_at,
+                                used: held.last_at,
+                                unlisted: false,
+                                unlogged: false,
+                            }
+                        }),
+                        logged: held.logged,
+                        unlogged: held.unlogged,
+                    })
+                    .collect();
+                let rate = crate::analytics_usage::join(parts);
+                target.insert("rates".into(), rate.map(served_rate).unwrap_or(Value::Null));
                 target.insert(
                     "tools".into(),
                     json!(
@@ -2519,18 +2667,6 @@ fn clone_day_model(row: &DayModelRow) -> DayModelRow {
         model: row.model.clone(),
         totals: clone_accumulator(&row.totals),
         quality: row.quality,
-    }
-}
-fn same_rates(left: Option<&Rates>, right: Option<&Rates>) -> bool {
-    match (left, right) {
-        (Some(left), Some(right)) => RATE_KEYS.iter().all(|key| match *key {
-            "inputPerMillion" => left.input == right.input,
-            "outputPerMillion" => left.output == right.output,
-            "cacheCreationPerMillion" => left.cache_creation == right.cache_creation,
-            "cacheReadPerMillion" => left.cache_read == right.cache_read,
-            _ => left.source == right.source,
-        }),
-        _ => false,
     }
 }
 fn quality_words(bits: f64) -> Vec<&'static str> {
@@ -2907,6 +3043,103 @@ mod tests {
     }
 
     #[test]
+    fn an_hour_without_a_saved_cost_is_priced_at_its_own_hour() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let mut resolver = crate::pricing::Resolver::over(root.path().join("no-cache.json"));
+        let facts = resolver.facts_table(&["gemini-3.8-flash".to_owned()], &[]);
+        let value = Value::Object(facts);
+        let pricing = Pricing::decode(Some(&value)).expect("the filed facts decode");
+        let tokens = [1_000_000.0, 1_000_000.0, 0.0, 1_000_000.0];
+        let (old, _) = listed(&pricing, "", "gemini-3.8-flash", tokens, 1_798_786_800_000)
+            .expect("the old hour");
+        let (new, _) = listed(&pricing, "", "gemini-3.8-flash", tokens, 1_798_790_400_000)
+            .expect("the new hour");
+        assert!((old - (0.75 + 3.75 + 0.075)).abs() < 1e-9, "{old}");
+        assert!((new - (1.5 + 7.5 + 0.15)).abs() < 1e-9, "{new}");
+    }
+
+    #[test]
+    fn a_session_that_spans_a_change_names_no_split() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let mut resolver = crate::pricing::Resolver::over(root.path().join("no-cache.json"));
+        let facts = resolver.facts_table(&["gemini-3.8-flash".to_owned()], &[]);
+        let pricing = Pricing::decode(Some(&Value::Object(facts))).expect("the filed facts decode");
+        let row = json!({
+            "sessionId": "0123456789abcdef",
+            "firstActivity": "2026-12-31T06:00:00.000Z",
+            "lastActivity": "2027-01-01T10:00:00.000Z",
+            "modelBreakdowns": [{
+                "modelName": "gemini-3.8-flash",
+                "inputTokens": 2_000_000,
+                "outputTokens": 0,
+                "cacheCreationTokens": 0,
+                "cacheReadTokens": 0,
+                "cost": 2.25
+            }]
+        });
+        let row = row.as_object().expect("a session row");
+        let first = moment_of(row, "firstActivity").expect("a first use");
+        let last = moment_of(row, "lastActivity").expect("a last use");
+        let session =
+            price_breakdowns(row, &pricing, last, Some((first, last))).expect("the session prices");
+        assert!(
+            session.parts.is_none(),
+            "the split of a spanning session is unknown"
+        );
+        let hour = price_breakdowns(row, &pricing, last, None).expect("the hour prices");
+        let parts = hour.parts.expect("an hour names its split");
+        assert!((parts[0] - 3.0).abs() < 1e-9, "{parts:?}");
+    }
+
+    fn one_model_row(model: &str) -> Object {
+        json!({
+            "sessionId": "0123456789abcdef",
+            "modelBreakdowns": [{
+                "modelName": model,
+                "inputTokens": 1_000_000,
+                "outputTokens": 0,
+                "cacheCreationTokens": 0,
+                "cacheReadTokens": 0,
+                "cost": 0.75
+            }]
+        })
+        .as_object()
+        .expect("a row")
+        .clone()
+    }
+
+    #[test]
+    fn an_hour_whose_pair_the_facts_do_not_hold_is_refused() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let mut resolver = crate::pricing::Resolver::over(root.path().join("no-cache.json"));
+        let facts = resolver.facts_table(&["gemini-3.8-flash".to_owned()], &[]);
+        let pricing = Pricing::decode(Some(&Value::Object(facts))).expect("the filed facts decode");
+        let row = one_model_row("a-model-the-facts-do-not-hold");
+        let refused = price_breakdowns(&row, &pricing, 1_798_786_800_000, None);
+        assert_eq!(
+            refused.err(),
+            Some(Decline::Unsupported),
+            "a hole in the facts is refused, not read as a model without a price"
+        );
+    }
+
+    #[test]
+    fn a_pair_filed_as_no_price_is_shown_without_a_split() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let mut resolver = crate::pricing::Resolver::over(root.path().join("no-cache.json"));
+        let mut facts = resolver.facts_table(&["a-model-with-no-price".to_owned()], &[]);
+        facts.insert("a-model-with-no-price\u{0}".into(), Value::Null);
+        let pricing = Pricing::decode(Some(&Value::Object(facts))).expect("the filed facts decode");
+        let row = one_model_row("a-model-with-no-price");
+        let priced = price_breakdowns(&row, &pricing, 1_798_786_800_000, None)
+            .expect("a model filed as no price still counts its tokens");
+        assert!(
+            priced.parts.is_none(),
+            "a pair filed as null names no split"
+        );
+    }
+
+    #[test]
     fn an_empty_session_id_is_counted_but_not_sampled() {
         let fixture: Value = serde_json::from_str(include_str!(
             "../../../tests/fixtures/analytics-empty-session.json"
@@ -2926,7 +3159,7 @@ mod tests {
         }];
         let query = json!({"provider": "all", "account": "all"});
         let pricing = Pricing {
-            rates: HashMap::new(),
+            rows: HashMap::new(),
         };
         let options = ProjectionOptions {
             tz: "UTC",

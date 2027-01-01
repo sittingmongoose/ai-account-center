@@ -1346,7 +1346,42 @@ async fn made_table() -> Value {
         keep(name, &home.accounts[0]);
         usage.push(usage_case(name, &home));
     }
+    let banked = banked_account(&row("live"));
+    let home = home(vec![banked], &credits);
+    keep("banked-two", &home.accounts[0]);
+    usage.push(usage_case("banked-two", &home));
     json!({"now": NOW, "rows": sent, "antigravity": antigravity, "usage": usage})
+}
+
+/// One Antigravity account whose sample carries two banked resets, one claimable and one not, so
+/// both bars are compared on the row the dashboard now serves.
+fn banked_account(live: &Value) -> Value {
+    let mut row = live.clone();
+    let object = row.as_object_mut().expect("antigravity row");
+    object.insert("id".into(), json!("antigravity:profile:banked-two"));
+    object.insert("label".into(), json!("banked-two@antigravity.example.test"));
+    object.insert("email".into(), json!("banked-two@antigravity.example.test"));
+    if let Some(capabilities) = object
+        .get_mut("capabilities")
+        .and_then(Value::as_object_mut)
+    {
+        capabilities.insert("antigravityProfileId".into(), json!("banked-two"));
+    }
+    crate::account_usage::banked::put(
+        &mut row,
+        Some(&json!({
+            "readAtMs": NOW_MS,
+            "resets": [
+                {"resetId": "one", "remaining": 2, "claimable": true,
+                 "buckets": ["gemini-weekly"], "label": "Weekly reset",
+                 "expiresAtMs": NOW_MS + 604_800_000},
+                {"resetId": "two", "remaining": 1, "claimable": false,
+                 "reason": "usage-below-threshold"}
+            ]
+        })),
+        NOW_MS,
+    );
+    row
 }
 
 fn one_line_each(table: &Value, words: &Value) -> String {

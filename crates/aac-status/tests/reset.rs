@@ -30,6 +30,7 @@ fn snapshot(provider: &str) -> Snapshot {
                 usable: true,
                 variant: None,
                 words: None,
+                refills: None,
             },
             Grant {
                 id: Some("grant_b".into()),
@@ -40,6 +41,7 @@ fn snapshot(provider: &str) -> Snapshot {
                 usable: true,
                 variant: None,
                 words: None,
+                refills: None,
             },
         ],
         windows: std::collections::BTreeMap::from([("seven_day".into(), 100.0)]),

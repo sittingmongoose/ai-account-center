@@ -931,6 +931,23 @@ fn a_relay_that_others_end_is_not_a_seen_end() {
     });
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn a_process_the_cli_abandons_becomes_the_agents_own() {
+    let mut case = Case::start(&Fixture {
+        script: "(sh -c 'echo orphan $$ > /dev/fd/200; exec sleep 100000' &)\necho cli $$ > /dev/fd/200\nexec sleep 100000\n",
+        ..Default::default()
+    });
+    case.pid("cli");
+    let orphan = case.pid("orphan");
+    let status = std::fs::read_to_string(format!("/proc/{orphan}/status")).unwrap();
+    let parent = status
+        .lines()
+        .find_map(|line| line.strip_prefix("PPid:"))
+        .unwrap();
+    assert_eq!(parent.trim(), case.agent.id().to_string());
+}
+
 #[test]
 fn a_child_that_still_saves_after_a_successful_end_keeps_its_chance() {
     let mut shapes = vec![Far];

@@ -205,6 +205,15 @@ impl Fixture {
         bytes
     }
 
+    fn write_beside(&self, name: &str, bytes: &str) {
+        let folder = self.home.join(".codex-t3").join(name);
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let login = folder.join("auth.json");
+        std::fs::write(&login, bytes).unwrap();
+        std::fs::set_permissions(&login, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+
     fn install(&self, mode: &str, ends_at: i64, refreshed: &str) {
         std::fs::write(&self.mode, mode).unwrap();
         aac_test_support::write_executable(
@@ -434,6 +443,62 @@ fn a_refused_reading_is_renewed_although_days_are_left() {
 }
 
 #[test]
+fn a_login_beside_tokens_without_an_account_is_still_renewed() {
+    let fixture = Fixture::new();
+    fixture.write_login(ACCOUNT, NOW + DAY_MS, NOW - 9 * DAY_MS, "chatgpt");
+    fixture.write_beside(
+        "spare",
+        r#"{"auth_mode":"chatgpt","tokens":{"refresh_token":"theirs"}}"#,
+    );
+    fixture.install("renew", NOW + 10 * DAY_MS, &stamp(NOW));
+
+    let answer = fixture.ask(&fixture.request(), NOW);
+
+    assert_eq!(answer["outcome"], "renewed", "{answer}");
+    assert_eq!(fixture.launched(), 1);
+}
+
+#[test]
+fn a_login_beside_an_empty_object_is_still_renewed() {
+    let fixture = Fixture::new();
+    fixture.write_login(ACCOUNT, NOW + DAY_MS, NOW - 9 * DAY_MS, "chatgpt");
+    fixture.write_beside("spare", "{}");
+    fixture.install("renew", NOW + 10 * DAY_MS, &stamp(NOW));
+
+    let answer = fixture.ask(&fixture.request(), NOW);
+
+    assert_eq!(answer["outcome"], "renewed", "{answer}");
+    assert_eq!(fixture.launched(), 1);
+}
+
+#[test]
+fn a_login_beside_a_cut_off_login_is_not_renewed() {
+    let fixture = Fixture::new();
+    let before = fixture.write_login(ACCOUNT, NOW + DAY_MS, NOW - 9 * DAY_MS, "chatgpt");
+    fixture.write_beside("spare", "{\"tokens\":");
+    fixture.install("renew", NOW + 10 * DAY_MS, &stamp(NOW));
+
+    let answer = fixture.ask(&fixture.request(), NOW);
+
+    assert_eq!(answer["outcome"], "failed", "{answer}");
+    assert_eq!(answer["reason"], "not-listed", "{answer}");
+    assert_eq!(fixture.launched(), 0);
+    assert_eq!(std::fs::read_to_string(fixture.login()).unwrap(), before);
+}
+
+#[test]
+fn the_claims_lookup_beside_a_cut_off_login_is_not_listed() {
+    let fixture = Fixture::new();
+    fixture.write_login(ACCOUNT, NOW + 9 * DAY_MS, NOW - DAY_MS, "chatgpt");
+    fixture.write_beside("spare", "{\"tokens\":");
+    let ccs = fixture.home.join(".ccs");
+
+    let found = aac_agent::codex_tool_login(&fixture.home, &ccs, &identity(ACCOUNT));
+
+    assert_eq!(found, aac_agent::ToolLogin::NotListed);
+}
+
+#[test]
 fn the_pick_is_the_t3_instance_when_the_computer_also_has_its_own_codex_home() {
     let fixture = Fixture::new();
     fixture.write_login_with(
@@ -530,23 +595,62 @@ fn write_settings(home: &std::path::Path, driver: &str, home_path: &str) {
 }
 
 fn write_claude(home: &std::path::Path) {
-    std::fs::create_dir_all(home.join(".claude")).unwrap();
+    write_claude_login(
+        home,
+        &home.join(".claude"),
+        "11111111-1111-1111-1111-111111111111",
+        "claude@example.test",
+    );
+}
+
+fn write_claude_login(
+    home: &std::path::Path,
+    folder: &std::path::Path,
+    account: &str,
+    address: &str,
+) {
+    std::fs::create_dir_all(folder).unwrap();
+    let metadata = if folder == home.join(".claude") {
+        home.join(".claude.json")
+    } else {
+        folder.join(".claude.json")
+    };
     std::fs::write(
-        home.join(".claude.json"),
+        metadata,
         json!({"oauthAccount":{
-            "accountUuid":"11111111-1111-1111-1111-111111111111",
+            "accountUuid":account,
             "organizationUuid":"22222222-2222-2222-2222-222222222222",
-            "emailAddress":"claude@example.test"}})
+            "emailAddress":address}})
         .to_string(),
     )
     .unwrap();
     std::fs::write(
-        home.join(".claude").join(".credentials.json"),
+        folder.join(".credentials.json"),
         json!({"claudeAiOauth":{
             "accessToken":"SYNTHETIC-CLAUDE-NEVER-EXPOSE",
             "subscriptionType":"max",
             "expiresAt":9000000000000_i64}})
         .to_string(),
+    )
+    .unwrap();
+}
+
+fn write_instances(home: &std::path::Path, driver: &str, paths: &[&str]) {
+    let dir = home.join(".t3").join("userdata");
+    std::fs::create_dir_all(&dir).unwrap();
+    let entries: serde_json::Map<String, Value> = paths
+        .iter()
+        .enumerate()
+        .map(|(index, path)| {
+            (
+                format!("instance_{index}"),
+                json!({"driver":driver,"config":{"homePath":path}}),
+            )
+        })
+        .collect();
+    std::fs::write(
+        dir.join("settings.json"),
+        json!({"providerInstances": entries}).to_string(),
     )
     .unwrap();
 }
@@ -632,6 +736,50 @@ fn on_t3s_settings_a_refused_renewal_is_the_shadow_home_in_both_hash_orders() {
             shared
         );
     }
+}
+
+#[test]
+fn the_claude_reading_lists_the_shared_folder_first_whether_or_not_an_instance_writes_it() {
+    let fixture = Fixture::new();
+    write_claude(&fixture.home);
+    write_claude_login(
+        &fixture.home,
+        &fixture.home.join(".claude-t3/own"),
+        "44444444-4444-4444-4444-444444444444",
+        "own@example.test",
+    );
+    write_claude_login(
+        &fixture.home,
+        &fixture.home.join(".claude-t3/party"),
+        "33333333-3333-3333-3333-333333333333",
+        "party@example.test",
+    );
+    write_instances(
+        &fixture.home,
+        "claudeAgent",
+        &["~/.claude", "~/.claude-t3/own"],
+    );
+
+    let answer = inventory(&fixture.home, &fixture.home.join(".ccs"), "claude");
+
+    assert_eq!(
+        order_of(&answer),
+        [
+            "claude@example.test",
+            "own@example.test",
+            "party@example.test"
+        ],
+        "{answer}"
+    );
+}
+
+fn order_of(answer: &Value) -> Vec<&str> {
+    answer["candidates"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|row| row["email"].as_str())
+        .collect()
 }
 
 #[test]
@@ -735,7 +883,7 @@ fn an_api_key_login_is_not_signed_out_and_starts_nothing() {
     fixture.install("renew", NOW + 10 * DAY_MS, &stamp(NOW));
 
     let answer = fixture.ask(&fixture.request(), NOW);
-    assert_eq!(answer["outcome"], "not-due", "{answer}");
+    assert_eq!(answer["outcome"], "no-login", "{answer}");
     assert_eq!(fixture.launched(), 0);
 }
 

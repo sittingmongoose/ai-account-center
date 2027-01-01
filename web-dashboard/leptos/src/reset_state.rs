@@ -194,6 +194,7 @@ pub struct AccountState {
     refresh_required: bool,
     source_failure: Option<bool>,
     action: Option<LocalAction>,
+    closed_by_check: Option<String>,
 }
 impl AccountState {
     pub fn is_current_action(&self, id: u64) -> bool {
@@ -472,6 +473,8 @@ impl AccountState {
                     },
                 );
             }
+        } else if accepted && !result.pending {
+            self.closed_by_check = Some(result.attempt_key.clone());
         }
         accepted
     }
@@ -536,9 +539,16 @@ impl AccountState {
         if self.token_deadline().is_some() {
             return plain_bad(TOKENS_OUTSTANDING);
         }
-        self.latest()
-            .filter(|r| r.pending)
-            .and_then(|_| plain_bad(STILL_UNCONFIRMED))
+        if self.latest().is_some_and(|r| r.pending) {
+            return plain_bad(STILL_UNCONFIRMED);
+        }
+        self.closed_late().map(|r| result_said(r, provider))
+    }
+    fn closed_late(&self) -> Option<&ClaimResult> {
+        self.latest().filter(|r| {
+            (r.answer_lost || r.still_left.is_some())
+                && self.closed_by_check.as_deref() == Some(r.attempt_key.as_str())
+        })
     }
     pub fn older_receipts(&self) -> Vec<String> {
         let own = self.action.as_ref().and_then(|a| match &a.answer {
@@ -549,6 +559,7 @@ impl AccountState {
             }
             _ => None,
         });
+        let own = own.or_else(|| self.closed_late().map(|r| &r.attempt_key));
         let mut rows: BTreeMap<&String, &ClaimResult> =
             self.receipts.iter().map(|(k, (_, r))| (k, r)).collect();
         if let Some(r) = self.latest() {

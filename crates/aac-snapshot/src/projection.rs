@@ -491,7 +491,7 @@ fn window_of(
         } else if cached {
             iso(member(window, "sampledAt"))
         } else {
-            account_sampled_at.map(str::to_owned)
+            iso(member(window, "sampledAt")).or_else(|| account_sampled_at.map(str::to_owned))
         },
         cached,
         status: status.to_owned(),

@@ -3,6 +3,20 @@ use super::super::model::{Action, Flow, Line, TrashRow};
 use super::{Clock, Ctx, article, boolean, clock_word, day_word, relative, text};
 use serde_json::Value;
 
+fn home_sentence(f: &Value) -> String {
+    let whose = match text(f, "home") {
+        "terminal" => "the terminal's Codex",
+        "t3" => "T3's Codex",
+        _ => return String::new(),
+    };
+    let computer = text(f, "computer");
+    if computer.is_empty() {
+        format!("This sign-in is for {whose}. ")
+    } else {
+        format!("This sign-in is for {whose} on {computer}. ")
+    }
+}
+
 fn steps(words: &[&str]) -> Vec<String> {
     words.iter().map(|word| (*word).to_string()).collect()
 }
@@ -43,14 +57,18 @@ fn partial_hosts_note(f: &Value) -> String {
     }
 }
 
-pub fn job_error_text(job: &Value) -> String {
-    let code = job
-        .get("error")
+pub fn job_error_code(job: &Value) -> String {
+    job.get("error")
         .map(|error| text(error, "code"))
-        .unwrap_or_default();
+        .unwrap_or_default()
+        .to_owned()
+}
+
+pub fn job_error_text(job: &Value) -> String {
+    let code = job_error_code(job);
     let provider = text(job, "provider");
     let label = provider_label(provider);
-    match code {
+    match code.as_str() {
         "tool_missing" => format!(
             "The {label} command-line tool is not installed on the dashboard computer."
         ),
@@ -65,6 +83,7 @@ pub fn job_error_text(job: &Value) -> String {
         "computer_unreachable" | "codex_missing" | "instance_missing" | "logins_unreadable"
         | "agent_outdated" | "install_unconfirmed" | "agy_missing" | "account_unconfirmed"
         | "agy_logins_unreadable" | "saved_copy_not_updated" | "live_login_not_updated"
+        | "end_unconfirmed"
         | "sign_in_unconfirmed" => job
             .get("error")
             .map(|error| text(error, "message"))
@@ -338,18 +357,22 @@ pub fn flow_view(
                     format!("Signing in {who}")
                 };
                 let computer = text(f, "computer");
-                v.waiting = format!(
-                    "Starting the {label} sign-in on {}",
-                    if !computer.is_empty() {
-                        computer
-                    } else if provider == "muse"
-                        || job.is_some_and(|job| text(job, "platform") == "mac")
-                    {
-                        "the Mac"
-                    } else {
-                        "Ubuntu"
+                let where_ = if !computer.is_empty() {
+                    computer.to_string()
+                } else if provider == "muse"
+                    || job.is_some_and(|job| text(job, "platform") == "mac")
+                {
+                    "the Mac".to_string()
+                } else {
+                    "Ubuntu".to_string()
+                };
+                v.waiting = match text(f, "home") {
+                    "terminal" => {
+                        format!("Starting the sign-in for the terminal's Codex on {where_}")
                     }
-                );
+                    "t3" => format!("Starting the sign-in for T3's Codex on {where_}"),
+                    _ => format!("Starting the {label} sign-in on {where_}"),
+                };
                 v.actions = vec![cancel];
                 return v;
             }
@@ -392,15 +415,18 @@ pub fn flow_view(
             }
             if matches!(state, "failed" | "expired" | "cancelled") {
                 v.cur = if again { 0 } else { 1 };
-                v.title = if state == "cancelled" {
-                    "Sign-in cancelled".into()
-                } else {
-                    "The sign-in did not finish".into()
+                v.title = match (state, job.map(job_error_code).as_deref()) {
+                    ("cancelled", Some("end_unconfirmed")) => "The sign-in was closed here".into(),
+                    ("cancelled", _) => "Sign-in cancelled".into(),
+                    _ => "The sign-in did not finish".into(),
                 };
-                v.error = if state == "cancelled" {
+                let said = job.map(job_error_text).unwrap_or_default();
+                v.error = if !said.is_empty() {
+                    said
+                } else if state == "cancelled" {
                     "Nothing was saved.".into()
                 } else {
-                    job.map(job_error_text).unwrap_or_default()
+                    String::new()
                 };
                 v.actions = vec![
                     styled(btn("flow-retry", provider, "Start again"), "primary"),
@@ -440,7 +466,10 @@ pub fn flow_view(
                 v.body = if job.map(|job| text(job, "kind")) == Some("supervised-cli") {
                     "Open the sign-in page the CLI prepared, choose the account, then paste the code Google shows.".into()
                 } else if again {
-                    "Open the verification page and enter the code. The profile and its history stay as they are.".into()
+                    format!(
+                        "{}Open the verification page and enter the code. The profile and its history stay as they are.",
+                        home_sentence(f)
+                    )
                 } else {
                     format!(
                         "Open the verification page, sign in to the account you want as {who}, and enter this code."
@@ -1173,6 +1202,35 @@ const REFUSAL_LINE: &[(&str, &str)] = &[
     ),
 ];
 
+pub fn home_line(row_id: &str, account: &Value) -> Line {
+    let Some(home) = account.get("otherHome").filter(|home| home.is_object()) else {
+        return Line::default();
+    };
+    let whose = if text(home, "kind") == "terminal" {
+        "The terminal's Codex"
+    } else {
+        "T3's Codex"
+    };
+    let computer = super::rows::host_label(account);
+    let key = text(home, "key");
+    Line {
+        shown: !key.is_empty(),
+        kind: "confirm".into(),
+        icon: "login".into(),
+        lead: format!("{whose} on {computer} is signed out."),
+        text: String::new(),
+        actions: if key.is_empty() {
+            Vec::new()
+        } else {
+            vec![btn(
+                "signin-there",
+                &format!("{row_id}\n{key}"),
+                "Sign in there",
+            )]
+        },
+    }
+}
+
 pub fn line_view(row_id: &str, label: &str, l: Option<&Value>, restore: bool) -> Line {
     let Some(l) = l.filter(|l| l.is_object()) else {
         return Line::default();
@@ -1386,6 +1444,69 @@ pub fn trash_rows(entries: &[Value], ctx: &Ctx, clock: &Clock) -> Vec<TrashRow> 
 mod tests {
     use super::*;
     use serde_json::json;
+
+    fn signed_out_home(kind: &str) -> serde_json::Value {
+        json!({
+            "id": "codex:work",
+            "provider": "codex",
+            "label": "work@example.invalid",
+            "email": "work@example.invalid",
+            "platform": "ubuntu",
+            "hostLabel": "Ubuntu VM",
+            "status": "ok",
+            "windows": [],
+            "otherHome": {"key": "a".repeat(64), "kind": kind},
+        })
+    }
+
+    #[test]
+    fn a_signed_out_terminal_names_the_terminal_and_offers_its_own_button() {
+        let line = home_line("codex:work", &signed_out_home("terminal"));
+        assert!(line.shown);
+        assert_eq!(
+            line.lead,
+            "The terminal's Codex on Ubuntu VM is signed out."
+        );
+        assert_eq!(line.text, "");
+        assert_eq!(line.actions.len(), 1);
+        assert_eq!(line.actions[0].label, "Sign in there");
+        assert_eq!(line.actions[0].act, "signin-there");
+        assert_eq!(
+            line.actions[0].value,
+            format!("codex:work\n{}", "a".repeat(64))
+        );
+    }
+
+    #[test]
+    fn a_signed_out_instance_folder_names_t3() {
+        let line = home_line("codex:work", &signed_out_home("t3"));
+        assert_eq!(line.lead, "T3's Codex on Ubuntu VM is signed out.");
+    }
+
+    #[test]
+    fn a_row_with_no_second_home_has_no_line() {
+        let mut account = signed_out_home("terminal");
+        account.as_object_mut().unwrap().remove("otherHome");
+        assert!(!home_line("codex:work", &account).shown);
+    }
+
+    #[test]
+    fn the_panel_says_which_codex_the_sign_in_is_for() {
+        let flow = json!({"type":"job-again","step":"starting","serial": 1,
+            "home": "terminal", "computer": "Ubuntu VM", "email": "work@example.invalid"});
+        let shown = flow_view(
+            "codex",
+            Some(&flow),
+            &ctx(),
+            &clock(1_763_121_600_000.0),
+            "",
+            &Value::Null,
+        );
+        assert_eq!(
+            shown.waiting,
+            "Starting the sign-in for the terminal's Codex on Ubuntu VM"
+        );
+    }
 
     fn stub_parse(value: &str) -> Option<f64> {
         match value {
@@ -1875,6 +1996,36 @@ mod tests {
         );
     }
 
+    fn r3_what_the_panel_says(state: &str) -> String {
+        let shown = json!({"type":"job-add","step":"job","serial":3,"job":{
+            "id":"j1","kind":"device-code","state":state,"provider":"codex",
+            "error":{"code":"end_unconfirmed",
+                "message":"AAC can't tell whether it still runs; it was not ended."}}});
+        flow_view(
+            "codex",
+            Some(&shown),
+            &ctx(),
+            &clock(1_763_121_600_000.0),
+            "",
+            &Value::Null,
+        )
+        .error
+    }
+
+    #[test]
+    fn r3_s4_fault_the_panel_says_a_record_was_closed_and_not_ended() {
+        let said = r3_what_the_panel_says("cancelled");
+        assert!(
+            said.contains("it was not ended"),
+            "R3 S4: the agent closes such a record as cancelled, and the panel says {said:?}"
+        );
+    }
+
+    #[test]
+    fn r3_s4_neighbour_the_same_words_on_a_failed_sign_in_are_shown() {
+        assert!(r3_what_the_panel_says("failed").contains("it was not ended"));
+    }
+
     #[test]
     fn a_sign_in_on_another_computer_says_what_stopped_it_in_the_servers_words() {
         for code in [
@@ -1889,6 +2040,7 @@ mod tests {
             "agy_logins_unreadable",
             "saved_copy_not_updated",
             "live_login_not_updated",
+            "end_unconfirmed",
             "sign_in_unconfirmed",
         ] {
             let job = json!({"provider":"codex","state":"failed",

@@ -536,7 +536,7 @@ public static class Formatting
         if (account.Provider == "antigravity" && window.Key == "api_credits") return true;
         if (account.Provider == "antigravity" && !window.Key.StartsWith("cli-", StringComparison.Ordinal))
         {
-            bool antigravityPool = window.Key != "session_reset_allowance" && !IsMoney(window);
+            bool antigravityPool = window.Key != "session_reset_allowance" && (!IsMoney(window) || window.Unit == "resets");
             if (!(account.UsesAgyQuota && (IsAgyQuotaKey(window.Key) || antigravityPool))) return false;
         }
         var key = Normalize(window.Key); var label = Normalize(window.Label);
