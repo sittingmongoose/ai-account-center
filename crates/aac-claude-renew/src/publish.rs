@@ -54,6 +54,8 @@ pub fn document(cfg: &Config, st: &State, runner: &str, now: i64) -> Value {
                 "signInEndsAt": t(p.ends_at),
                 "logoutAt": t(p.ends_at),
                 "renewFrom": t(p.ends_at.map(|e| e - within)),
+                "usesSettingsToken": p.settings_token,
+                "savedLoginEndsAt": t(p.saved_login_ends_at),
                 "autoRenew": !skip.contains(key.as_str())
                     && renewed.as_ref().is_none_or(|keys| keys.contains(key)),
                 "lastRenewAt": t(p.last_renew_at),
@@ -146,13 +148,18 @@ pub fn markdown(doc: &Value, now: i64) -> String {
     }
     out.push_str("| Computer | Profile | Account | State | Ends | Last result |\n| --- | --- | --- | --- | --- | --- |\n");
     for r in doc["signIns"].as_array().into_iter().flatten() {
+        let ends = if r["usesSettingsToken"] == json!(true) && r["signInEndsAt"].is_null() {
+            "the token in the settings file, end not read on this computer".to_string()
+        } else {
+            when(&r["signInEndsAt"], now)
+        };
         out.push_str(&format!(
             "| {} | {} | {} | {} | {} | {} |\n",
             r["host"].as_str().unwrap_or(""),
             r["profile"].as_str().unwrap_or(""),
             r["email"].as_str().unwrap_or(""),
             r["state"].as_str().unwrap_or(""),
-            when(&r["signInEndsAt"], now),
+            ends,
             r["lastResult"].as_str().unwrap_or("")
         ));
     }
@@ -328,6 +335,41 @@ mod tests {
         .expect("json");
         assert_eq!(back, doc);
     }
+    #[test]
+    fn a_settings_token_is_published_as_the_sign_in_and_the_saved_login_as_unused() {
+        let cfg = Config::parse(
+            r#"{"hosts":[{"name":"mac","os":"mac","ssh":"m"}],"publishDir":"/snapshot"}"#,
+        )
+        .expect("cfg");
+        let now = 1_800_000_000_000;
+        let saved_login = now - 5 * 24 * HOUR_MS;
+        let mut st = State::default();
+        st.profiles.insert(
+            "ubuntu/default".into(),
+            ProfileState {
+                state: Some("no_end_date".into()),
+                settings_token: true,
+                saved_login_ends_at: Some(saved_login),
+                ..Default::default()
+            },
+        );
+        let rows = document(&cfg, &st, "server", now)["signIns"].clone();
+        let row = &rows.as_array().expect("rows")[0];
+        assert_eq!(row["usesSettingsToken"], true, "{row}");
+        assert_eq!(
+            row["signInEndsAt"],
+            Value::Null,
+            "the token has no end in the files"
+        );
+        assert_eq!(row["logoutAt"], Value::Null, "{row}");
+        assert_eq!(row["savedLoginEndsAt"], iso(saved_login), "{row}");
+        let md = markdown(&document(&cfg, &st, "server", now), now);
+        assert!(
+            md.contains("| the token in the settings file, end not read on this computer |"),
+            "{md}"
+        );
+    }
+
     #[test]
     fn the_published_document_carries_the_switch() {
         let mut cfg = Config::parse(

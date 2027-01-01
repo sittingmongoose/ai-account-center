@@ -29,6 +29,22 @@ impl SignIn {
     }
 }
 
+/// What a profile's files say about the sign-in Claude Code uses there.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SignInRead {
+    /// The sign-in's state.
+    pub state: SignIn,
+    /// The account email, when the sign-in names one.
+    pub email: Option<String>,
+    /// When the sign-in ends (ms).
+    pub ends_at: Option<i64>,
+    /// Whether the token in the profile's `settings.json` is the sign-in in use.
+    pub settings_token: bool,
+    /// When the saved login ends (ms), when a token in the settings file is what runs and a
+    /// saved login still sits beside it.
+    pub saved_login_ends_at: Option<i64>,
+}
+
 /// One reading of one profile on one computer.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Reading {
@@ -46,6 +62,11 @@ pub struct Reading {
     pub state: SignIn,
     /// When the sign-in ends (ms).
     pub ends_at: Option<i64>,
+    /// Whether the token in the profile's `settings.json` is the sign-in in use.
+    pub settings_token: bool,
+    /// When the saved login ends (ms), when a token in the settings file is what runs and a
+    /// saved login still sits beside it.
+    pub saved_login_ends_at: Option<i64>,
 }
 
 impl Reading {
@@ -216,6 +237,8 @@ mod tests {
             email: Some("a@b.com".into()),
             state,
             ends_at: ends_in_hours.map(|h| NOW + h * HOUR_MS),
+            settings_token: false,
+            saved_login_ends_at: None,
         }
     }
 

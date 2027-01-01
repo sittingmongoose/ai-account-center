@@ -187,6 +187,8 @@ fn row(raw: &Value) -> Option<Value> {
         "state": state,
         "signInEndsAt": time(member(raw, "signInEndsAt")).map(Value::String).unwrap_or(Value::Null),
         "logoutAt": time(member(raw, "logoutAt")).map(Value::String).unwrap_or(Value::Null),
+        "usesSettingsToken": member(raw, "usesSettingsToken") == &json!(true),
+        "savedLoginEndsAt": time(member(raw, "savedLoginEndsAt")).map(Value::String).unwrap_or(Value::Null),
         "renewFrom": time(member(raw, "renewFrom")).map(Value::String).unwrap_or(Value::Null),
         "autoRenew": member(raw, "autoRenew") != &json!(false),
         "lastRenewAt": time(member(raw, "lastRenewAt")).map(Value::String).unwrap_or(Value::Null),
@@ -352,6 +354,39 @@ mod tests {
         assert_eq!(parsed["needsYou"][0]["email"], json!("a@example.com"));
         assert_eq!(parsed["signIns"][0]["reverts"], json!(2));
         assert_eq!(parsed["signIns"][0]["autoRenew"], json!(true));
+    }
+
+    #[test]
+    fn signin_rows_carry_a_settings_token_and_the_saved_login_it_leaves_unused() {
+        let text = json!({
+            "version": 1, "runner": "server", "runnerVersion": "2.0.0",
+            "generatedAt": "2026-10-15T11:50:00.000Z",
+            "signIns": [{"host": "ubuntu", "profile": "default", "state": "no_end_date",
+                         "signInEndsAt": null, "usesSettingsToken": true,
+                         "savedLoginEndsAt": "2026-10-10T00:00:00Z"}]
+        })
+        .to_string();
+        let parsed = parse_claude_sign_in_renewal(&text, NOW).expect("parse");
+        assert_eq!(parsed["signIns"][0]["usesSettingsToken"], json!(true));
+        assert_eq!(
+            parsed["signIns"][0]["savedLoginEndsAt"],
+            json!("2026-10-10T00:00:00Z")
+        );
+        assert_eq!(parsed["signIns"][0]["signInEndsAt"], Value::Null);
+        let older = json!({
+            "version": 1, "runner": "server", "runnerVersion": "1.0.0",
+            "generatedAt": "2026-10-15T11:50:00.000Z",
+            "signIns": [{"host": "mac", "profile": "party", "state": "ok",
+                         "signInEndsAt": "2026-11-12T12:00:00Z"}]
+        })
+        .to_string();
+        let parsed = parse_claude_sign_in_renewal(&older, NOW).expect("parse");
+        assert_eq!(parsed["signIns"][0]["usesSettingsToken"], json!(false));
+        assert_eq!(parsed["signIns"][0]["savedLoginEndsAt"], Value::Null);
+        assert_eq!(
+            parsed["signIns"][0]["signInEndsAt"],
+            json!("2026-11-12T12:00:00Z")
+        );
     }
 
     #[test]

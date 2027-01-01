@@ -2048,7 +2048,14 @@ def cmd_signins(args):
         if args.account and args.account.lower() not in (row.get("email") or "").lower():
             continue
         end = parse_time(row.get("signInEndsAt"))
-        ends = ("ends %s" % clock(row["signInEndsAt"], now)) if end else "end not reported"
+        if row.get("usesSettingsToken") is True:
+            token = ("the token in the settings file ends %s" % clock(row["signInEndsAt"], now)) if end \
+                else "the token in the settings file, end not read on this computer"
+            saved = parse_time(row.get("savedLoginEndsAt"))
+            ends = ("%s; the saved login ends %s, unused" % (token, clock(row["savedLoginEndsAt"], now))) \
+                if saved else token
+        else:
+            ends = ("ends %s" % clock(row["signInEndsAt"], now)) if end else "end not reported"
         last = row.get("lastResult")
         print("  %-8s %-11s %-30s %-11s %s%s" % (
             HOSTS.get(row.get("host"), row.get("host")), row.get("profile"), row.get("email") or "?",

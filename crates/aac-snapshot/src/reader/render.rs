@@ -558,7 +558,23 @@ pub(super) fn signins(v: &Value, o: &Options, now: i64, labels: &Value) -> Strin
         {
             continue;
         }
-        let ends = if time(r, "signInEndsAt").is_some() {
+        let ends = if js::truthy(&r["usesSettingsToken"]) {
+            let token = if time(r, "signInEndsAt").is_some() {
+                format!(
+                    "the token in the settings file ends {}",
+                    clock(&r["signInEndsAt"], now)
+                )
+            } else {
+                "the token in the settings file, end not read on this computer".to_string()
+            };
+            match time(r, "savedLoginEndsAt") {
+                Some(_) => format!(
+                    "{token}; the saved login ends {}, unused",
+                    clock(&r["savedLoginEndsAt"], now)
+                ),
+                None => token,
+            }
+        } else if time(r, "signInEndsAt").is_some() {
             format!("ends {}", clock(&r["signInEndsAt"], now))
         } else {
             "end not reported".into()

@@ -81,6 +81,8 @@ fn remember(st: &mut State, reading: &Reading, now: i64) {
     p.dir = Some(reading.dir.clone());
     p.default = reading.default;
     p.ends_at = reading.ends_at;
+    p.settings_token = reading.settings_token;
+    p.saved_login_ends_at = reading.saved_login_ends_at;
     p.read_at = Some(now);
 }
 

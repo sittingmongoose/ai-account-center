@@ -780,9 +780,21 @@ fn profile(
     match inspect_settings(&dir, home, ccs) {
         aac_files::claude_settings::Inspection::Token(fingerprint) => {
             row["staticToken"] = json!(fingerprint);
+            row["state"] = "ok".into();
+            row["accessExpiresAt"] = Value::Null;
+            row["refreshExpiresAt"] = Value::Null;
+            row["loggedOutAt"] = Value::Null;
+            if let Some(fields) = row.as_object_mut() {
+                fields.remove("error");
+            }
         }
         aac_files::claude_settings::Inspection::Unsafe(_) => {
             row["settingsWarning"] = aac_files::claude_settings::UNSAFE_ERROR.into();
+            row["state"] = "unavailable".into();
+            row["accessExpiresAt"] = Value::Null;
+            row["refreshExpiresAt"] = Value::Null;
+            row["loggedOutAt"] = Value::Null;
+            row["error"] = aac_files::claude_settings::UNSAFE_ERROR.into();
         }
         aac_files::claude_settings::Inspection::Absent
         | aac_files::claude_settings::Inspection::NoToken => {}

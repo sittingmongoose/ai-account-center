@@ -34,6 +34,9 @@ for args in [('history',),('history','--json'),('history','--provider','openai')
 for args in [('signins',),('signins','--json'),('signins','--account','nobody')]:
     signins={'version':1,'runner':'ubuntu','generatedAt':'2027-01-15T06:00:00Z','staleAfterSeconds':3600,'renewWithinHours':12,'needsYou':[{'how':'Sign in once'}],'signIns':[{'host':'ubuntu','profile':'work','email':'test@example.invalid','state':'ok','signInEndsAt':'2027-01-16T08:00:00Z','lastResult':'renewed_ok'}]}
     case(base,args,signins=signins)
+signins={'version':1,'runner':'ubuntu','generatedAt':'2027-01-15T06:00:00Z','staleAfterSeconds':3600,'renewWithinHours':12,'needsYou':[],'enabled':True,'signIns':[{'host':'ubuntu','profile':'default','email':None,'state':'no_end_date','signInEndsAt':None,'usesSettingsToken':True,'savedLoginEndsAt':'2027-01-14T00:00:00Z'},{'host':'mac','profile':'party','email':'test@example.invalid','state':'no_end_date','signInEndsAt':None,'usesSettingsToken':True},{'host':'nas1','profile':'me','email':'test@example.invalid','state':'ok','signInEndsAt':'2027-11-29T00:00:00Z','usesSettingsToken':True},{'host':'odroid','profile':'gmail','email':'test@example.invalid','state':'ok','signInEndsAt':'2027-01-16T08:00:00Z'}]}
+for args in [('signins',),('signins','--json'),('signins','--account','nobody')]:
+    case(base,args,signins=signins)
 for enabled,generated in [(False,'2027-01-15T06:00:00Z'),(False,'2027-01-15T07:59:00Z'),(True,'2027-01-15T06:00:00Z'),(None,'2027-01-15T06:00:00Z')]:
     signins={'version':1,'runner':'ubuntu','generatedAt':generated,'staleAfterSeconds':3600,'renewWithinHours':12,'needsYou':[],'signIns':[{'host':'ubuntu','profile':'default','email':'test@example.invalid','state':'ok','signInEndsAt':'2027-11-29T00:00:00Z'}]}
     if enabled is not None:

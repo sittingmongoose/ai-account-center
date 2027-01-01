@@ -206,11 +206,37 @@ async fn signin_reports_a_static_token_fingerprint_and_never_the_token() {
         .iter()
         .find(|row| row["name"] == "party")
         .expect("party row");
-    assert_eq!(row["state"], "unavailable");
-    assert_eq!(row["error"], "credentials file missing or unreadable");
+    assert_eq!(
+        row["state"], "ok",
+        "the token in the settings file is the sign-in"
+    );
+    assert!(row.get("error").is_none(), "{row}");
     assert_eq!(
         row["staticToken"], "sha256:b5d781900a1859d1",
         "the dashboard's fingerprint of the delivered token"
+    );
+    write_owner_only(
+        &dir.join(".credentials.json"),
+        r#"{"claudeAiOauth":{"accessToken":"","refreshToken":""}}"#,
+    );
+    let mut output = Vec::new();
+    aac_agent::run(tokio::io::BufReader::new(payload.as_bytes()), &mut output)
+        .await
+        .unwrap();
+    let event: serde_json::Value = serde_json::from_slice(&output).unwrap();
+    let cleared = event["value"]["profiles"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["name"] == "party")
+        .expect("party row");
+    assert_eq!(
+        cleared["state"], "ok",
+        "a cleared saved login is not a sign-out while the token is there: {cleared}"
+    );
+    assert_eq!(
+        cleared["staticToken"], "sha256:b5d781900a1859d1",
+        "the token stays said where it was seen: {cleared}"
     );
     let plain = home.path().join(".claude-t3/me");
     std::fs::create_dir_all(&plain).unwrap();
@@ -354,7 +380,7 @@ async fn f2_signin_refuses_loose_or_linked_settings_json_and_reports_attention()
             .unwrap_or_else(|| panic!("missing {name}"));
         assert_eq!(row["state"], "unavailable", "{name}: {row}");
         assert_eq!(
-            row["error"], "credentials file missing or unreadable",
+            row["error"], "settings file is not private",
             "{name}: {row}"
         );
         assert_eq!(
@@ -368,16 +394,23 @@ async fn f2_signin_refuses_loose_or_linked_settings_json_and_reports_attention()
         .iter()
         .find(|row| row["name"] == "loose-live")
         .expect("loose-live row");
-    assert_eq!(loose_live_row["state"], "ok", "{loose_live_row}");
+    assert_eq!(
+        loose_live_row["state"], "unavailable",
+        "a settings file others can read is not readable, never a sign-out: {loose_live_row}"
+    );
     assert!(
-        loose_live_row["accessExpiresAt"].is_string(),
+        loose_live_row["accessExpiresAt"].is_null(),
         "{loose_live_row}"
     );
     assert!(
-        loose_live_row["refreshExpiresAt"].is_string(),
+        loose_live_row["refreshExpiresAt"].is_null(),
         "{loose_live_row}"
     );
-    assert!(loose_live_row.get("error").is_none(), "{loose_live_row}");
+    assert!(loose_live_row["loggedOutAt"].is_null(), "{loose_live_row}");
+    assert_eq!(
+        loose_live_row["error"], "settings file is not private",
+        "{loose_live_row}"
+    );
     assert_eq!(
         loose_live_row["settingsWarning"], "settings file is not private",
         "{loose_live_row}"

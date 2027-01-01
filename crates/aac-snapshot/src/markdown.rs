@@ -429,6 +429,7 @@ fn render_sign_in_markdown(profiles: &[Value], now: i64) -> Vec<String> {
         if let Some(warning) = member(row, "settingsWarning")
             .as_str()
             .filter(|warning| !warning.is_empty())
+            .filter(|warning| member(row, "error").as_str() != Some(*warning))
         {
             tail.push_str(&format!(" ({warning})"));
         }

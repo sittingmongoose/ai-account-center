@@ -94,10 +94,9 @@ const CLI_LOGGED_OUT: &str = r#"{"loggedIn":false,"authMethod":"none","apiProvid
 const CLI_TOKEN_ONLY: &str = r#"{"loggedIn":true,"authMethod":"oauth_token","apiProvider":"firstParty","analyticsDisabled":false,"loginExpiresAt":null}"#;
 
 fn same_as_cli(native: Profile, cli: &str) {
-    let (state, email, ends) = status_reading(cli);
     assert_eq!(
         native,
-        Profile::Read(state, email, ends),
+        Profile::Read(status_reading(cli)),
         "cli answer {cli}"
     );
 }
@@ -115,7 +114,13 @@ fn every_fixture_state_reads_as_the_cli_reports_it() {
     let got = read.read_profile(&dir, false, NOW);
     assert_eq!(
         got,
-        Profile::Read(SignIn::Ok, Some("p@x.party".into()), Some(END))
+        Profile::Read(SignInRead {
+            state: SignIn::Ok,
+            email: Some("p@x.party".into()),
+            ends_at: Some(END),
+            settings_token: false,
+            saved_login_ends_at: None,
+        })
     );
     same_as_cli(got, &cli_claude_ai("P@X.party", Some(END)));
 
@@ -192,6 +197,41 @@ fn every_fixture_state_reads_as_the_cli_reports_it() {
     same_as_cli(
         read.read_profile(&dir, false, NOW),
         &cli_claude_ai("p2@x.party", Some(END)),
+    );
+}
+
+#[test]
+fn a_settings_token_is_the_sign_in_and_the_saved_login_beside_it_is_unused() {
+    let home = Home::new();
+    let read = home.read();
+    let dir = home.profile("tokentest", "{}");
+    home.write(
+        ".claude-t3/tokentest/settings.json",
+        r#"{"env":{"CLAUDE_CODE_OAUTH_TOKEN":"fake-token-value"}}"#,
+    );
+    home.write(".claude-t3/tokentest/remote-settings.json", "{}");
+    let token = Profile::Read(SignInRead {
+        state: SignIn::NoEndDate,
+        email: None,
+        ends_at: None,
+        settings_token: true,
+        saved_login_ends_at: None,
+    });
+    assert_eq!(read.read_profile(&dir, false, NOW), token);
+    home.write(
+        ".claude-t3/tokentest/.credentials.json",
+        &creds(NOW + 8 * 3_600_000, Some(END), true),
+    );
+    assert_eq!(
+        read.read_profile(&dir, false, NOW),
+        Profile::Read(SignInRead {
+            state: SignIn::NoEndDate,
+            email: None,
+            ends_at: None,
+            settings_token: true,
+            saved_login_ends_at: Some(END),
+        }),
+        "the token is the sign-in; the saved login's end is kept apart from it"
     );
 }
 

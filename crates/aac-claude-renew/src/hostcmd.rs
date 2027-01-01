@@ -6,7 +6,7 @@
 //! terminal is needed; the link it prints and the code it reads stay in memory.
 
 use crate::config::{Host, Os};
-use crate::plan::{Reading, SignIn};
+use crate::plan::{Reading, SignIn, SignInRead};
 use crate::remote::{Script, sh_quote};
 
 /// A config folder path that is safe inside a `cmd` line or an `sh` word.
@@ -305,23 +305,38 @@ pub fn clean_email(raw: &str) -> Option<String> {
 }
 
 /// Turns one `claude auth status --json` answer into a state, email and end.
-pub fn status_reading(json: &str) -> (SignIn, Option<String>, Option<i64>) {
+pub fn status_reading(json: &str) -> SignInRead {
     let Ok(value) = serde_json::from_str::<serde_json::Value>(json) else {
-        return (SignIn::NotSignedIn, None, None);
+        return not_signed_in();
     };
     let email = value["email"].as_str().and_then(clean_email);
     let ends = value["loginExpiresAt"].as_str().and_then(parse_iso_ms);
     let logged_in = value["loggedIn"].as_bool() == Some(true);
-    let claude_ai = value["authMethod"]
-        .as_str()
-        .is_none_or(|m| m == "claude.ai");
+    let method = value["authMethod"].as_str();
+    let claude_ai = method.is_none_or(|m| m == "claude.ai");
     let state = match (logged_in, claude_ai, ends) {
         (true, true, Some(_)) => SignIn::Ok,
         (true, _, _) => SignIn::NoEndDate,
         (false, _, _) if email.is_some() => SignIn::LoggedOut,
         (false, _, _) => SignIn::NotSignedIn,
     };
-    (state, email, ends)
+    SignInRead {
+        state,
+        email,
+        ends_at: ends,
+        settings_token: logged_in && method == Some("oauth_token"),
+        saved_login_ends_at: None,
+    }
+}
+
+fn not_signed_in() -> SignInRead {
+    SignInRead {
+        state: SignIn::NotSignedIn,
+        email: None,
+        ends_at: None,
+        settings_token: false,
+        saved_login_ends_at: None,
+    }
 }
 
 /// Parses a scan's output for one computer. A default folder that was never signed in is left
@@ -349,8 +364,8 @@ pub fn parse_scan(host: &str, stdout: &str) -> Scan {
             continue;
         }
         let default = default == "1";
-        let (state, email, ends_at) = status_reading(json.unwrap_or(""));
-        if default && state == SignIn::NotSignedIn {
+        let read = status_reading(json.unwrap_or(""));
+        if default && read.state == SignIn::NotSignedIn {
             continue;
         }
         scan.readings.push(Reading {
@@ -358,9 +373,11 @@ pub fn parse_scan(host: &str, stdout: &str) -> Scan {
             profile: name.to_owned(),
             dir: dir.to_owned(),
             default,
-            email,
-            state,
-            ends_at,
+            email: read.email,
+            state: read.state,
+            ends_at: read.ends_at,
+            settings_token: read.settings_token,
+            saved_login_ends_at: read.saved_login_ends_at,
         });
     }
     scan
@@ -413,23 +430,23 @@ mod tests {
     #[test]
     fn status_answers_map_to_states() {
         let ok = r#"{"loggedIn":true,"authMethod":"claude.ai","loginExpiresAt":"2026-12-01T18:00:59.507Z","email":"A@B.com"}"#;
-        let (state, email, ends) = status_reading(ok);
-        assert_eq!(state, SignIn::Ok);
-        assert_eq!(email.as_deref(), Some("a@b.com"));
-        assert_eq!(ends, parse_iso_ms("2026-12-01T18:00:59.507Z"));
+        let read = status_reading(ok);
+        assert_eq!(read.state, SignIn::Ok);
+        assert_eq!(read.email.as_deref(), Some("a@b.com"));
+        assert_eq!(read.ends_at, parse_iso_ms("2026-12-01T18:00:59.507Z"));
+        assert!(!read.settings_token);
         assert_eq!(
-            status_reading(r#"{"loggedIn":false,"email":"a@b.com"}"#).0,
+            status_reading(r#"{"loggedIn":false,"email":"a@b.com"}"#).state,
             SignIn::LoggedOut
         );
         assert_eq!(
-            status_reading(r#"{"loggedIn":false}"#).0,
+            status_reading(r#"{"loggedIn":false}"#).state,
             SignIn::NotSignedIn
         );
-        assert_eq!(
-            status_reading(r#"{"loggedIn":true,"authMethod":"oauth_token"}"#).0,
-            SignIn::NoEndDate
-        );
-        assert_eq!(status_reading("").0, SignIn::NotSignedIn);
+        let token = status_reading(r#"{"loggedIn":true,"authMethod":"oauth_token"}"#);
+        assert_eq!(token.state, SignIn::NoEndDate);
+        assert!(token.settings_token, "the CLI names a token sign-in");
+        assert_eq!(status_reading("").state, SignIn::NotSignedIn);
     }
 
     #[test]

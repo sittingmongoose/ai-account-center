@@ -254,3 +254,28 @@ fn only_a_projected_static_token_reads_as_one_and_its_end_and_settings_warning_s
         assert!(markdown.lines().any(|l| l == line), "{line}\n{markdown}");
     }
 }
+
+#[test]
+fn a_settings_file_that_is_not_private_reads_as_not_readable_said_once() {
+    let now = aac_snapshot::js::date_parse_str("2027-01-15T08:00:00Z").expect("clock");
+    let snapshot = serde_json::json!({
+        "version": 1, "generatedAt": "2027-01-15T08:00:00.000Z", "refreshSeconds": 60,
+        "staleAfterSeconds": 300, "accounts": [],
+        "signIn": [
+            {"name": "default", "provider": "claude", "platform": "windows", "machine": "windows",
+             "state": "unavailable", "fixCommand": "claude /login",
+             "error": "settings file is not private",
+             "settingsWarning": "settings file is not private"},
+            {"name": "jmtashjian", "provider": "claude", "platform": "windows", "machine": "windows",
+             "state": "ok", "fixCommand": "",
+             "staticToken": "sha256:b5d781900a1859d1", "account": "jmtashjian", "renewedBy": "none"}
+        ]
+    });
+    let markdown = render_snapshot_markdown(&snapshot, now);
+    for line in [
+        "- **claude · windows/default**: not readable on this machine. (settings file is not private)",
+        "- **claude · windows/jmtashjian**: static token for jmtashjian, renewed by: none needed.",
+    ] {
+        assert!(markdown.lines().any(|l| l == line), "{line}\n{markdown}");
+    }
+}

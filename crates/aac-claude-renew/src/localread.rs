@@ -31,7 +31,7 @@
 
 use crate::config::{Host, Os};
 use crate::hostcmd::{Scan, clean_email, safe_claude, safe_dir};
-use crate::plan::{Reading, SignIn};
+use crate::plan::{Reading, SignIn, SignInRead};
 use serde::Deserialize;
 use serde::de::IgnoredAny;
 use std::ffi::OsString;
@@ -79,7 +79,7 @@ pub enum Native {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Profile {
     /// The state, email and end `claude auth status --json` reports for these files.
-    Read(SignIn, Option<String>, Option<i64>),
+    Read(SignInRead),
     /// The files cannot settle it; the word says why.
     Cli(&'static str),
 }
@@ -197,11 +197,11 @@ impl LocalRead {
             if !crate::config::safe_name(&name) || !safe_dir(&dir) {
                 continue;
             }
-            let (state, email, ends_at) = match self.read_profile(Path::new(&dir), default, now) {
-                Profile::Read(state, email, ends) => (state, email, ends),
+            let read = match self.read_profile(Path::new(&dir), default, now) {
+                Profile::Read(read) => read,
                 Profile::Cli(why) => return Native::Cli(why),
             };
-            if default && state == SignIn::NotSignedIn {
+            if default && read.state == SignIn::NotSignedIn {
                 continue;
             }
             scan.readings.push(Reading {
@@ -209,9 +209,11 @@ impl LocalRead {
                 profile: name,
                 dir,
                 default,
-                email,
-                state,
-                ends_at,
+                email: read.email,
+                state: read.state,
+                ends_at: read.ends_at,
+                settings_token: read.settings_token,
+                saved_login_ends_at: read.saved_login_ends_at,
             });
         }
         Native::Scan(scan)
@@ -244,7 +246,13 @@ impl LocalRead {
             }
         }
         if user == Settings::TokenOnly {
-            return Profile::Read(SignIn::NoEndDate, None, None);
+            return Profile::Read(SignInRead {
+                state: SignIn::NoEndDate,
+                email: None,
+                ends_at: None,
+                settings_token: true,
+                saved_login_ends_at: saved_login_end(&dir, now),
+            });
         }
         let creds_path = dir.join(".credentials.json");
         match std::fs::symlink_metadata(&creds_path) {
@@ -260,11 +268,11 @@ impl LocalRead {
             Err(Unread::Damaged) => return Profile::Cli("credentials_damaged"),
         };
         let Some(oauth) = creds.oauth else {
-            return Profile::Read(SignIn::NotSignedIn, None, None);
+            return Profile::Read(no_sign_in());
         };
         match oauth.access {
             Presence::Absent | Presence::Empty => {
-                return Profile::Read(SignIn::NotSignedIn, None, None);
+                return Profile::Read(no_sign_in());
             }
             Presence::Other => return Profile::Cli("credentials_shape"),
             Presence::Set => {}
@@ -290,8 +298,20 @@ impl LocalRead {
         };
         match ends {
             Some(end) if end <= now => Profile::Cli("sign_in_ended"),
-            Some(end) => Profile::Read(SignIn::Ok, email, Some(end)),
-            None => Profile::Read(SignIn::NoEndDate, email, None),
+            Some(end) => Profile::Read(SignInRead {
+                state: SignIn::Ok,
+                email,
+                ends_at: Some(end),
+                settings_token: false,
+                saved_login_ends_at: None,
+            }),
+            None => Profile::Read(SignInRead {
+                state: SignIn::NoEndDate,
+                email,
+                ends_at: None,
+                settings_token: false,
+                saved_login_ends_at: None,
+            }),
         }
     }
 
@@ -325,6 +345,21 @@ impl LocalRead {
 }
 
 const INFERENCE: &str = "user:inference";
+
+fn no_sign_in() -> SignInRead {
+    SignInRead {
+        state: SignIn::NotSignedIn,
+        email: None,
+        ends_at: None,
+        settings_token: false,
+        saved_login_ends_at: None,
+    }
+}
+
+fn saved_login_end(dir: &Path, now: i64) -> Option<i64> {
+    let creds: Credentials = read_json(&dir.join(".credentials.json")).ok()?;
+    login_end(&creds.oauth?, now)
+}
 
 fn login_end(oauth: &Oauth, now: i64) -> Option<i64> {
     let end = oauth.ends_at.as_ref()?.as_f64()?;

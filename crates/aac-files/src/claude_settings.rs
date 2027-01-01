@@ -582,6 +582,21 @@ mod tests {
     }
 
     #[test]
+    fn a_settings_file_aac_wrote_is_private_to_this_reader() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let home = crate::path::node::absolute(dir.path()).expect("absolute tempdir");
+        let profile = home.join(".claude-t3").join("me");
+        fs::create_dir_all(&profile)?;
+        write_token(&home, &profile, TOKEN, |_| Ok(())).expect("write token");
+        assert_eq!(
+            inspect(&home, &profile),
+            Inspection::Token(credential::fingerprint(TOKEN)),
+            "AAC's own write installs a private ACL, so a loose settings file came from another writer"
+        );
+        Ok(())
+    }
+
+    #[test]
     fn r71_l3_a_windows_failed_stage_write_leaves_no_tmp() {
         let dir = tempfile::tempdir().expect("tempdir");
         let profile = fs::canonicalize(dir.path()).expect("canonicalize");

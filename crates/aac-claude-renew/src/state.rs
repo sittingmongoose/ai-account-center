@@ -23,6 +23,10 @@ pub struct ProfileState {
     pub default: bool,
     /// The sign-in end at the last reading (ms).
     pub ends_at: Option<i64>,
+    /// Whether the token in the profile's `settings.json` is the sign-in in use.
+    pub settings_token: bool,
+    /// The saved login's end at the last reading, when a settings token is what runs (ms).
+    pub saved_login_ends_at: Option<i64>,
     /// When it was last read (ms).
     pub read_at: Option<i64>,
     /// When it was last renewed (ms).
