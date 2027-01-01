@@ -7322,7 +7322,6 @@ except BaseException as error:
             }
         }
         let mut found: Vec<String> = rules_targets(&home)
-            .expect("rule targets")
             .0
             .into_iter()
             .map(|(_, path, _, _)| {
