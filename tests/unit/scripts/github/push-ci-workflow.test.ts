@@ -1725,7 +1725,11 @@ describe('the commands each job runs', () => {
       'cargo build --locked -p aac-xtask',
       `cargo test --locked -p aac-store ${testPrograms} --no-fail-fast`,
     ],
-    'windows-agent-tests': [...appUpdates, 'cargo test --locked -p aac-files -p aac-store --doc --no-fail-fast'],
+    'windows-agent-tests': [
+      ...appUpdates,
+      'cargo test --locked -p aac-files -p aac-store --doc --no-fail-fast',
+      'cargo test --locked -p aac-snapshot --no-fail-fast',
+    ],
     'windows-native-tests': [
       `${scanner} --no-run`,
       `${scanner} --no-fail-fast --test agy_paging`,
