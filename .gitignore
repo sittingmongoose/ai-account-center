@@ -24,7 +24,7 @@ yarn-debug.log*
 yarn-error.log*
 
 # TypeScript build output
-dist/
+dist
 *.tsbuildinfo
 
 # Package lock files (use bun.lock only)
