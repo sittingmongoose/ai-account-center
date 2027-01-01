@@ -10,6 +10,42 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
+fn tray_per_account_providers() -> (Vec<String>, Vec<String>) {
+    let windows = literals(
+        &source("windows-bar/CCSBar/Models.cs"),
+        "PerAccountProviders = {",
+        "}",
+        "windows-bar PerAccountProviders",
+    );
+    let mac = literals(
+        &source("macos-bar/Sources/CCSBarCore/ProviderGroups.swift"),
+        "perAccountProviders: Set<String> = [",
+        "]",
+        "macos-bar perAccountProviders",
+    );
+    (windows, mac)
+}
+
+#[test]
+fn a_tray_splits_a_row_per_account_only_where_the_table_says_several() {
+    let multi: BTreeSet<&str> = PROVIDERS
+        .iter()
+        .filter(|p| p.page.as_ref().is_some_and(|page| page.multi))
+        .map(|p| p.id.as_str())
+        .collect();
+    let (windows, mac) = tray_per_account_providers();
+    assert_eq!(
+        windows, mac,
+        "the two trays disagree about the providers with a row per account"
+    );
+    for provider in windows.iter().chain(mac.iter()) {
+        assert!(
+            multi.contains(provider.as_str()),
+            "{provider}: a tray gives it a row per account, config/tables/providers.json says one"
+        );
+    }
+}
+
 fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }

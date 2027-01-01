@@ -108,7 +108,7 @@
       "card": true,
       "keyStore": true,
       "analytics": { "order": 5, "label": "Kimi Code", "shortWindows": false },
-      "page": { "signIn": "API key", "multi": false },
+      "page": { "signIn": "API key", "multi": true },
       "failover": { "label": "Kimi Code", "kinds": ["kimi-code-credential"] },
       "quota": true
     },
@@ -130,7 +130,7 @@
       "card": true,
       "keyStore": true,
       "analytics": { "order": 7, "label": "Z.ai coding plan", "shortWindows": true },
-      "page": { "signIn": "API key", "multi": false },
+      "page": { "signIn": "API key", "multi": true },
       "failover": { "label": "Z.ai", "kinds": ["zai-credential"] },
       "quota": true
     },
@@ -152,7 +152,7 @@
       "card": true,
       "keyStore": true,
       "analytics": { "order": 9, "label": "Mistral Vibe", "shortWindows": false },
-      "page": { "signIn": "API key", "multi": false },
+      "page": { "signIn": "API key", "multi": true },
       "failover": { "label": "Mistral", "kinds": ["mistral-credential"] },
       "quota": true
     },

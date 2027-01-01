@@ -86,10 +86,7 @@ fn provider(
         Value::Null
     };
     let available = reason.is_null();
-    let multi = matches!(
-        row.id,
-        Claude | Codex | Antigravity | KimiCode | Zai | OpencodeGo | Mistral
-    );
+    let multi = row.page.as_ref().is_some_and(|page| page.multi);
     let count = accounts
         .iter()
         .filter(|account| account["provider"] == id)
@@ -292,6 +289,36 @@ pub fn build(desktop: Desktop, secure: bool, input: Input<'_>) -> Result<Dashboa
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_providers_multi_account_row_is_the_tables_own_rule() {
+        let visibility = empty_visibility();
+        let lifecycle = Lifecycle::default();
+        for row in dashboard_providers() {
+            let id = row.id.as_str();
+            let today = matches!(
+                id,
+                "claude"
+                    | "codex"
+                    | "antigravity"
+                    | "kimi-code"
+                    | "zai"
+                    | "opencode-go"
+                    | "mistral"
+            );
+            let built = provider(row, &[], &visibility, &lifecycle, false);
+            assert_eq!(
+                built["capabilities"]["multiAccount"],
+                json!(today),
+                "{id} no longer reports several accounts"
+            );
+            assert_eq!(
+                row.page.as_ref().is_some_and(|page| page.multi),
+                today,
+                "{id}: config/tables/providers.json disagrees with the page"
+            );
+        }
+    }
 
     #[test]
     fn dashboard_omits_retired_codex_auto_switch() {
