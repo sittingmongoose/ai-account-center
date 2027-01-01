@@ -914,6 +914,16 @@ jobs:
         if: ${{ !cancelled() }}
         run: cargo test --locked -p aac-files -p aac-store --doc --no-fail-fast
 
+      - name: Test the native aac-usage on Windows
+        if: ${{ !cancelled() }}
+        run: cargo test --locked -p aac-snapshot --no-fail-fast
+
+      - name: Test the portable aac-usage beside the native one on Windows
+        if: ${{ !cancelled() }}
+        env:
+          AAC_NATIVE_USAGE: ${{ github.workspace }}\target\debug\aac-usage.exe
+        run: python -m unittest discover -s scripts/agent-usage -p 'test_*.py'
+
   windows-native-tests:
     needs: [landed]
     if: >-

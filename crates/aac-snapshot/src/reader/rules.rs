@@ -7558,7 +7558,7 @@ except BaseException as error:
         let temp = tempfile::tempdir().expect("skip writer temporary home");
         let root = py_resolve(temp.path());
         let home = root.join("home");
-        let claude = home.join(".claude/CLAUDE.md");
+        let claude = home.join(".claude").join("CLAUDE.md");
         let gemini = home.join(".gemini/GEMINI.md");
         skip_write(&claude, b"# Mine\n");
         skip_write(&gemini, b"# Mine\n");

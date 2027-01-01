@@ -800,7 +800,7 @@ fn cli_pair_with(
         .expect("valid offline reader fixture")
         .keep();
     let portable_home = tempfile::Builder::new()
-        .prefix("aac-ar46-portable-")
+        .prefix("aac-ar46-python-")
         .tempdir()
         .expect("valid offline reader fixture")
         .keep();
@@ -2714,6 +2714,7 @@ fn lists_the_file(output: &RunOutput, path: &str) -> bool {
     output
         .stdout
         .lines()
+        .map(|line| line.replace('\\', "/"))
         .any(|line| line.contains("(listed in skip_files)") && line.contains(path))
 }
 

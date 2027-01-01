@@ -216,6 +216,20 @@ describe('the computer the tool runs on', () => {
     });
   }
 
+  test('a helper program set for origin gets nothing: the lane reaches AAC only', async () => {
+    const lab = makeLab();
+    const { foreign, arrived } = makeForeign(lab);
+    config(lab, 'remote.origin.vcs', 'stray');
+    fs.writeFileSync(
+      path.join(lab.root, 'bin/git-remote-stray'),
+      `#!/bin/sh\nexec git remote-ext origin 'git %s ${foreign}'\n`,
+      { mode: 0o755 }
+    );
+    const done = await runTool(lab, { script: 'true' }, {}, { GIT_ALLOW_PROTOCOL: 'file:ssh:stray:ext' });
+    expect(arrived()).toBe(false);
+    expect(done.results, done.stderr).toEqual(['RESULT ubuntu-latest: PASSED']);
+  });
+
   test("git's settings from the environment are still asked, and none of them is lost", async () => {
     const lab = makeLab();
     const { foreign, arrived } = makeForeign(lab);

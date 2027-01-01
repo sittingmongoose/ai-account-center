@@ -583,7 +583,7 @@ class TestRulePlaces(CliCase):
         for rel in spec["not_places"]:
             self.assertEqual((self.home / rel).read_bytes(), b"# Mine\n", rel)
         self.assertEqual(self.journal_names(), {str(self.home / rel) for rel in spec["places"]})
-        found = [str(path.relative_to(self.home)) for _, path, _, _ in LIB["rules_targets"](self.home)[0]]
+        found = [path.relative_to(self.home).as_posix() for _, path, _, _ in LIB["rules_targets"](self.home)[0]]
         self.assertEqual(sorted(found), sorted(spec["places"]))
 
     def test_a_folder_without_the_file_gets_no_file(self):
@@ -608,7 +608,7 @@ class TestRulePlaces(CliCase):
         self.assertTrue((self.home / ".codex/AGENTS.override.md").is_symlink())
 
     def test_a_file_named_in_skip_files_stays_untouched(self):
-        config = self.home / ".config/t3-superpowers"
+        config = self.home / ("AppData/Roaming" if os.name == "nt" else ".config") / "t3-superpowers"
         config.mkdir(parents=True)
         kept = self.home / ".t3/userdata/providers/antigravity/one/config/GEMINI.md"
         claude = self.write(".claude/CLAUDE.md", b"# Mine\n")
