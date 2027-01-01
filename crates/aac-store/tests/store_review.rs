@@ -43,10 +43,14 @@ fn call(engine: &Engine, method: &str, args: Json) -> Json {
 }
 
 fn raw_starts(engine: &Engine) -> Vec<i64> {
+    raw_starts_at(engine, T0)
+}
+
+fn raw_starts_at(engine: &Engine, base: i64) -> Vec<i64> {
     let answer = call(
         engine,
         "seriesPoints",
-        json!({ "fromMs": T0 - DAY, "toMs": T0 + DAY, "resolution": "raw" }),
+        json!({ "fromMs": base - DAY, "toMs": base + DAY, "resolution": "raw" }),
     );
     answer["series"]
         .as_array()
@@ -1695,10 +1699,12 @@ fn final_review_interior_frame_removed_before_seal_is_disclosed() {
     let base = temp_dir("final-seal-interior");
     let dir = base.join("store");
     let primary = base.join("primary");
+    let now = now_ms() as i64;
+    let t0 = now - now % DAY - 7 * DAY + 9 * HOUR;
     let engine = open(&dir);
     record(
         &engine,
-        (0..5).map(|i| obs(T0 + i * MIN, 10.0 + 2.0 * i as f64)).collect(),
+        (0..5).map(|i| obs(t0 + i * MIN, 10.0 + 2.0 * i as f64)).collect(),
     );
     let active = find(&dir.join("log/readings"), ".active").remove(0);
     let bytes = fs::read(&active).unwrap();
@@ -1731,9 +1737,9 @@ fn final_review_interior_frame_removed_before_seal_is_disclosed() {
         }),
         "the check is not OK: {check}"
     );
-    let starts = raw_starts(&engine);
+    let starts = raw_starts_at(&engine, t0);
     assert_eq!(starts.len(), 4, "the removed reading stays gone: {starts:?}");
-    assert!(!starts.contains(&(T0 + 2 * MIN)));
+    assert!(!starts.contains(&(t0 + 2 * MIN)));
     engine.close().unwrap();
     fs::remove_dir_all(base).unwrap();
 }

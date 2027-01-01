@@ -20,6 +20,9 @@ CASES_PATH = Path(os.environ.get("AAC_LAYOUT_CASES", PINNED / "layout-cases.json
 SHARED_SHA = "069219217385bce22e9e3a9e256e0a0ea08f145df66cea13ad44b94c566bda41"
 SKIP_LIST_SHA = "dcd5259f4a62642e4bb63e0a29c1a301f0a528bbce52ad9216da4686d6b6ebd2"
 SKIP_CASES_PATH = HERE / "skip-list-cases.json"
+PLACES_PATH = HERE / "rule-places.json"
+PLACES_SHA = "d397cf42ca1a9aa65eb2fb9b641069c0c256690b7c0305afce9735676ed29183"
+KIT_SHA = "513402ab3c8f147a0fdcc72c3ad71d46440731d598be302787fc4a2dc16803d8"
 SKIP_CASES_SHA = "bb9ca449e45c8d65f5c526a169ea0caec5e37a20b7ccae5ac1dc0215b4bdbdce"
 LAYOUT_SHA = "db791d4ac0a0c3dba6aad99dc09a39896294c7d846eb658d8103a80951fa5d9e"
 CASES_SHA = "7f9c88a2937ea44ed54aee8cbb149694c5d757c504d853e04e5fc2c6c237eb35"
@@ -500,6 +503,185 @@ def exact_tree(home):
             data = ("other",)
         found[rel] = (attrs, info.st_nlink, data)
     return found
+
+
+class TestRulePlaces(CliCase):
+    def every_place(self):
+        spec = json.loads(PLACES_PATH.read_bytes())
+        for rel in spec["places"] + spec["not_places"]:
+            self.write(rel, b"# Mine\n")
+        return spec
+
+    def journal_names(self):
+        rows = json.loads((self.home / HISTORY / ("%020d" % 1) / "backup.json").read_bytes())[2]
+        return {row[0] for row in rows}
+
+    def run_writer(self):
+        proc = subprocess.run([sys.executable, "-IB", str(WRITER), "install-rules"], env=self.env,
+                              capture_output=True, timeout=60)
+        self.assertNotIn("Traceback", proc.stderr.decode())
+        return proc.returncode, proc.stdout.decode()
+
+    def linked_case(self):
+        with tempfile.TemporaryDirectory() as folder:
+            home = Path(folder).resolve()
+            path = home / ".codex/AGENTS.md"
+            path.parent.mkdir(parents=True)
+            path.write_bytes(b"# Mine\n")
+            (home / ".codex/AGENTS.override.md").symlink_to(path)
+            proc = subprocess.run([sys.executable, "-IB", str(WRITER), "install-rules"],
+                                  env={**self.env, "HOME": str(home), "USERPROFILE": str(home)},
+                                  capture_output=True, timeout=60)
+            self.assertEqual(proc.returncode, 0, proc.stdout.decode() + proc.stderr.decode())
+            self.assertEqual(path.read_bytes().decode().count(OPENING), 1)
+            return proc.stdout.decode()
+
+    def test_the_fixture_is_cut_from_the_kit(self):
+        raw = PLACES_PATH.read_bytes()
+        self.assertEqual(hashlib.sha256(raw).hexdigest(), PLACES_SHA)
+        spec = json.loads(raw)
+        self.assertEqual(spec["from"], "puppet-master/2026-12-30-shared-rules/rule_files.py")
+        self.assertEqual(spec["from_sha256"], KIT_SHA)
+        self.assertEqual(len(spec["places"]), len(set(spec["places"])))
+        self.assertFalse(set(spec["places"]) & set(spec["not_places"]))
+
+    def test_one_case_per_kind_of_place_is_filled(self):
+        cases = {
+            "the file Codex reads first": [".codex/AGENTS.override.md"],
+            "the Gemini CLI's second place": [".gemini/config/GEMINI.md"],
+            "a T3 account folder": [".claude-t3-other/CLAUDE.md", ".codex-t3-other/AGENTS.override.md",
+                                    ".codex-t3-other/AGENTS.md", ".gemini-t3-other/GEMINI.md"],
+            "a folder below a T3 account folder": [".claude-t3/work/CLAUDE.md", ".claude-t3/work/deep/CLAUDE.md",
+                                                   ".codex-t3/work/deep/AGENTS.md", ".gemini-t3/work/GEMINI.md"],
+            "the three Antigravity places": [
+                ".t3/userdata/providers/antigravity/one/config/GEMINI.md",
+                ".t3/userdata/providers/antigravity/one/config/.gemini/GEMINI.md",
+                ".t3/userdata/providers/antigravity/one/config/.gemini/config/GEMINI.md"],
+        }
+        for kind, places in cases.items():
+            with tempfile.TemporaryDirectory() as folder:
+                home = Path(folder).resolve()
+                for rel in places:
+                    path = home / rel
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_bytes(b"# Mine\n")
+                proc = subprocess.run([sys.executable, "-IB", str(WRITER), "install-rules"],
+                                      env={**self.env, "HOME": str(home), "USERPROFILE": str(home)},
+                                      capture_output=True, timeout=60)
+                out = proc.stdout.decode()
+                self.assertEqual(proc.returncode, 0, kind + out + proc.stderr.decode())
+                for rel in places:
+                    self.assertTrue((home / rel).read_bytes().decode().startswith(OPENING), (kind, rel, out))
+                if kind == "the file Codex reads first":
+                    self.assertIn("linked", self.linked_case())
+
+    def test_the_writer_finds_every_place_in_the_fixture(self):
+        spec = self.every_place()
+        self.cli()
+        for rel in spec["places"]:
+            self.assertTrue((self.home / rel).read_bytes().decode().startswith(OPENING), rel)
+        for rel in spec["not_places"]:
+            self.assertEqual((self.home / rel).read_bytes(), b"# Mine\n", rel)
+        self.assertEqual(self.journal_names(), {str(self.home / rel) for rel in spec["places"]})
+        found = [str(path.relative_to(self.home)) for _, path, _, _ in LIB["rules_targets"](self.home)[0]]
+        self.assertEqual(sorted(found), sorted(spec["places"]))
+
+    def test_a_folder_without_the_file_gets_no_file(self):
+        for rel in (".claude-t3/work", ".codex-t3/work", ".gemini-t3/work", ".codex",
+                    ".t3/userdata/providers/antigravity/one/config/.gemini/config", ".gemini/config"):
+            (self.home / rel).mkdir(parents=True)
+        self.write(".claude/CLAUDE.md", b"# Mine\n")
+        self.cli()
+        for rel in (".claude-t3/work/CLAUDE.md", ".codex-t3/work/AGENTS.override.md",
+                    ".codex-t3/work/AGENTS.md", ".gemini-t3/work/GEMINI.md", ".codex/AGENTS.override.md",
+                    ".gemini/config/GEMINI.md", ".t3/userdata/providers/antigravity/one/config/GEMINI.md",
+                    ".t3/userdata/providers/antigravity/one/config/.gemini/GEMINI.md",
+                    ".t3/userdata/providers/antigravity/one/config/.gemini/config/GEMINI.md"):
+            self.assertFalse((self.home / rel).exists(), rel)
+
+    def test_a_link_to_a_file_already_listed_is_written_once(self):
+        codex = self.write(".codex/AGENTS.md", b"# Mine\n")
+        (self.home / ".codex/AGENTS.override.md").symlink_to(codex)
+        self.cli()
+        self.assertEqual(codex.read_bytes().decode().count(OPENING), 1)
+        self.assertEqual(self.journal_names(), {str(codex)})
+        self.assertTrue((self.home / ".codex/AGENTS.override.md").is_symlink())
+
+    def test_a_file_named_in_skip_files_stays_untouched(self):
+        config = self.home / ".config/t3-superpowers"
+        config.mkdir(parents=True)
+        kept = self.home / ".t3/userdata/providers/antigravity/one/config/GEMINI.md"
+        claude = self.write(".claude/CLAUDE.md", b"# Mine\n")
+        self.write(".t3/userdata/providers/antigravity/one/config/GEMINI.md", b"# Keep\n")
+        (config / "machine.json").write_text(
+            json.dumps({"skip_files": ["~/.t3/userdata/providers/antigravity/one/config/GEMINI.md",
+                                       str(claude)]}), encoding="utf-8")
+        out = self.cli()
+        self.assertEqual(kept.read_bytes(), b"# Keep\n")
+        self.assertIn("skip      %s (listed in skip_files)" % LIB["_listed_text"](claude), out)
+
+    def test_a_second_run_changes_nothing(self):
+        self.every_place()
+        self.cli()
+        snapshot = tree(self.home)
+        out = self.cli()
+        self.assertIn("unchanged", out)
+        self.assertNotIn("updated", out)
+        self.assertEqual(tree(self.home), snapshot)
+
+    def test_an_old_section_in_a_new_place_is_never_overwritten(self):
+        places = (".codex/AGENTS.override.md", ".gemini/config/GEMINI.md", ".claude-t3-other/CLAUDE.md",
+                  ".codex-t3/work/AGENTS.md", ".gemini-t3/work/deep/GEMINI.md",
+                  ".t3/userdata/providers/antigravity/one/config/GEMINI.md")
+        for rel in places:
+            self.write(rel, b"# Theirs\n" + legacy())
+        self.write(".claude/CLAUDE.md", b"# Mine\n")
+        self.run_writer()
+        for rel in places:
+            self.assertEqual((self.home / rel).read_bytes(), b"# Theirs\n" + legacy(), rel)
+
+    def test_a_migrated_home_routes_every_place(self):
+        spec = self.every_place()
+        self.write(".agent-guides/receipt.json", b"{}\n")
+        out = self.cli()
+        for rel in spec["places"]:
+            self.assertEqual((self.home / rel).read_bytes(), b"# Mine\n", rel)
+            self.assertIn("%-9s %s" % ("routed", LIB["_listed_text"](self.home / rel)), out)
+        self.assertFalse((self.home / HISTORY).exists())
+
+    def test_a_link_that_leads_nowhere_is_a_line_not_an_error(self):
+        loop = self.home / ".claude-t3-other/CLAUDE.md"
+        loop.parent.mkdir(parents=True)
+        loop.symlink_to(loop)
+        other = self.write(".gemini-t3-other/GEMINI.md", b"# Mine\n")
+        out = self.cli()
+        self.assertIn("%-9s %s (a link that leads nowhere)" % ("skip", LIB["_listed_text"](loop)), out)
+        self.assertTrue(other.read_bytes().decode().startswith(OPENING))
+
+    @unittest.skipUnless(os.name == "posix" and os.geteuid() != 0, "an unreadable folder is a POSIX permission check")
+    def test_an_unreadable_folder_is_a_line_not_an_error(self):
+        folder = self.home / ".gemini-t3/work"
+        (folder / "deep").mkdir(parents=True)
+        (folder / "deep/GEMINI.md").write_bytes(b"# Mine\n")
+        os.chmod(folder, 0)
+        try:
+            other = self.write(".claude-t3-other/CLAUDE.md", b"# Mine\n")
+            out = self.cli()
+        finally:
+            os.chmod(folder, 0o700)
+        self.assertIn("%-9s %s (cannot be read:" % ("skip", LIB["_listed_text"](folder)), out)
+        self.assertEqual((folder / "deep/GEMINI.md").read_bytes(), b"# Mine\n")
+        self.assertTrue(other.read_bytes().decode().startswith(OPENING))
+
+    def test_an_old_section_in_each_new_place_is_named(self):
+        places = (".codex/AGENTS.override.md", ".gemini/config/GEMINI.md", ".codex-t3/work/AGENTS.override.md",
+                  ".t3/userdata/providers/antigravity/one/config/GEMINI.md")
+        for rel in places:
+            self.write(rel, b"# Theirs\n" + legacy())
+        self.write(".claude/CLAUDE.md", b"# Mine\n")
+        out = self.cli(refuse=True)
+        for rel in places:
+            self.assertIn("error     %s" % LIB["_listed_text"](self.home / rel), out)
 
 
 class TestWindows(CliCase):

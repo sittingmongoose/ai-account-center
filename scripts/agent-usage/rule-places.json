@@ -1,0 +1,40 @@
+{
+  "from": "puppet-master/2026-12-30-shared-rules/rule_files.py",
+  "from_sha256": "513402ab3c8f147a0fdcc72c3ad71d46440731d598be302787fc4a2dc16803d8",
+  "from_lines": "123 to 133, and known_files at 840",
+  "places": [
+    ".claude/CLAUDE.md",
+    ".codex/AGENTS.md",
+    ".codex/AGENTS.override.md",
+    ".omp/agent/AGENTS.md",
+    ".gemini/GEMINI.md",
+    ".gemini/config/GEMINI.md",
+    ".claude-t3/CLAUDE.md",
+    ".claude-t3-other/CLAUDE.md",
+    ".claude-t3/work/CLAUDE.md",
+    ".claude-t3/work/deep/CLAUDE.md",
+    ".codex-t3/AGENTS.override.md",
+    ".codex-t3/AGENTS.md",
+    ".codex-t3-other/AGENTS.override.md",
+    ".codex-t3-other/AGENTS.md",
+    ".codex-t3/work/AGENTS.override.md",
+    ".codex-t3/work/AGENTS.md",
+    ".codex-t3/work/deep/AGENTS.override.md",
+    ".codex-t3/work/deep/AGENTS.md",
+    ".gemini-t3/GEMINI.md",
+    ".gemini-t3-other/GEMINI.md",
+    ".gemini-t3/work/GEMINI.md",
+    ".gemini-t3/work/deep/GEMINI.md",
+    ".t3/userdata/providers/antigravity/one/config/GEMINI.md",
+    ".t3/userdata/providers/antigravity/one/config/.gemini/GEMINI.md",
+    ".t3/userdata/providers/antigravity/one/config/.gemini/config/GEMINI.md"
+  ],
+  "not_places": [
+    ".zcode/AGENTS.md",
+    ".claude-t3/work/deep/deeper/CLAUDE.md",
+    ".codex-t3/work/deep/deeper/AGENTS.md",
+    ".gemini-t3/work/deep/deeper/GEMINI.md",
+    ".t3/userdata/providers/antigravity/one/GEMINI.md",
+    ".t3/userdata/providers/antigravity/one/config/AGENTS.md"
+  ]
+}
