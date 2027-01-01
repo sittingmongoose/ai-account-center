@@ -2009,6 +2009,36 @@ def signins_doc(folder):
         return None
 
 
+def snapshot_doc(folder):
+    try:
+        with open(folder / "usage.json", encoding="utf-8") as handle:
+            doc = json.load(handle)
+        return doc if isinstance(doc, dict) else None
+    except (OSError, ValueError):
+        return None
+
+
+def named_sign_in(snapshot, computer, profile):
+    for row in (snapshot or {}).get("signIn") or []:
+        if isinstance(row, dict) and row.get("provider") == "claude" \
+                and row.get("platform") == computer and row.get("name") == profile \
+                and row.get("staticToken"):
+            return row
+    return None
+
+
+def named_ends(doc, snapshot):
+    for row in doc.get("signIns") or []:
+        if not isinstance(row, dict):
+            continue
+        named = named_sign_in(snapshot, row.get("host"), row.get("profile"))
+        if named is None:
+            continue
+        row["usesSettingsToken"] = True
+        if parse_time(named.get("loggedOutAt")):
+            row["signInEndsAt"] = named["loggedOutAt"]
+
+
 def renewal_off(doc):
     return doc.get("enabled") is False
 
@@ -2033,6 +2063,7 @@ def cmd_signins(args):
     doc = signins_doc(folder)
     if not doc:
         sys.exit("aac-usage: no Claude sign-in renewal runner publishes into %s." % folder)
+    named_ends(doc, snapshot_doc(folder))
     if args.json:
         print(json.dumps(doc, indent=2))
         return

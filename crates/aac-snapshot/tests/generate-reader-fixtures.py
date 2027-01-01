@@ -61,6 +61,9 @@ token_only_from_dashboard=sign_in_doc({'host':'mac','profile':'party','email':'t
 for args in [('signins',),('signins','--json')]:
     case(base,args,signins=token_only_from_dashboard,snapshot=dashboard(token_row('mac','party','2027-11-29T00:00:00Z')))
 case(base,('signins',),signins=token_row_on_ubuntu,snapshot=None)
+stale=copy.deepcopy(dashboard(token_row('ubuntu','default','2027-11-29T00:00:00Z')))
+stale['generatedAt']='2026-12-01T00:00:00Z'
+case(base,('signins',),signins=token_row_on_ubuntu,snapshot=stale)
 case(base,('signins',),signins=token_row_on_ubuntu,snapshot=dashboard(token_row('windows','default','2027-12-01T00:00:00Z'),token_row('mac','work','2027-12-01T00:00:00Z')))
 case(base,('signins',),signins=sign_in_doc({'host':'odroid','profile':'gmail','email':'test@example.invalid','state':'ok','signInEndsAt':'2027-01-16T08:00:00Z'}),snapshot=dashboard({'provider':'claude','platform':'odroid','name':'gmail','loggedOutAt':'2027-02-01T00:00:00Z','state':'ok'}))
 open(ROOT/'crates/aac-snapshot/tests/fixtures/reader-corpus.json','w').write(json.dumps(cases,indent=2)+'\n')

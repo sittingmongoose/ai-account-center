@@ -126,6 +126,28 @@ pub(super) fn stale_limit(v: &Value) -> f64 {
         .filter(|x| *x != 0.)
         .unwrap_or(300.)
 }
+fn named<'a>(snapshot: &'a Value, computer: &str, profile: &str) -> Option<&'a Value> {
+    rows(snapshot, "signIn").iter().find(|r| {
+        s(r, "provider") == "claude"
+            && s(r, "platform") == computer
+            && s(r, "name") == profile
+            && !s(r, "staticToken").is_empty()
+    })
+}
+fn named_ends(v: &mut Value, snapshot: &Value) {
+    let Some(list) = v.get_mut("signIns").and_then(Value::as_array_mut) else {
+        return;
+    };
+    for row in list {
+        let Some(found) = named(snapshot, s(row, "host"), s(row, "profile")).cloned() else {
+            continue;
+        };
+        row["usesSettingsToken"] = true.into();
+        if time(&found, "loggedOutAt").is_some() {
+            row["signInEndsAt"] = found["loggedOutAt"].clone();
+        }
+    }
+}
 /// Filter a snapshot and remove paces invalid at read time.
 pub fn filter_snapshot(mut v: Value, o: &Options, now: i64) -> Value {
     let limit = stale_limit(&v);
@@ -240,12 +262,15 @@ pub fn run(o: &Options, now: i64) -> Result<Outcome, String> {
         .filter(|v| v["version"] == 1);
     let text = match o.command.as_str() {
         "signins" => {
-            let v = signins.ok_or_else(|| {
+            let mut v = signins.ok_or_else(|| {
                 format!(
                     "aac-usage: no Claude sign-in renewal runner publishes into {}.",
                     folder.display()
                 )
             })?;
+            if let Ok(snapshot) = load(&folder, "usage.json") {
+                named_ends(&mut v, &snapshot);
+            }
             if o.json {
                 pretty(&v)?
             } else {
