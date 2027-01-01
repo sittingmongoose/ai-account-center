@@ -30,6 +30,7 @@ pub enum Inspection {
     NoToken,
     Token(String),
     Unsafe(Problem),
+    Unreadable(io::ErrorKind),
 }
 
 fn unsafe_settings() -> Failure {
@@ -146,6 +147,7 @@ pub fn inspect_within(root: &Path, other_root: &Path, dir: &Path) -> Inspection 
     let file = dir.join(FILE_NAME);
     match read_inspection(&file, &inspect_policy(root)) {
         Read::Absent | Read::Unreadable(io::ErrorKind::NotADirectory) => Inspection::Absent,
+        Read::Unreadable(kind) => Inspection::Unreadable(kind),
         Read::Bytes(bytes, _) => {
             if !has_any_token(&bytes) {
                 return Inspection::NoToken;
@@ -174,6 +176,7 @@ pub fn inspect_within(root: &Path, other_root: &Path, dir: &Path) -> Inspection 
                     }
                 }
                 Read::Absent | Read::Unreadable(io::ErrorKind::NotADirectory) => Inspection::Absent,
+                Read::Unreadable(kind) => Inspection::Unreadable(kind),
                 Read::Link => loose(Problem::Symlink),
                 Read::Foreign => loose(Problem::Foreign),
                 Read::TooLarge => {
@@ -187,11 +190,9 @@ pub fn inspect_within(root: &Path, other_root: &Path, dir: &Path) -> Inspection 
         Read::TooLarge => {
             check_non_strict_token(roots, &file, Problem::Unreadable, OVERSIZED_SCAN_BYTES)
         }
-        Read::Directory
-        | Read::NotRegular
-        | Read::Unreadable(_)
-        | Read::ChainUnreadable(_)
-        | Read::Unproved => Inspection::NoToken,
+        Read::Directory | Read::NotRegular | Read::ChainUnreadable(_) | Read::Unproved => {
+            Inspection::NoToken
+        }
     }
 }
 

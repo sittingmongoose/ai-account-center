@@ -796,6 +796,13 @@ fn profile(
             row["loggedOutAt"] = Value::Null;
             row["error"] = aac_files::claude_settings::UNSAFE_ERROR.into();
         }
+        aac_files::claude_settings::Inspection::Unreadable(kind) => {
+            row["state"] = "unavailable".into();
+            row["accessExpiresAt"] = Value::Null;
+            row["refreshExpiresAt"] = Value::Null;
+            row["loggedOutAt"] = Value::Null;
+            row["error"] = format!("the settings file is not readable ({kind})").into();
+        }
         aac_files::claude_settings::Inspection::Absent
         | aac_files::claude_settings::Inspection::NoToken => {}
     }
