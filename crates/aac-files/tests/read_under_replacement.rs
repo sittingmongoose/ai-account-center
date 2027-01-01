@@ -7,6 +7,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 const READS: usize = 50_000;
+const SAVES: usize = 100;
 const WINDOWS_RENAME: &str = "no such name while Windows was still renaming";
 const FIRST: &[u8] = b"{\"version\":2,\"accounts\":[\"first\"]}";
 const SECOND: &[u8] = b"{\"version\":2,\"accounts\":[\"second\",\"third\"]}";
@@ -25,31 +26,55 @@ fn save(path: &Path, bytes: &[u8], renames: &AtomicUsize) -> std::io::Result<()>
     renamed
 }
 
-fn outcomes_while_saving(take: impl Fn(&Path, &Path) -> Read) -> BTreeMap<String, usize> {
+#[cfg(windows)]
+fn during_a_replacement(error: &std::io::Error) -> bool {
+    error.kind() == std::io::ErrorKind::PermissionDenied
+}
+
+#[cfg(not(windows))]
+fn during_a_replacement(_error: &std::io::Error) -> bool {
+    false
+}
+
+fn outcomes_while_saving(take: impl Fn(&Path, &Path) -> Read) -> (BTreeMap<String, usize>, usize) {
     let dir = tempfile::tempdir().expect("folder");
     let root = dir.path().canonicalize().expect("canonical folder");
     let file = root.join("list.json");
     let renames = AtomicUsize::new(0);
     save(&file, FIRST, &renames).expect("first save");
-    let done = AtomicBool::new(false);
+    let stop = AtomicBool::new(false);
+    let ended = AtomicBool::new(false);
+    let saved = AtomicUsize::new(0);
+    let mut reads = 0_usize;
     let mut seen = BTreeMap::new();
-    let mut saves = 0;
-    std::thread::scope(|scope| {
+    let saves = std::thread::scope(|scope| {
         let writer = scope.spawn(|| {
             let mut saves = 0_usize;
-            while !done.load(Ordering::Relaxed) {
+            let outcome = loop {
+                if stop.load(Ordering::Relaxed) {
+                    break Ok(());
+                }
                 let bytes = if saves.is_multiple_of(2) {
                     SECOND
                 } else {
                     FIRST
                 };
-                if save(&file, bytes, &renames).is_ok() {
-                    saves += 1;
+                match save(&file, bytes, &renames) {
+                    Ok(()) => {
+                        saves += 1;
+                        saved.store(saves, Ordering::SeqCst);
+                    }
+                    Err(error) if during_a_replacement(&error) => {}
+                    Err(error) => break Err(error),
                 }
-            }
-            saves
+            };
+            ended.store(true, Ordering::SeqCst);
+            outcome.map(|()| saves)
         });
-        for _ in 0..READS {
+        while reads < READS || saved.load(Ordering::SeqCst) <= SAVES {
+            if ended.load(Ordering::SeqCst) {
+                break;
+            }
             let before = renames.load(Ordering::SeqCst);
             let outcome = take(&root, &file);
             let a_rename_ran = before % 2 == 1 || renames.load(Ordering::SeqCst) != before;
@@ -59,24 +84,24 @@ fn outcomes_while_saving(take: impl Fn(&Path, &Path) -> Read) -> BTreeMap<String
                 other => format!("{other:?}"),
             };
             *seen.entry(word).or_insert(0) += 1;
+            reads += 1;
         }
-        done.store(true, Ordering::Relaxed);
-        saves = writer.join().expect("writer");
+        stop.store(true, Ordering::Relaxed);
+        writer
+            .join()
+            .expect("writer")
+            .unwrap_or_else(|error| panic!("a save failed: {error}"))
     });
-    println!("{READS} reads during {saves} saves: {seen:?}");
-    assert!(
-        saves > 100,
-        "the file was being saved all the time: {saves}"
-    );
-    seen
+    println!("{reads} reads during {saves} saves: {seen:?}");
+    (seen, reads)
 }
 
 fn never_unreadable(take: impl Fn(&Path, &Path) -> Read) {
-    let mut seen = outcomes_while_saving(take);
+    let (mut seen, reads) = outcomes_while_saving(take);
     let inside_a_rename = seen.remove(WINDOWS_RENAME).unwrap_or(0);
     assert_eq!(
         seen,
-        BTreeMap::from([("whole".to_owned(), READS - inside_a_rename)])
+        BTreeMap::from([("whole".to_owned(), reads - inside_a_rename)])
     );
 }
 
