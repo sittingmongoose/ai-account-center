@@ -81,11 +81,11 @@ fn hmac_sha256_hex(secret: &str, nonce: &str) -> String {
 }
 
 fn write_private(path: &Path, text: &str) {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).unwrap();
-    }
-    fs::write(path, text).unwrap();
-    fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
+    let parent = path.parent().unwrap();
+    fs::create_dir_all(parent).unwrap();
+    let whole = tempfile::NamedTempFile::new_in(parent).unwrap();
+    fs::write(whole.path(), text).unwrap();
+    whole.persist(path).unwrap();
 }
 
 fn write_config(root: &Path, doc: &Value) {
