@@ -557,7 +557,10 @@ fn both_readers_take_the_token_end_or_none_and_name_the_saved_login_as_unused() 
         serde_json::to_vec(&snapshot).expect("valid offline reader fixture"),
     )
     .expect("valid offline reader fixture");
-    let now = aac_snapshot::js::date_parse_str("2027-01-15T08:00:00Z").expect("an instant");
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("the clock")
+        .as_millis() as i64;
     let options = aac_snapshot::reader::Options::parse(&[
         "signins".to_owned(),
         "--dir".to_owned(),
