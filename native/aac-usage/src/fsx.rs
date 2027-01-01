@@ -310,7 +310,7 @@ pub fn walk_files(
     root: &Path,
     accept: &dyn Fn(&str) -> bool,
     collector: &mut Collector,
-    skip_dir: Option<&dyn Fn(&str) -> bool>,
+    skip_dir: Option<&dyn Fn(&Path) -> bool>,
 ) -> Vec<PathBuf> {
     let mut found = Vec::new();
     let mut pending: Vec<(PathBuf, usize, Option<crate::seal::Stamp>)> = vec![(root.to_path_buf(), 0, None)];
@@ -341,7 +341,7 @@ pub fn walk_files(
         let mut sealable = stamp.is_some();
         let mut settled_files: Vec<Box<str>> = Vec::new();
         for name in names {
-            if visited_entries >= WALK_MAX_ENTRIES {
+            if visited_entries >= collector.walk_entries {
                 collector.truncated = true;
                 return found;
             }
@@ -370,7 +370,7 @@ pub fn walk_files(
                 continue;
             };
             if !link && meta.is_dir() {
-                if skip_dir.is_some_and(|skip| skip(&name)) {
+                if skip_dir.is_some_and(|skip| skip(&path)) {
                     sealable = false;
                     continue;
                 }
