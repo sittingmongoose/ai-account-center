@@ -367,98 +367,110 @@ pub(crate) fn parse_go(payload: &Value) -> Result<(Option<String>, Vec<Value>), 
 pub(crate) const MISTRAL_BUDGET_URL: &str = "https://api.mistral.ai/v1/billing/budget";
 pub(crate) const MISTRAL_SUBSCRIPTION_URL: &str = "https://api.mistral.ai/v1/billing/subscription";
 
-pub(crate) fn parse_mistral(payload: &Value) -> Result<Vec<Value>, CollectionError> {
-    if payload.get("included") == Some(&Value::Bool(false)) {
-        return Ok(Vec::new());
+fn invalid_plan() -> CollectionError {
+    CollectionError {
+        credential_rejected: false,
+        credential_expired: false,
+        status: "error",
+        message: "The usage service returned an invalid plan quota response.",
+        failure_code: None,
+        retry_after: None,
     }
-    let mut windows = Vec::new();
-    for (field, key, label, kind) in [
-        ("vibe_budget", "vibe-monthly", "Vibe monthly", "rate_limit"),
-        ("api_budget", "api-monthly", "API monthly", "spend"),
-    ] {
-        let Some(budget) = payload.get(field).filter(|v| !v.is_null()) else {
-            continue;
-        };
-        let Some(budget) = budget.as_object() else {
-            return Err(CollectionError {
-                credential_rejected: false,
-                credential_expired: false,
-                status: "error",
-                message: "The usage service returned an invalid plan quota response.",
-                failure_code: None,
-                retry_after: None,
-            });
-        };
-        let Some(percent) = budget.get("usage_percentage").and_then(api_number) else {
-            continue;
-        };
-        let currency = budget
-            .get("currency")
-            .and_then(Value::as_str)
-            .filter(|c| CURRENCY_RE.is_match(c));
-        let limit = budget
-            .get("initial_budget")
+}
+
+fn budget_row(budget: &Map<String, Value>, key: &str, label: &str, kind: &str) -> Option<Value> {
+    let percent = budget.get("usage_percentage").and_then(api_number)?;
+    let currency = budget
+        .get("currency")
+        .and_then(Value::as_str)
+        .filter(|c| CURRENCY_RE.is_match(c));
+    let limit = budget
+        .get("initial_budget")
+        .and_then(api_number)
+        .filter(|_| currency.is_some());
+    let used = limit.and_then(|limit| {
+        budget
+            .get("usage_amount")
             .and_then(api_number)
-            .filter(|_| currency.is_some());
-        let used = limit.and_then(|limit| {
-            budget
-                .get("usage_amount")
-                .and_then(api_number)
-                .or_else(|| aac_num::py::round(limit * percent / 100.0, 4))
-        });
-        windows.push(usage_window(UsageWindowSpec {
-            key,
-            label,
-            used_percent: Some(percent),
-            reset: budget.get("reset_at"),
-            used,
-            limit,
-            unit: currency.filter(|_| limit.is_some()),
-            kind: Some(kind),
-            ..Default::default()
-        }));
-    }
-    for window in payload
-        .get("windows")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-    {
-        let Some(name) = window.get("name").and_then(Value::as_str).map(str::trim) else {
-            continue;
-        };
-        let Some(percent) = window.get("usage_percentage").and_then(api_number) else {
-            continue;
-        };
-        let (key, label, minutes) = match name {
-            "month" => ("vibe-monthly".to_owned(), "Vibe monthly".to_owned(), None),
-            "week" => (
-                "vibe-weekly".to_owned(),
-                "Vibe weekly".to_owned(),
-                Some(10_080.0),
-            ),
-            other if !other.is_empty() => (
-                format!(
-                    "vibe-{}",
-                    other.to_ascii_lowercase().replace([' ', '_'], "-")
-                ),
-                format!("Vibe {}", other.to_ascii_lowercase()),
-                None,
-            ),
-            _ => continue,
-        };
-        if windows.iter().any(|held| held["key"] == json!(key)) {
-            continue;
+            .or_else(|| aac_num::py::round(limit * percent / 100.0, 4))
+    });
+    Some(usage_window(UsageWindowSpec {
+        key,
+        label,
+        used_percent: Some(percent),
+        reset: budget.get("reset_at"),
+        used,
+        limit,
+        unit: currency.filter(|_| limit.is_some()),
+        kind: Some(kind),
+        ..Default::default()
+    }))
+}
+
+pub(crate) fn parse_mistral(payload: &Value) -> Result<Vec<Value>, CollectionError> {
+    let mut windows = Vec::new();
+    let mut allowance_dropped = false;
+    if let Some(budget) = payload.get("vibe_budget").filter(|v| !v.is_null()) {
+        let budget = budget.as_object().ok_or_else(invalid_plan)?;
+        if budget.get("included") == Some(&Value::Bool(false)) {
+            allowance_dropped = true;
+        } else {
+            windows.extend(budget_row(
+                budget,
+                "vibe-monthly",
+                "Vibe monthly",
+                "rate_limit",
+            ));
+            for window in budget
+                .get("windows")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+            {
+                let Some(name) = window.get("name").and_then(Value::as_str).map(str::trim) else {
+                    continue;
+                };
+                let Some(percent) = window.get("usage_percentage").and_then(api_number) else {
+                    continue;
+                };
+                let (key, label, minutes) = match name {
+                    "month" => ("vibe-monthly".to_owned(), "Vibe monthly".to_owned(), None),
+                    "week" => (
+                        "vibe-weekly".to_owned(),
+                        "Vibe weekly".to_owned(),
+                        Some(10_080.0),
+                    ),
+                    other if !other.is_empty() => (
+                        format!(
+                            "vibe-{}",
+                            other.to_ascii_lowercase().replace([' ', '_'], "-")
+                        ),
+                        format!("Vibe {}", other.to_ascii_lowercase()),
+                        None,
+                    ),
+                    _ => continue,
+                };
+                if windows.iter().any(|held| held["key"] == json!(key)) {
+                    continue;
+                }
+                windows.push(usage_window(UsageWindowSpec {
+                    key: &key,
+                    label: &label,
+                    used_percent: Some(percent),
+                    reset: window.get("resets_at"),
+                    minutes,
+                    kind: Some("rate_limit"),
+                    ..Default::default()
+                }));
+            }
         }
-        windows.push(usage_window(UsageWindowSpec {
-            key: &key,
-            label: &label,
-            used_percent: Some(percent),
-            reset: window.get("resets_at"),
-            minutes,
-            kind: Some("rate_limit"),
-            ..Default::default()
-        }));
+    }
+    if let Some(budget) = payload.get("api_budget").filter(|v| !v.is_null()) {
+        let budget = budget.as_object().ok_or_else(invalid_plan)?;
+        windows.extend(budget_row(budget, "api-monthly", "API monthly", "spend"));
+    }
+    if windows.is_empty() && allowance_dropped {
+        return Ok(windows);
     }
     valid_windows(windows)
 }
@@ -466,6 +478,23 @@ pub(crate) fn parse_mistral(payload: &Value) -> Result<Vec<Value>, CollectionErr
 #[cfg(test)]
 mod mistral_windows {
     use super::*;
+
+    const RESET: &str = "2027-02-01T00:00:00Z";
+    const WEEK_RESET: &str = "2027-01-08T00:00:00Z";
+
+    fn vibe(included: bool, month: Option<f64>, week: Option<f64>) -> Value {
+        let mut windows = Vec::new();
+        if let Some(percent) = month {
+            windows.push(json!({"name": "month", "usage_percentage": percent, "resets_at": RESET}));
+        }
+        if let Some(percent) = week {
+            windows.push(
+                json!({"name": "week", "usage_percentage": percent, "resets_at": WEEK_RESET}),
+            );
+        }
+        json!({"vibe_budget": {"included": included, "usage_percentage": month,
+            "reset_at": RESET, "windows": windows}})
+    }
 
     fn keys(windows: &[Value]) -> Vec<&str> {
         windows.iter().filter_map(|w| w["key"].as_str()).collect()
@@ -476,12 +505,58 @@ mod mistral_windows {
     }
 
     #[test]
+    fn the_shape_vibe_sends_gives_the_month_and_the_week_their_rows() {
+        let windows = parse_mistral(&vibe(true, Some(40.0), Some(90.0))).expect("Vibe's own shape");
+        assert_eq!(keys(&windows), vec!["vibe-monthly", "vibe-weekly"]);
+        let month = row(&windows, "vibe-monthly");
+        assert_eq!(month["usedPercent"], json!(40.0));
+        assert_eq!(month["resetAt"], json!(RESET));
+        assert_eq!(month["limit"], Value::Null);
+        let week = row(&windows, "vibe-weekly");
+        assert_eq!(week["usedPercent"], json!(90.0));
+        assert_eq!(week["remainingPercent"], json!(10.0));
+        assert_eq!(week["resetAt"], json!(WEEK_RESET));
+        assert_eq!(week["windowMinutes"], json!(10_080.0));
+        assert_eq!(week["used"], Value::Null);
+    }
+
+    #[test]
+    fn a_plan_vibe_calls_not_included_has_no_allowance_row_and_its_api_spend_stays() {
+        let mut with_spend = vibe(false, Some(0.0), Some(90.0));
+        with_spend["api_budget"] =
+            json!({"usage_percentage": 10.0, "initial_budget": 50.0, "currency": "EUR"});
+        let windows = parse_mistral(&with_spend).expect("a plan that is not an allowance");
+        assert_eq!(keys(&windows), vec!["api-monthly"]);
+        assert_eq!(row(&windows, "api-monthly")["limit"], json!(50.0));
+        let alone = parse_mistral(&vibe(false, Some(40.0), Some(90.0))).expect("no rows at all");
+        assert!(alone.is_empty(), "{alone:?}");
+    }
+
+    #[test]
+    fn a_month_without_its_amount_keeps_percent_and_reset_and_shows_no_number() {
+        let windows = parse_mistral(&vibe(true, Some(40.0), None)).expect("a month");
+        assert_eq!(keys(&windows), vec!["vibe-monthly"]);
+        let month = row(&windows, "vibe-monthly");
+        assert_eq!(month["usedPercent"], json!(40.0));
+        assert_eq!(month["resetAt"], json!(RESET));
+        assert_eq!(month["used"], Value::Null);
+        assert_eq!(month["limit"], Value::Null);
+    }
+
+    #[test]
+    fn the_week_arrives_even_when_the_month_is_not_in_the_answer() {
+        let windows = parse_mistral(&vibe(true, None, Some(90.0))).expect("a week alone");
+        assert_eq!(keys(&windows), vec!["vibe-weekly"]);
+        assert_eq!(row(&windows, "vibe-weekly")["usedPercent"], json!(90.0));
+    }
+
+    #[test]
     fn todays_shape_keeps_its_amounts_and_its_keys() {
-        let payload = json!({
-            "vibe_budget": {"usage_percentage": 25.0, "initial_budget": 20.0, "currency": "EUR",
-                "reset_at": "2027-02-01T00:00:00Z"},
-            "api_budget": {"usage_percentage": 10.0, "initial_budget": 50.0, "currency": "EUR"}
-        });
+        let mut payload = vibe(true, Some(25.0), None);
+        payload["vibe_budget"]["initial_budget"] = json!(20.0);
+        payload["vibe_budget"]["currency"] = json!("EUR");
+        payload["api_budget"] =
+            json!({"usage_percentage": 10.0, "initial_budget": 50.0, "currency": "EUR"});
         let windows = parse_mistral(&payload).expect("today's answer");
         assert_eq!(keys(&windows), vec!["vibe-monthly", "api-monthly"]);
         assert_eq!(row(&windows, "vibe-monthly")["limit"], json!(20.0));
@@ -489,69 +564,29 @@ mod mistral_windows {
     }
 
     #[test]
-    fn the_shape_after_january_15_keeps_percent_and_reset_without_an_amount() {
-        let payload = json!({
-            "included": true,
-            "windows": [
-                {"name": "month", "usage_percentage": 40.0, "resets_at": "2027-02-01T00:00:00Z"},
-                {"name": "week", "usage_percentage": 5.0, "resets_at": "2027-01-08T00:00:00Z"}
-            ]
-        });
-        let windows = parse_mistral(&payload).expect("the answer after the field goes");
-        assert_eq!(keys(&windows), vec!["vibe-monthly", "vibe-weekly"]);
-        let month = row(&windows, "vibe-monthly");
-        assert_eq!(month["usedPercent"], json!(40.0));
-        assert_eq!(month["resetAt"], json!("2027-02-01T00:00:00Z"));
-        assert_eq!(month["used"], Value::Null);
-        assert_eq!(month["limit"], Value::Null);
-        let week = row(&windows, "vibe-weekly");
-        assert_eq!(week["usedPercent"], json!(5.0));
-        assert_eq!(week["windowMinutes"], json!(10_080.0));
-        assert_eq!(week["limit"], Value::Null);
-    }
-
-    #[test]
-    fn both_shapes_at_once_show_the_month_once_and_still_add_the_week() {
-        let payload = json!({
-            "included": true,
-            "vibe_budget": {"usage_percentage": 25.0, "initial_budget": 20.0, "currency": "EUR"},
-            "windows": [
-                {"name": "month", "usage_percentage": 99.0},
-                {"name": "week", "usage_percentage": 5.0}
-            ]
-        });
-        let windows = parse_mistral(&payload).expect("both shapes at once");
+    fn the_month_is_not_shown_twice_and_the_week_still_arrives() {
+        let windows = parse_mistral(&vibe(true, Some(25.0), Some(5.0))).expect("both rows");
         assert_eq!(keys(&windows), vec!["vibe-monthly", "vibe-weekly"]);
         assert_eq!(row(&windows, "vibe-monthly")["usedPercent"], json!(25.0));
+        assert_eq!(row(&windows, "vibe-weekly")["usedPercent"], json!(5.0));
     }
 
     #[test]
-    fn a_null_reset_and_an_unknown_name_and_a_malformed_window_are_handled() {
-        let payload = json!({
-            "included": true,
-            "windows": [
-                {"name": "week", "usage_percentage": 5.0, "resets_at": null},
-                {"name": "day", "usage_percentage": 12.5},
-                {"name": "quarter"},
-                {"usage_percentage": 50.0},
-                {"name": "", "usage_percentage": 1.0}
-            ]
-        });
+    fn a_null_reset_an_unknown_name_and_a_malformed_window_are_handled() {
+        let mut payload = vibe(true, None, None);
+        payload["vibe_budget"]["reset_at"] = Value::Null;
+        payload["vibe_budget"]["windows"] = json!([
+            {"name": "week", "usage_percentage": 5.0, "resets_at": null},
+            {"name": "day", "usage_percentage": 12.5},
+            {"name": "quarter"},
+            {"usage_percentage": 50.0},
+            {"name": "", "usage_percentage": 1.0}
+        ]);
         let windows = parse_mistral(&payload).expect("invented windows");
         assert_eq!(keys(&windows), vec!["vibe-weekly", "vibe-day"]);
         assert_eq!(row(&windows, "vibe-weekly")["resetAt"], Value::Null);
         assert_eq!(row(&windows, "vibe-day")["label"], json!("Vibe day"));
         assert_eq!(row(&windows, "vibe-day")["usedPercent"], json!(12.5));
-    }
-
-    #[test]
-    fn a_plan_without_an_allowance_gives_no_row() {
-        let payload = json!({
-            "included": false,
-            "vibe_budget": {"usage_percentage": 25.0, "initial_budget": 20.0, "currency": "EUR"},
-            "windows": [{"name": "month", "usage_percentage": 40.0}]
-        });
-        assert!(parse_mistral(&payload).expect("no allowance").is_empty());
     }
 }
 
