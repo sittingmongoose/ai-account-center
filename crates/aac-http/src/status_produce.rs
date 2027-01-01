@@ -29,6 +29,8 @@ use aac_status::share::js_text;
 use aac_status::usage_findings::Finding;
 use sha2::Digest;
 
+mod publish_turns;
+
 #[derive(Default)]
 pub(crate) struct UsageSamples(aac_snapshot::history::RecentReadings);
 
@@ -383,13 +385,6 @@ impl Drop for CollectingGuard<'_> {
     }
 }
 
-struct PublishRunningGuard<'a>(&'a AtomicBool);
-impl Drop for PublishRunningGuard<'_> {
-    fn drop(&mut self) {
-        self.0.store(false, Ordering::SeqCst);
-    }
-}
-
 impl State {
     fn new(default_zone: Option<RequestZone>) -> Self {
         Self {
@@ -530,8 +525,7 @@ pub(crate) struct Produce {
     saved_pins: Mutex<Option<SavedPinsFile>>,
     last_owned_pins_hash: Mutex<Option<[u8; 32]>>,
     machine_share_queue: Mutex<MachineShareQueue>,
-    publish_requested: AtomicBool,
-    publish_running: AtomicBool,
+    publish_turns: publish_turns::PublishTurns,
     zone_checked_day: AtomicU64,
     #[cfg(test)]
     publish_delay_ms: AtomicU64,
@@ -636,8 +630,7 @@ impl Produce {
                 generation: 0,
                 pending: false,
             }),
-            publish_requested: AtomicBool::new(false),
-            publish_running: AtomicBool::new(false),
+            publish_turns: publish_turns::PublishTurns::default(),
             #[cfg(test)]
             publish_delay_ms: AtomicU64::new(0),
             #[cfg(test)]
@@ -879,12 +872,7 @@ impl Produce {
     }
 
     fn trigger_publish(self: &Arc<Self>) {
-        self.publish_requested.store(true, Ordering::SeqCst);
-        if self
-            .publish_running
-            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
-            .is_ok()
-        {
+        if self.publish_turns.ask() {
             let owner = Arc::clone(self);
             if let Ok(handle) = tokio::runtime::Handle::try_current() {
                 handle.spawn_blocking(move || owner.run_publish_loop());
@@ -895,16 +883,10 @@ impl Produce {
     }
 
     fn run_publish_loop(self: &Arc<Self>) {
-        let _guard = PublishRunningGuard(&self.publish_running);
-        loop {
-            self.publish_requested.store(false, Ordering::SeqCst);
+        while self.publish_turns.pass(|| {
             let prewarm = self.current_published().is_some();
             self.publish_once_and_hint(prewarm);
-            if self.publish_requested.load(Ordering::SeqCst) {
-                continue;
-            }
-            return;
-        }
+        }) {}
     }
 
     pub(crate) async fn jobs(self: Arc<Self>, stop: Arc<std::sync::atomic::AtomicBool>) {
@@ -4330,7 +4312,7 @@ mod low_tests {
         let before = entered.load(Ordering::SeqCst);
         produce.mark_answers();
         wait_for(|| entered.load(Ordering::SeqCst) > before).await;
-        wait_for(|| !produce.publish_running.load(Ordering::SeqCst)).await;
+        wait_for(|| produce.publish_turns.idle()).await;
 
         let before_next = entered.load(Ordering::SeqCst);
         produce.mark_answers();
@@ -4340,9 +4322,9 @@ mod low_tests {
         .await;
         assert!(
             ran.is_ok(),
-            "publish_running stayed set after a publish panic; later publishes are no-ops"
+            "the publish turn stayed taken after a publish panic; later publishes are no-ops"
         );
-        wait_for(|| !produce.publish_running.load(Ordering::SeqCst)).await;
+        wait_for(|| produce.publish_turns.idle()).await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -5773,7 +5755,7 @@ mod machine_deadline_tests {
             .expect("the jobs loop did not stop within 30 seconds")
             .expect("the jobs task panicked");
         wait_for_message(
-            || !produce.publish_running.load(Ordering::SeqCst),
+            || produce.publish_turns.idle(),
             "the Status publisher did not finish after its test lock released",
         )
         .await;
@@ -6076,10 +6058,7 @@ mod machine_deadline_tests {
         );
         produce.collect_machines_running().await;
         wait_for_message(
-            || {
-                !produce.publish_running.load(Ordering::Acquire)
-                    && !produce.publish_requested.load(Ordering::Acquire)
-            },
+            || produce.publish_turns.idle(),
             "the first machine pass publish did not finish",
         )
         .await;
@@ -6098,10 +6077,7 @@ mod machine_deadline_tests {
         )
         .await;
         wait_for_message(
-            || {
-                !produce.publish_running.load(Ordering::Acquire)
-                    && !produce.publish_requested.load(Ordering::Acquire)
-            },
+            || produce.publish_turns.idle(),
             "the settled machine pass publish did not finish",
         )
         .await;
