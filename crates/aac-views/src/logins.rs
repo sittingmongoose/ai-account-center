@@ -952,6 +952,38 @@ mod tests {
     }
 
     #[test]
+    fn a_codex_login_aac_can_renew_says_aac_and_shows_its_end() {
+        let inventory: BTreeMap<(String, &'static str), tool_inventory::ToolInventory> =
+            BTreeMap::from([(
+                ("ubuntu".to_owned(), "codex"),
+                serde_json::from_value(json!({
+                    "attemptedAt": NOW,
+                    "lastRead": {
+                        "startedAt": NOW - HOUR_MS,
+                        "readAt": NOW - HOUR_MS,
+                        "rows": [{"account":"a@example.com", "location":"codex-home",
+                                  "endsAt": NOW + 4 * DAY_MS, "changedAt": null,
+                                  "renewable": true}],
+                    }
+                }))
+                .expect("a codex login with an end and a refresh token"),
+            )]);
+        let accounts = [
+            json!({"id":"codex:1", "provider":"codex", "email":"a@example.com",
+                               "host":"ubuntu", "status":"ok"}),
+        ];
+        let view = compose(&accounts, None, &[], &[], &inventory, NOW);
+        let row = view
+            .rows
+            .iter()
+            .find(|row| row.provider == "codex")
+            .expect("the codex row");
+        assert_eq!(row.ends_text, "in 4 days");
+        assert_eq!(row.ends_at, Some(iso(NOW + 4 * DAY_MS)));
+        assert_eq!(row.renewer, "AAC");
+    }
+
+    #[test]
     fn a_renewed_claude_sign_in_reads_its_end_and_renewer_per_computer() {
         let report = json!({
             "runner": "mac", "generatedAt": iso(NOW), "stale": false, "needsYou": [],

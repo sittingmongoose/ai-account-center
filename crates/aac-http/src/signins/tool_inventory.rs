@@ -218,6 +218,31 @@ mod tests {
     }
 
     #[test]
+    fn a_codex_login_carries_the_end_of_its_login() {
+        let rows = project(
+            &answer(&[
+                json!({"location":"codex-home", "endsAt":"2027-01-15T09:00:00.000Z",
+                       "changedAt":null, "renewable":true}),
+            ]),
+            ToolProvider::Codex,
+            NOW,
+        )
+        .expect("complete");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(
+            rows[0].ends_at,
+            date(Some("2027-01-15T09:00:00.000Z".into()))
+        );
+        let unknown = project(
+            &answer(&[json!({"location":"codex-home", "renewable":true})]),
+            ToolProvider::Codex,
+            NOW,
+        )
+        .expect("complete");
+        assert_eq!(unknown[0].ends_at, None);
+    }
+
+    #[test]
     fn login_inventory_keeps_only_validated_presence_and_observable_dates() {
         let rows = project(
             &answer(&[
