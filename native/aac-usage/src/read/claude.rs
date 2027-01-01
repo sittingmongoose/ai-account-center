@@ -767,6 +767,9 @@ pub fn collect(
     if let Some((read, total)) = plan.limit {
         collector.search_limit("claude", read, Some(total));
     }
+    if plan.optional_limited {
+        collector.optional_search_cut("claude");
+    }
     for base in &plan.failed_bases {
         collector.unreadable_folder("claude", base);
     }

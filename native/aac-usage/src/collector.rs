@@ -418,6 +418,7 @@ pub struct Collector {
     pub devin_cut_plan: Option<crate::read::devin::DevinCutPlan>,
     pub codex_compressed_unread: HashSet<String>,
     pub usage_partial: HashSet<String>,
+    pub optional_search_limited: HashSet<String>,
     pub read_failures: HashMap<String, BTreeSet<String>>,
     replaced: HashMap<String, BTreeMap<String, ReplaceReason>>,
     pub(crate) grok_moves: Vec<crate::read::grok::OwnershipMove>,
@@ -700,6 +701,7 @@ impl Collector {
             devin_cut_plan: None,
             codex_compressed_unread: HashSet::new(),
             usage_partial: HashSet::new(),
+            optional_search_limited: HashSet::new(),
             optional_roots: HashMap::new(),
             read_failures: HashMap::new(),
             replaced: HashMap::new(),
@@ -1465,6 +1467,10 @@ impl Collector {
         self.root_failures
             .insert((kind.to_string(), path.to_path_buf()), (state, cause));
         self.usage_partial.insert(kind.to_string());
+    }
+
+    pub fn optional_search_cut(&mut self, kind: &str) {
+        self.optional_search_limited.insert(kind.to_string());
     }
 
     pub fn search_limit(&mut self, kind: &str, read: usize, found: Option<usize>) {

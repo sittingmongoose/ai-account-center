@@ -3427,7 +3427,9 @@ fn list_kind(
             partial = true;
             f.len()
         });
-    let optional_search_limited = ["claude", "codex", "omp", "muse"].contains(&kind) && ran && optional_limited;
+    let optional_search_limited = ["claude", "codex", "omp", "muse"].contains(&kind)
+        && ran
+        && (optional_limited || collector.optional_search_limited.contains(kind));
     let unconfirmed_files = if optional_search_limited {
         let settled = collector.settled.get(kind);
         let fresh = collector.fresh.get(kind);
