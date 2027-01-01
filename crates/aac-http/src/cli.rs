@@ -373,7 +373,6 @@ fn listen(args: &[String]) -> Result<Listen, String> {
                 let port = value
                     .filter(|value| value.bytes().all(|ch| ch.is_ascii_digit()))
                     .and_then(|value| value.parse::<u16>().ok())
-                    .filter(|port| *port > 0)
                     .ok_or("Invalid port number")?;
                 ports = vec![port];
             }
