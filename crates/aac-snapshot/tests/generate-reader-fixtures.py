@@ -8,10 +8,12 @@ spec=importlib.util.spec_from_loader(loader.name,loader);m=importlib.util.module
 now=dt.datetime(2027,1,15,8,tzinfo=dt.timezone.utc)
 base={'generatedAt':'2027-01-15T08:00:00Z','staleAfterSeconds':300,'accounts':[{'provider':'codex','providerLabel':'Codex','label':'Work','profile':'work','status':'ok','host':'ubuntu','sampledAt':'2027-01-15T07:59:00Z','windows':[]}]}
 cases=[]
-def case(doc,args=(),history=None,signins=None):
+ABSENT=object()
+def case(doc,args=(),history=None,signins=None,snapshot=ABSENT):
+    snapshot=doc if snapshot is ABSENT else snapshot
     out=io.StringIO()
-    with patch.object(m,'load',lambda folder,name:copy.deepcopy(history if name=='history.json' and history is not None else doc)),patch.object(m,'signins_doc',lambda folder:copy.deepcopy(signins)),patch.object(m,'now_utc',lambda:now),contextlib.redirect_stdout(out):m.main(['--dir','/snapshot',*args])
-    cases.append({'snapshot':doc,'args':list(args),'expected':m.ascii(out.getvalue()),'history':history,'signins':signins})
+    with patch.object(m,'load',lambda folder,name:copy.deepcopy(history if name=='history.json' and history is not None else doc)),patch.object(m,'signins_doc',lambda folder:copy.deepcopy(signins)),patch.object(m,'snapshot_doc',lambda folder:copy.deepcopy(snapshot)),patch.object(m,'now_utc',lambda:now),contextlib.redirect_stdout(out):m.main(['--dir','/snapshot',*args])
+    cases.append({'snapshot':snapshot,'args':list(args),'expected':m.ascii(out.getvalue()),'history':history,'signins':signins})
 doc=copy.deepcopy(base);doc['accounts'][0]['label']='Café 𐀀';case(doc);case(doc,('--json',))
 case(base);case(base,('--provider','anthropic'));case(base,('--json',))
 doc=copy.deepcopy(base);doc['accounts'][0]['listUnreadable']=True;case(doc);case(doc,('--json',))
@@ -43,5 +45,23 @@ for enabled,generated in [(False,'2027-01-15T06:00:00Z'),(False,'2027-01-15T07:5
         signins['enabled']=enabled
     for args in [(),('signins',)]:
         case(base,args,signins=signins)
+def dashboard(*rows):
+    doc=copy.deepcopy(base)
+    doc['signIn']=list(rows)
+    return doc
+TOKEN='sha256:b5d781900a1859d1'
+def token_row(platform,name,ends):
+    return {'provider':'claude','platform':platform,'name':name,'staticToken':TOKEN,'loggedOutAt':ends,'state':'ok','account':'work'}
+def sign_in_doc(*rows):
+    return {'version':1,'runner':'ubuntu','generatedAt':'2027-01-15T06:00:00Z','staleAfterSeconds':3600,'renewWithinHours':12,'needsYou':[],'enabled':True,'signIns':list(rows)}
+token_row_on_ubuntu=sign_in_doc({'host':'ubuntu','profile':'default','email':None,'state':'no_end_date','signInEndsAt':None,'usesSettingsToken':True,'savedLoginEndsAt':'2027-01-14T00:00:00Z'})
+for args in [('signins',),('signins','--json')]:
+    case(base,args,signins=token_row_on_ubuntu,snapshot=dashboard(token_row('ubuntu','default','2027-11-29T00:00:00Z')))
+token_only_from_dashboard=sign_in_doc({'host':'mac','profile':'party','email':'test@example.invalid','state':'no_end_date','signInEndsAt':None})
+for args in [('signins',),('signins','--json')]:
+    case(base,args,signins=token_only_from_dashboard,snapshot=dashboard(token_row('mac','party','2027-11-29T00:00:00Z')))
+case(base,('signins',),signins=token_row_on_ubuntu,snapshot=None)
+case(base,('signins',),signins=token_row_on_ubuntu,snapshot=dashboard(token_row('windows','default','2027-12-01T00:00:00Z'),token_row('mac','work','2027-12-01T00:00:00Z')))
+case(base,('signins',),signins=sign_in_doc({'host':'odroid','profile':'gmail','email':'test@example.invalid','state':'ok','signInEndsAt':'2027-01-16T08:00:00Z'}),snapshot=dashboard({'provider':'claude','platform':'odroid','name':'gmail','loggedOutAt':'2027-02-01T00:00:00Z','state':'ok'}))
 open(ROOT/'crates/aac-snapshot/tests/fixtures/reader-corpus.json','w').write(json.dumps(cases,indent=2)+'\n')
 print(len(cases),'oracle cases')

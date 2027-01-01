@@ -3303,5 +3303,360 @@
         }
       ]
     }
+  },
+  {
+    "snapshot": {
+      "generatedAt": "2027-01-15T08:00:00Z",
+      "staleAfterSeconds": 300,
+      "accounts": [
+        {
+          "provider": "codex",
+          "providerLabel": "Codex",
+          "label": "Work",
+          "profile": "work",
+          "status": "ok",
+          "host": "ubuntu",
+          "sampledAt": "2027-01-15T07:59:00Z",
+          "windows": []
+        }
+      ],
+      "signIn": [
+        {
+          "provider": "claude",
+          "platform": "ubuntu",
+          "name": "default",
+          "staticToken": "sha256:b5d781900a1859d1",
+          "loggedOutAt": "2027-11-29T00:00:00Z",
+          "state": "ok",
+          "account": "work"
+        }
+      ]
+    },
+    "args": [
+      "signins"
+    ],
+    "expected": "Claude sign-in renewal on ubuntu last ran 2h 0m ago: sign-ins are not being renewed.\nClaude Code sign-ins (renewal runner on ubuntu; each renews by itself 12 hours before it ends)\n  Ubuntu VM default     ?                              no_end_date the token in the settings file ends Nov 29 00:00 UTC (in 317d 16h); the saved login ends Jan 14 00:00 UTC (1d 8h ago), unused\n",
+    "history": null,
+    "signins": {
+      "version": 1,
+      "runner": "ubuntu",
+      "generatedAt": "2027-01-15T06:00:00Z",
+      "staleAfterSeconds": 3600,
+      "renewWithinHours": 12,
+      "needsYou": [],
+      "enabled": true,
+      "signIns": [
+        {
+          "host": "ubuntu",
+          "profile": "default",
+          "email": null,
+          "state": "no_end_date",
+          "signInEndsAt": null,
+          "usesSettingsToken": true,
+          "savedLoginEndsAt": "2027-01-14T00:00:00Z"
+        }
+      ]
+    }
+  },
+  {
+    "snapshot": {
+      "generatedAt": "2027-01-15T08:00:00Z",
+      "staleAfterSeconds": 300,
+      "accounts": [
+        {
+          "provider": "codex",
+          "providerLabel": "Codex",
+          "label": "Work",
+          "profile": "work",
+          "status": "ok",
+          "host": "ubuntu",
+          "sampledAt": "2027-01-15T07:59:00Z",
+          "windows": []
+        }
+      ],
+      "signIn": [
+        {
+          "provider": "claude",
+          "platform": "ubuntu",
+          "name": "default",
+          "staticToken": "sha256:b5d781900a1859d1",
+          "loggedOutAt": "2027-11-29T00:00:00Z",
+          "state": "ok",
+          "account": "work"
+        }
+      ]
+    },
+    "args": [
+      "signins",
+      "--json"
+    ],
+    "expected": "{\n  \"version\": 1,\n  \"runner\": \"ubuntu\",\n  \"generatedAt\": \"2027-01-15T06:00:00Z\",\n  \"staleAfterSeconds\": 3600,\n  \"renewWithinHours\": 12,\n  \"needsYou\": [],\n  \"enabled\": true,\n  \"signIns\": [\n    {\n      \"host\": \"ubuntu\",\n      \"profile\": \"default\",\n      \"email\": null,\n      \"state\": \"no_end_date\",\n      \"signInEndsAt\": \"2027-11-29T00:00:00Z\",\n      \"usesSettingsToken\": true,\n      \"savedLoginEndsAt\": \"2027-01-14T00:00:00Z\"\n    }\n  ]\n}\n",
+    "history": null,
+    "signins": {
+      "version": 1,
+      "runner": "ubuntu",
+      "generatedAt": "2027-01-15T06:00:00Z",
+      "staleAfterSeconds": 3600,
+      "renewWithinHours": 12,
+      "needsYou": [],
+      "enabled": true,
+      "signIns": [
+        {
+          "host": "ubuntu",
+          "profile": "default",
+          "email": null,
+          "state": "no_end_date",
+          "signInEndsAt": null,
+          "usesSettingsToken": true,
+          "savedLoginEndsAt": "2027-01-14T00:00:00Z"
+        }
+      ]
+    }
+  },
+  {
+    "snapshot": {
+      "generatedAt": "2027-01-15T08:00:00Z",
+      "staleAfterSeconds": 300,
+      "accounts": [
+        {
+          "provider": "codex",
+          "providerLabel": "Codex",
+          "label": "Work",
+          "profile": "work",
+          "status": "ok",
+          "host": "ubuntu",
+          "sampledAt": "2027-01-15T07:59:00Z",
+          "windows": []
+        }
+      ],
+      "signIn": [
+        {
+          "provider": "claude",
+          "platform": "mac",
+          "name": "party",
+          "staticToken": "sha256:b5d781900a1859d1",
+          "loggedOutAt": "2027-11-29T00:00:00Z",
+          "state": "ok",
+          "account": "work"
+        }
+      ]
+    },
+    "args": [
+      "signins"
+    ],
+    "expected": "Claude sign-in renewal on ubuntu last ran 2h 0m ago: sign-ins are not being renewed.\nClaude Code sign-ins (renewal runner on ubuntu; each renews by itself 12 hours before it ends)\n  Mac      party       test@example.invalid           no_end_date the token in the settings file ends Nov 29 00:00 UTC (in 317d 16h)\n",
+    "history": null,
+    "signins": {
+      "version": 1,
+      "runner": "ubuntu",
+      "generatedAt": "2027-01-15T06:00:00Z",
+      "staleAfterSeconds": 3600,
+      "renewWithinHours": 12,
+      "needsYou": [],
+      "enabled": true,
+      "signIns": [
+        {
+          "host": "mac",
+          "profile": "party",
+          "email": "test@example.invalid",
+          "state": "no_end_date",
+          "signInEndsAt": null
+        }
+      ]
+    }
+  },
+  {
+    "snapshot": {
+      "generatedAt": "2027-01-15T08:00:00Z",
+      "staleAfterSeconds": 300,
+      "accounts": [
+        {
+          "provider": "codex",
+          "providerLabel": "Codex",
+          "label": "Work",
+          "profile": "work",
+          "status": "ok",
+          "host": "ubuntu",
+          "sampledAt": "2027-01-15T07:59:00Z",
+          "windows": []
+        }
+      ],
+      "signIn": [
+        {
+          "provider": "claude",
+          "platform": "mac",
+          "name": "party",
+          "staticToken": "sha256:b5d781900a1859d1",
+          "loggedOutAt": "2027-11-29T00:00:00Z",
+          "state": "ok",
+          "account": "work"
+        }
+      ]
+    },
+    "args": [
+      "signins",
+      "--json"
+    ],
+    "expected": "{\n  \"version\": 1,\n  \"runner\": \"ubuntu\",\n  \"generatedAt\": \"2027-01-15T06:00:00Z\",\n  \"staleAfterSeconds\": 3600,\n  \"renewWithinHours\": 12,\n  \"needsYou\": [],\n  \"enabled\": true,\n  \"signIns\": [\n    {\n      \"host\": \"mac\",\n      \"profile\": \"party\",\n      \"email\": \"test@example.invalid\",\n      \"state\": \"no_end_date\",\n      \"signInEndsAt\": \"2027-11-29T00:00:00Z\",\n      \"usesSettingsToken\": true\n    }\n  ]\n}\n",
+    "history": null,
+    "signins": {
+      "version": 1,
+      "runner": "ubuntu",
+      "generatedAt": "2027-01-15T06:00:00Z",
+      "staleAfterSeconds": 3600,
+      "renewWithinHours": 12,
+      "needsYou": [],
+      "enabled": true,
+      "signIns": [
+        {
+          "host": "mac",
+          "profile": "party",
+          "email": "test@example.invalid",
+          "state": "no_end_date",
+          "signInEndsAt": null
+        }
+      ]
+    }
+  },
+  {
+    "snapshot": null,
+    "args": [
+      "signins"
+    ],
+    "expected": "Claude sign-in renewal on ubuntu last ran 2h 0m ago: sign-ins are not being renewed.\nClaude Code sign-ins (renewal runner on ubuntu; each renews by itself 12 hours before it ends)\n  Ubuntu VM default     ?                              no_end_date the token in the settings file, end not read on this computer; the saved login ends Jan 14 00:00 UTC (1d 8h ago), unused\n",
+    "history": null,
+    "signins": {
+      "version": 1,
+      "runner": "ubuntu",
+      "generatedAt": "2027-01-15T06:00:00Z",
+      "staleAfterSeconds": 3600,
+      "renewWithinHours": 12,
+      "needsYou": [],
+      "enabled": true,
+      "signIns": [
+        {
+          "host": "ubuntu",
+          "profile": "default",
+          "email": null,
+          "state": "no_end_date",
+          "signInEndsAt": null,
+          "usesSettingsToken": true,
+          "savedLoginEndsAt": "2027-01-14T00:00:00Z"
+        }
+      ]
+    }
+  },
+  {
+    "snapshot": {
+      "generatedAt": "2027-01-15T08:00:00Z",
+      "staleAfterSeconds": 300,
+      "accounts": [
+        {
+          "provider": "codex",
+          "providerLabel": "Codex",
+          "label": "Work",
+          "profile": "work",
+          "status": "ok",
+          "host": "ubuntu",
+          "sampledAt": "2027-01-15T07:59:00Z",
+          "windows": []
+        }
+      ],
+      "signIn": [
+        {
+          "provider": "claude",
+          "platform": "windows",
+          "name": "default",
+          "staticToken": "sha256:b5d781900a1859d1",
+          "loggedOutAt": "2027-12-01T00:00:00Z",
+          "state": "ok",
+          "account": "work"
+        },
+        {
+          "provider": "claude",
+          "platform": "mac",
+          "name": "work",
+          "staticToken": "sha256:b5d781900a1859d1",
+          "loggedOutAt": "2027-12-01T00:00:00Z",
+          "state": "ok",
+          "account": "work"
+        }
+      ]
+    },
+    "args": [
+      "signins"
+    ],
+    "expected": "Claude sign-in renewal on ubuntu last ran 2h 0m ago: sign-ins are not being renewed.\nClaude Code sign-ins (renewal runner on ubuntu; each renews by itself 12 hours before it ends)\n  Ubuntu VM default     ?                              no_end_date the token in the settings file, end not read on this computer; the saved login ends Jan 14 00:00 UTC (1d 8h ago), unused\n",
+    "history": null,
+    "signins": {
+      "version": 1,
+      "runner": "ubuntu",
+      "generatedAt": "2027-01-15T06:00:00Z",
+      "staleAfterSeconds": 3600,
+      "renewWithinHours": 12,
+      "needsYou": [],
+      "enabled": true,
+      "signIns": [
+        {
+          "host": "ubuntu",
+          "profile": "default",
+          "email": null,
+          "state": "no_end_date",
+          "signInEndsAt": null,
+          "usesSettingsToken": true,
+          "savedLoginEndsAt": "2027-01-14T00:00:00Z"
+        }
+      ]
+    }
+  },
+  {
+    "snapshot": {
+      "generatedAt": "2027-01-15T08:00:00Z",
+      "staleAfterSeconds": 300,
+      "accounts": [
+        {
+          "provider": "codex",
+          "providerLabel": "Codex",
+          "label": "Work",
+          "profile": "work",
+          "status": "ok",
+          "host": "ubuntu",
+          "sampledAt": "2027-01-15T07:59:00Z",
+          "windows": []
+        }
+      ],
+      "signIn": [
+        {
+          "provider": "claude",
+          "platform": "odroid",
+          "name": "gmail",
+          "loggedOutAt": "2027-02-01T00:00:00Z",
+          "state": "ok"
+        }
+      ]
+    },
+    "args": [
+      "signins"
+    ],
+    "expected": "Claude sign-in renewal on ubuntu last ran 2h 0m ago: sign-ins are not being renewed.\nClaude Code sign-ins (renewal runner on ubuntu; each renews by itself 12 hours before it ends)\n  Odroid   gmail       test@example.invalid           ok          ends Jan 16 08:00 UTC (in 1d 0h)\n",
+    "history": null,
+    "signins": {
+      "version": 1,
+      "runner": "ubuntu",
+      "generatedAt": "2027-01-15T06:00:00Z",
+      "staleAfterSeconds": 3600,
+      "renewWithinHours": 12,
+      "needsYou": [],
+      "enabled": true,
+      "signIns": [
+        {
+          "host": "odroid",
+          "profile": "gmail",
+          "email": "test@example.invalid",
+          "state": "ok",
+          "signInEndsAt": "2027-01-16T08:00:00Z"
+        }
+      ]
+    }
   }
 ]

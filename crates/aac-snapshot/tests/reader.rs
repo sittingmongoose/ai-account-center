@@ -214,11 +214,13 @@ fn python_oracle_text_and_json() {
                 .expect("valid offline reader fixture");
             }
         }
-        std::fs::write(
-            folder.join("usage.json"),
-            serde_json::to_vec(&c["snapshot"]).expect("valid offline reader fixture"),
-        )
-        .expect("valid offline reader fixture");
+        if !c["snapshot"].is_null() {
+            std::fs::write(
+                folder.join("usage.json"),
+                serde_json::to_vec(&c["snapshot"]).expect("valid offline reader fixture"),
+            )
+            .expect("valid offline reader fixture");
+        }
         let mut args = c["args"]
             .as_array()
             .expect("valid offline reader fixture")
@@ -389,6 +391,43 @@ fn renewal_on_but_stopped_keeps_the_warning() {
 }
 
 #[test]
+fn a_signins_row_keeps_its_words_when_the_snapshot_cannot_be_read() {
+    let now = aac_snapshot::js::date_parse_str("2027-01-15T08:00:00Z")
+        .expect("valid offline reader fixture");
+    let folder = tempfile::Builder::new()
+        .prefix("aac-reader-unreadable-snapshot-")
+        .tempdir()
+        .expect("valid offline reader fixture");
+    let signins = json!({
+        "version": 1, "runner": "ubuntu", "generatedAt": "2027-01-15T06:00:00Z",
+        "staleAfterSeconds": 3600, "renewWithinHours": 12, "needsYou": [],
+        "signIns": [{"host": "ubuntu", "profile": "default", "state": "no_end_date",
+                     "signInEndsAt": null, "usesSettingsToken": true}]
+    });
+    std::fs::write(
+        folder.path().join("claude-signins.json"),
+        serde_json::to_vec(&signins).expect("valid offline reader fixture"),
+    )
+    .expect("valid offline reader fixture");
+    std::fs::write(folder.path().join("usage.json"), b"{").expect("valid offline reader fixture");
+    let opts = Options::parse(&[
+        "signins".into(),
+        "--dir".into(),
+        folder.path().display().to_string(),
+    ])
+    .expect("valid offline reader fixture");
+    let out = aac_snapshot::reader::ascii(
+        &aac_snapshot::reader::run(&opts, now)
+            .expect("valid offline reader fixture")
+            .text,
+    );
+    assert!(
+        out.contains("the token in the settings file, end not read on this computer"),
+        "{out}"
+    );
+}
+
+#[test]
 fn the_native_reader_prints_the_login_attention_line() {
     let now = aac_snapshot::js::date_parse_str("2027-01-15T08:00:00Z")
         .expect("valid offline reader fixture");
@@ -466,6 +505,93 @@ fn the_portable_reader_prints_the_same_login_attention_line() {
         assert!(output.status.success(), "{out}");
         assert!(out.lines().any(|l| l == line), "{out}");
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn the_portable_reader_takes_the_token_end_from_the_snapshot() {
+    let reader = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../scripts/agent-usage/aac-usage");
+    let folder = tempfile::Builder::new()
+        .prefix("aac-reader-portable-signins-")
+        .tempdir()
+        .expect("valid offline reader fixture")
+        .keep();
+    let signins = json!({
+        "version": 1, "runner": "ubuntu", "generatedAt": "2027-01-15T06:00:00Z",
+        "staleAfterSeconds": 3600, "renewWithinHours": 12, "needsYou": [], "signIns": [
+            {"host": "ubuntu", "profile": "default", "state": "no_end_date",
+             "signInEndsAt": null, "usesSettingsToken": true,
+             "savedLoginEndsAt": "2027-01-14T00:00:00Z"},
+            {"host": "mac", "profile": "party", "state": "no_end_date", "signInEndsAt": null},
+            {"host": "odroid", "profile": "gmail", "state": "ok",
+             "signInEndsAt": "2027-01-16T08:00:00Z"}
+        ]
+    });
+    let snapshot = json!({
+        "generatedAt": "2027-01-15T08:00:00Z", "staleAfterSeconds": 300, "accounts": [],
+        "signIn": [
+            {"provider": "claude", "platform": "ubuntu", "name": "default",
+             "staticToken": "sha256:b5d781900a1859d1", "loggedOutAt": "2027-11-29T00:00:00Z",
+             "state": "ok", "account": "work"},
+            {"provider": "claude", "platform": "mac", "name": "party",
+             "staticToken": "sha256:b5d781900a1859d1", "loggedOutAt": "2027-12-01T00:00:00Z",
+             "state": "ok", "account": "work"},
+            {"provider": "claude", "platform": "odroid", "name": "gmail",
+             "loggedOutAt": "2027-02-01T00:00:00Z", "state": "ok"}
+        ]
+    });
+    std::fs::write(
+        folder.join("claude-signins.json"),
+        serde_json::to_vec(&signins).expect("valid offline reader fixture"),
+    )
+    .expect("valid offline reader fixture");
+    std::fs::write(
+        folder.join("usage.json"),
+        serde_json::to_vec(&snapshot).expect("valid offline reader fixture"),
+    )
+    .expect("valid offline reader fixture");
+    let run = |folder: &std::path::Path| {
+        let output = std::process::Command::new("python3")
+            .arg("-I")
+            .arg(&reader)
+            .arg("signins")
+            .arg("--dir")
+            .arg(folder)
+            .env_remove("AAC_USAGE_DIR")
+            .output()
+            .expect("python3 runs the portable reader");
+        let out = String::from_utf8_lossy(&output.stdout).into_owned();
+        assert!(output.status.success(), "{out}");
+        out
+    };
+    let out = run(&folder);
+    assert!(
+        out.contains("the token in the settings file ends Nov 29 00:00 UTC"),
+        "{out}"
+    );
+    assert!(
+        out.contains("the saved login ends Jan 14 00:00 UTC"),
+        "{out}"
+    );
+    assert!(
+        out.contains("the token in the settings file ends Dec 01 00:00 UTC"),
+        "{out}"
+    );
+    assert!(out.contains("ends Jan 16 08:00 UTC"), "{out}");
+    assert!(!out.contains("Feb 01"), "{out}");
+    let bare = folder.join("bare");
+    std::fs::create_dir(&bare).expect("valid offline reader fixture");
+    std::fs::write(
+        bare.join("claude-signins.json"),
+        serde_json::to_vec(&signins).expect("valid offline reader fixture"),
+    )
+    .expect("valid offline reader fixture");
+    let out = run(&bare);
+    assert!(
+        out.contains("the token in the settings file, end not read on this computer"),
+        "{out}"
+    );
 }
 
 #[test]
