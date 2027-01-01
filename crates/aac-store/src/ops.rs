@@ -100,6 +100,14 @@ struct BackupArgs {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
+struct AcceptLossArgs {
+    file: String,
+    #[serde(default)]
+    note: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct BurnArgs {
     series: Vec<usage::SeriesRef>,
     spans_ms: Vec<u64>,
@@ -353,6 +361,10 @@ pub fn call(engine: &Engine, method: &str, args: &str) -> Result<Json> {
             };
             json!({ "sealed": sealed, "closed": closed, "pruned": pruned, "migrated": migrated, "retired": retired, "verified": verified, "compacted": compacted,
                     "activity": { "closed": activity_closed, "pruned": activity_pruned } })
+        }
+        "acceptLoss" => {
+            let a: AcceptLossArgs = parse(args)?;
+            engine.accept_loss(&a.file, &a.note)?
         }
         "backup" => {
             let a: BackupArgs = parse(args)?;

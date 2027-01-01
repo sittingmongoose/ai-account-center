@@ -5,7 +5,7 @@ use crate::fail;
 use crate::fsx;
 use crate::gate::{Ask, Gate, begin_alone};
 use crate::log::{
-    BufferedEvent, Content, EncodedEvent, Finding, Log, SEGMENT_DEGRADED, SEGMENT_MISSING, SEGMENT_NOT_READ,
+    Accepted, BufferedEvent, Content, EncodedEvent, Finding, Log, SEGMENT_DEGRADED, SEGMENT_MISSING, SEGMENT_NOT_READ,
     SEGMENT_UNREADABLE, SegmentEntry, UNREADABLE,
 };
 use redb::{Database, ReadableDatabase, ReadableTable, WriteTransaction};
@@ -30,7 +30,7 @@ const RESTORE_STAGING_PREFIX: &str = "restore-";
 pub const STATS_META: &str = "redb_stats_v1";
 pub const STATS_REFRESH_MS: u64 = 6 * 60 * 60 * 1000;
 pub const VERIFIED_GENERATION_META: &str = "verified_generation_v1";
-const FILLED_WITHOUT_META: &str = "filled_without_v1";
+pub(crate) const FILLED_WITHOUT_META: &str = "filled_without_v1";
 const VERIFIED_RULE: u32 = 2;
 
 fn checkpoint_digest<T: ReadableTable<&'static str, &'static [u8]>>(table: &T) -> Result<String> {
@@ -1002,9 +1002,31 @@ impl Engine {
     pub fn status(&self) -> Result<Json> {
         let logs = self.lock_logs()?;
         let log_info = json!({ "readings": logs.readings.info(), "ledger": logs.ledger.info() });
-        let persisted_loss = [&logs.readings, &logs.ledger]
-            .iter()
-            .any(|log| log.manifest().segments.iter().any(|s| s.state != "sealed"));
+        let persisted_loss = [&logs.readings, &logs.ledger].iter().any(|log| {
+            log.manifest()
+                .segments
+                .iter()
+                .any(|s| s.state != "sealed" && s.accepted.is_none())
+        });
+        let mut losses_accepted = Vec::new();
+        let mut accepted_at: Vec<(String, u64)> = Vec::new();
+        for log in [&logs.readings, &logs.ledger] {
+            for segment in &log.manifest().segments {
+                let Some(accepted) = &segment.accepted else {
+                    continue;
+                };
+                accepted_at.push((log.name.clone(), segment.start_seq));
+                losses_accepted.push(json!({
+                    "log": log.name,
+                    "file": segment.file_name(),
+                    "startSeq": segment.start_seq,
+                    "endSeq": segment.end_seq,
+                    "kind": accepted.kind,
+                    "acceptedAt": accepted.at_ms,
+                    "note": accepted.note,
+                }));
+            }
+        }
         drop(logs);
         let db_bytes = fs::metadata(self.dir.join(REDB_FILE)).map(|m| m.len()).unwrap_or(0);
         let db_stats = match self.measured_stats() {
@@ -1050,9 +1072,22 @@ impl Engine {
             }
             Ok((checkpoints, meta))
         })?;
-        let not_there = self.files_not_there.lock().unwrap().clone();
+        let accepted_here = |finding: &Finding| {
+            accepted_at
+                .iter()
+                .any(|(log, at)| &finding.log == log && finding.start_seq == Some(*at))
+        };
+        let not_there: Vec<Finding> = self
+            .files_not_there
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|finding| !accepted_here(*finding))
+            .cloned()
+            .collect();
         let mut findings = self.findings.lock().unwrap().clone();
         merge_findings(&mut findings, not_there.iter().cloned());
+        findings.retain(|finding| !accepted_here(finding));
         Ok(json!({
             "state": if persisted_loss || !not_there.is_empty() || findings.iter().any(|f| is_loss(&f.kind)) {
                 "degraded"
@@ -1071,6 +1106,7 @@ impl Engine {
             "checkpoints": checkpoints,
             "meta": meta,
             "findings": findings,
+            "lossesAccepted": losses_accepted,
         }))
     }
 
@@ -1221,13 +1257,58 @@ impl Engine {
         let logs = self.lock_logs()?;
         let log = logs.peek(LogId::Readings);
         let segments = &log.manifest().segments;
-        let Some(last) = segments.iter().rfind(|s| filled_without.contains(&s.start_seq)) else {
+        let Some(last) = segments
+            .iter()
+            .rfind(|s| filled_without.contains(&s.start_seq) && s.accepted.is_none())
+        else {
             return Ok(None);
         };
         if self.leaving_by_retention(segments, now, through) < Some(last.start_seq) {
             return Ok(Some(last.file_name()));
         }
         Ok(log.retirement(last.start_seq, &|| self.gate.ask())?.waits_for)
+    }
+
+    pub fn accept_loss(&self, file: &str, note: &str) -> Result<Json> {
+        let filled_without = self.with_db(|db| readings_filled_without(&db.begin_read()?.open_table(db::META)?))?;
+        let mut logs = self.lock_logs()?;
+        let Some(entry) = logs.peek(LogId::Readings).segment_named(file) else {
+            fail!("no_such_file", "{file} is not a readings file of this store");
+        };
+        if let Some(already) = &entry.accepted {
+            return Ok(
+                json!({ "file": file, "already": true, "acceptedAt": already.at_ms, "startSeq": entry.start_seq, "endSeq": entry.end_seq }),
+            );
+        }
+        match entry.content(&self.dir) {
+            Content::Gone => {}
+            Content::NotNow(error) => fail!("held", "{file} is only held right now, not lost: {}", error.message),
+            _ => fail!("not_lost", "{file} is here, not lost"),
+        }
+        if !filled_without.contains(&entry.start_seq) {
+            fail!("not_lost", "nothing was read without {file}, so nothing is lost");
+        }
+        let accepted = Accepted {
+            at_ms: now_ms(),
+            kind: SEGMENT_MISSING.to_string(),
+            note: note.to_string(),
+        };
+        let payload = json!({
+            "log": "readings",
+            "file": file,
+            "start_seq": entry.start_seq,
+            "end_seq": entry.end_seq,
+            "kind": &accepted.kind,
+            "atMs": accepted.at_ms,
+            "note": &accepted.note,
+        });
+        let event = Event::new("store.loss_accepted", now_ms(), crate::msgpack::from_json(&payload)?);
+        let (start, end) = (entry.start_seq, entry.end_seq);
+        self.commit_locked(&mut logs, LogId::Ledger, |batch| batch.push(event).map(|_| ()))?;
+        logs.get(LogId::Readings).accept(start, accepted.clone())?;
+        Ok(
+            json!({ "file": file, "startSeq": start, "endSeq": end, "acceptedAt": accepted.at_ms, "kind": accepted.kind }),
+        )
     }
 
     pub fn verify(&self) -> Result<Json> {

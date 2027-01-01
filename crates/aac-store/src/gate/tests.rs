@@ -202,6 +202,34 @@ const WRITERS: &[Writer] = &[
         },
     },
     Writer {
+        name: "engine::accept_loss",
+        prepare: |engine, _| {
+            ingest_usage(engine, Path::new(""));
+            engine.lock_logs().unwrap().readings.seal().unwrap();
+            let start = {
+                let logs = engine.lock_logs().unwrap();
+                let segment = logs.readings.manifest().segments.last().expect("a sealed segment");
+                std::fs::remove_file(logs.readings.dir().join(segment.file_name())).unwrap();
+                segment.start_seq
+            };
+            engine
+                .set_meta(crate::engine::FILLED_WITHOUT_META, &json!([start]).to_string())
+                .unwrap();
+        },
+        write: |engine, _| {
+            let file = {
+                let logs = engine.lock_logs()?;
+                logs.readings
+                    .manifest()
+                    .segments
+                    .last()
+                    .map(|segment| segment.file_name())
+                    .unwrap_or_default()
+            };
+            engine.accept_loss(&file, "").map(|_| ())
+        },
+    },
+    Writer {
         name: "engine::backup",
         prepare: |engine, root| {
             record_usage(engine, 1, now_ms());
@@ -750,6 +778,10 @@ enum Seen {
 
 fn close_at_ask(writer: &Writer, nth: usize) -> bool {
     let (root, engine) = prepared(writer);
+    let already: Vec<Json> = engine.status().unwrap()["findings"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
     let (saw, seen) = mpsc::channel();
     let (go_on, wait) = mpsc::channel();
     let asked = saw.clone();
@@ -797,7 +829,17 @@ fn close_at_ask(writer: &Writer, nth: usize) -> bool {
         assert_eq!(changed(&closed, &files(folder)), Vec::<PathBuf>::new(), "{context}");
         drop(engine);
         let reopened = open(folder);
-        assert_eq!(reopened.status().unwrap()["findings"], json!([]), "{context}");
+        let fresh: Vec<Json> = reopened.status().unwrap()["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|finding| !already.contains(finding))
+            .cloned()
+            .collect();
+        assert!(
+            fresh.is_empty(),
+            "{context}: a close during a write left findings the store did not already hold: {fresh:?}"
+        );
         true
     })
 }

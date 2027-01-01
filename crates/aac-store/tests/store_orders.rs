@@ -266,17 +266,28 @@ impl World {
         let invented: Vec<&String> = shown.difference(&self.rows.written).collect();
         ensure(invented.is_empty(), || format!("rows nobody wrote: {invented:?}"))?;
         if state == "ready" {
+            let raw = self.engine().status().unwrap();
+            let accepted: Vec<String> = raw["lossesAccepted"]
+                .as_array()
+                .map(|list| {
+                    list.iter()
+                        .filter_map(|one| one["file"].as_str())
+                        .map(str::to_owned)
+                        .collect()
+                })
+                .unwrap_or_default();
             let unnamed: Vec<String> = self
                 .away
                 .iter()
                 .filter(|a| a.noticed)
                 .map(|a| file_name(&a.path))
+                .filter(|name| !accepted.contains(name))
                 .collect();
             ensure(unnamed.is_empty(), || {
                 format!("ready while files are away: {unnamed:?} {findings}")
             })?;
             let missing: Vec<&String> = self.rows.expected.difference(&shown).collect();
-            ensure(missing.is_empty(), || {
+            ensure(missing.is_empty() || !accepted.is_empty(), || {
                 format!("ready while rows are not shown: {missing:?}")
             })?;
         }
@@ -902,6 +913,80 @@ fn a_file_that_never_comes_back_holds_the_days_only_until_retention_takes_it() {
         .map(|p| p[5].as_u64().unwrap())
         .collect();
     assert_eq!(readings, [3], "the day keeps what the file left");
+}
+
+#[test]
+fn accepting_a_lost_readings_file_lets_the_open_days_close() {
+    let steps = after_two_files(&[Backup { with_database: false }, Gone(0), Restart]);
+    let mut world = run_new(&steps);
+    let gone = file_name(&world.away[0].path);
+    let answer = world.close_day().unwrap();
+    assert_eq!(
+        answer["closed"],
+        json!({ "closed": [], "waitsFor": gone }),
+        "before the command the days wait"
+    );
+    assert_eq!(world.status().0, "degraded", "the store is degraded before the command");
+
+    let accepted = call(world.engine(), "acceptLoss", json!({ "file": gone })).unwrap();
+    assert_eq!(accepted["file"].as_str(), Some(gone.as_str()), "{accepted}");
+    let start = accepted["startSeq"].as_u64().expect("a segment start");
+    let end = accepted["endSeq"].as_u64().expect("a segment end");
+    assert_eq!(accepted["kind"], json!("segment_missing"), "{accepted}");
+
+    let status = world.engine().status().unwrap();
+    assert_eq!(status["state"], json!("ready"), "after the command: {status}");
+    assert_eq!(
+        status["lossesAccepted"],
+        json!([{
+            "log": "readings",
+            "file": gone,
+            "startSeq": start,
+            "endSeq": end,
+            "kind": "segment_missing",
+            "acceptedAt": accepted["acceptedAt"],
+            "note": "",
+        }]),
+        "status says what was accepted: {status}"
+    );
+
+    let closed = world.close_day().unwrap();
+    let days = closed["closed"]["closed"].as_array().unwrap();
+    assert!(!days.is_empty(), "after the command the days close: {closed}");
+    assert!(closed["closed"].get("waitsFor").is_none(), "{closed}");
+
+    let world = run(world, &[Restart]).unwrap();
+    let status = world.engine().status().unwrap();
+    assert_eq!(
+        status["state"],
+        json!("ready"),
+        "a restart keeps the acceptance: {status}"
+    );
+    assert_eq!(status["lossesAccepted"].as_array().unwrap().len(), 1, "{status}");
+}
+
+#[test]
+fn accept_loss_refuses_a_file_that_is_here_or_only_held() {
+    let world = run_new(&after_two_files(&[]));
+    let here = file_name(&world.files_here()[0]);
+    let refused = call(world.engine(), "acceptLoss", json!({ "file": here })).unwrap_err();
+    assert!(refused.contains("not_lost"), "{refused}");
+
+    let world = run_new(&after_two_files(&[Held(0)]));
+    let held = file_name(&world.away[0].path);
+    let refused = call(world.engine(), "acceptLoss", json!({ "file": held })).unwrap_err();
+    assert!(!refused.contains("no_such_file"), "{refused}");
+    assert!(refused.contains("held") || refused.contains("not_lost"), "{refused}");
+    let status = world.engine().status().unwrap();
+    assert_eq!(status["lossesAccepted"].as_array().unwrap().len(), 0, "{status}");
+
+    let refused = call(
+        world.engine(),
+        "acceptLoss",
+        json!({ "file": "readings-0000-0000.seglog" }),
+    )
+    .unwrap_err();
+    assert!(refused.contains("no_such_file"), "{refused}");
 }
 
 #[test]

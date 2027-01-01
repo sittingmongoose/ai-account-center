@@ -23,6 +23,15 @@ const CODES: &[(&str, &str)] = &[
         "invalid",
         "That is not an AI Account Center store backup folder.",
     ),
+    (
+        "no_such_file",
+        "There is no file of that name in this store. Nothing was accepted.",
+    ),
+    (
+        "held",
+        "That file is only held right now, not lost. Nothing was accepted.",
+    ),
+    ("not_lost", "Nothing is lost, so nothing was accepted."),
 ];
 
 pub fn help() -> String {
@@ -36,6 +45,8 @@ pub fn help() -> String {
         "  check                  Re-hash every sealed log segment (dashboard stopped)",
         "  backup                 Write a verified backup now (dashboard stopped)",
         "  restore <backup-dir>   Restore a backup folder (dashboard stopped)",
+        "  accept-loss <file>     Accept that a lost readings file never comes back",
+        "                         (dashboard stopped); the open days then close",
         "",
         "While the dashboard runs it holds the store; status then reads GET /api/store/status",
         "when AAC_DASHBOARD_URL and AAC_DEVICE_TOKEN (a paired device token) are set.",
@@ -58,6 +69,14 @@ fn code_message(code: &str) -> String {
         .find(|(name, _)| *name == code)
         .map(|(_, text)| (*text).to_string())
         .unwrap_or_else(|| format!("The store refused this ({code})."))
+}
+
+fn usage_line(command: &str) -> String {
+    match command {
+        "restore" => "Usage: ai-account-center dashboard store restore <backup-dir>".to_string(),
+        "accept-loss" => "Usage: ai-account-center dashboard store accept-loss <file>".to_string(),
+        _ => "Usage: ai-account-center dashboard store <status|check|backup>".to_string(),
+    }
 }
 
 fn call(slot: &Slot, method: &str, payload: Value) -> Result<Value, aac_store::error::Error> {
@@ -113,12 +132,16 @@ pub fn run(args: &[String], root: &Path) -> i32 {
         print!("{}", help());
         return 0;
     }
-    if !matches!(command.as_str(), "status" | "check" | "backup" | "restore") {
+    if !matches!(
+        command.as_str(),
+        "status" | "check" | "backup" | "restore" | "accept-loss"
+    ) {
         err("[X] Unknown store command. Run: ai-account-center dashboard store help\n");
         return 1;
     }
-    if (command == "restore" && rest.len() != 1) || (command != "restore" && !rest.is_empty()) {
-        err("[X] Usage: ai-account-center dashboard store restore <backup-dir>\n");
+    let words = usize::from(matches!(command.as_str(), "restore" | "accept-loss"));
+    if rest.len() != words {
+        err(&format!("[X] {}\n", usage_line(command)));
         return 1;
     }
     let directory: PathBuf = root.join("store");
@@ -151,46 +174,59 @@ pub fn run(args: &[String], root: &Path) -> i32 {
             }
             return Err(error);
         }
-        let answer =
-            (|| -> Result<i32, aac_store::error::Error> {
-                if command == "status" {
-                    let status = call(&slot, "status", json!({}))?;
-                    line(&serde_json::to_string_pretty(&status).map_err(|error| {
+        let answer = (|| -> Result<i32, aac_store::error::Error> {
+            if command == "status" {
+                let status = call(&slot, "status", json!({}))?;
+                line(
+                    &serde_json::to_string_pretty(&status).map_err(|error| {
                         aac_store::error::Error::new("invalid", error.to_string())
-                    })?);
-                }
-                if command == "check" {
-                    let answer = call(&slot, "maintain", json!({ "verify": true }))?;
-                    let findings = answer
-                        .get("verified")
-                        .and_then(|verified| verified.get("findings"))
-                        .and_then(Value::as_array)
-                        .map(Vec::len)
-                        .unwrap_or(0);
-                    let message = if findings == 0 {
-                        "[OK] Every sealed segment matches its hash.".to_string()
-                    } else {
-                        format!("[!] {findings} integrity finding(s); see status.")
-                    };
-                    line(&message);
-                }
-                if command == "backup" {
-                    let answer = call(
-                        &slot,
-                        "backup",
-                        json!({ "roots": [directory.join("backups")], "withRedb": true }),
-                    )?;
-                    line(&format!(
-                        "[OK] Backup {} written and verified ({} files).",
-                        answer.get("id").and_then(Value::as_str).unwrap_or(""),
-                        answer
-                            .get("files")
-                            .map(Value::to_string)
-                            .unwrap_or_default()
-                    ));
-                }
-                Ok(0)
-            })();
+                    })?,
+                );
+            }
+            if command == "check" {
+                let answer = call(&slot, "maintain", json!({ "verify": true }))?;
+                let findings = answer
+                    .get("verified")
+                    .and_then(|verified| verified.get("findings"))
+                    .and_then(Value::as_array)
+                    .map(Vec::len)
+                    .unwrap_or(0);
+                let message = if findings == 0 {
+                    "[OK] Every sealed segment matches its hash.".to_string()
+                } else {
+                    format!("[!] {findings} integrity finding(s); see status.")
+                };
+                line(&message);
+            }
+            if command == "accept-loss" {
+                let answer = call(&slot, "acceptLoss", json!({ "file": rest[0], "note": "" }))?;
+                line(&format!(
+                    "[OK] Accepted the loss of {}: the records {}..{} never come back.",
+                    answer["file"].as_str().unwrap_or(&rest[0]),
+                    answer["startSeq"],
+                    answer["endSeq"]
+                ));
+                line(
+                    "     The open days close with what is here, and status lists what was accepted.",
+                );
+            }
+            if command == "backup" {
+                let answer = call(
+                    &slot,
+                    "backup",
+                    json!({ "roots": [directory.join("backups")], "withRedb": true }),
+                )?;
+                line(&format!(
+                    "[OK] Backup {} written and verified ({} files).",
+                    answer.get("id").and_then(Value::as_str).unwrap_or(""),
+                    answer
+                        .get("files")
+                        .map(Value::to_string)
+                        .unwrap_or_default()
+                ));
+            }
+            Ok(0)
+        })();
         let _ = call(&slot, "close", json!({}));
         answer
     })();
@@ -200,5 +236,33 @@ pub fn run(args: &[String], root: &Path) -> i32 {
             err(&format!("[X] {}\n", code_message(error.code)));
             1
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_store_help_names_accept_loss_and_its_refusals_are_plain() {
+        let help = help();
+        assert!(help.contains("accept-loss <file>"), "{help}");
+        assert!(help.contains("the open days then close"), "{help}");
+        assert_eq!(
+            usage_line("accept-loss"),
+            "Usage: ai-account-center dashboard store accept-loss <file>"
+        );
+        assert_eq!(
+            code_message("no_such_file"),
+            "There is no file of that name in this store. Nothing was accepted."
+        );
+        assert_eq!(
+            code_message("held"),
+            "That file is only held right now, not lost. Nothing was accepted."
+        );
+        assert_eq!(
+            code_message("not_lost"),
+            "Nothing is lost, so nothing was accepted."
+        );
     }
 }

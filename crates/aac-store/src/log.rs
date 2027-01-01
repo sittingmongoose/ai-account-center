@@ -69,6 +69,15 @@ pub struct SegmentEntry {
     pub compressed: bool,
     pub state: String,
     pub loss: Option<String>,
+    #[serde(default)]
+    pub accepted: Option<Accepted>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Accepted {
+    pub at_ms: u64,
+    pub kind: String,
+    pub note: String,
 }
 
 pub enum Content {
@@ -676,6 +685,7 @@ impl Log {
             compressed,
             state: "sealed".into(),
             loss: None,
+            accepted: None,
         };
         let named_wrong = last.map(|f| f.seq) != Some(end_seq) || first.map(|f| f.seq) != Some(start);
         if !holes.is_empty() || named_wrong {
@@ -746,6 +756,7 @@ impl Log {
                         "{problem:?} at byte {offset}, below the durable watermark {watermark}; {} hole(s)",
                         holes.len()
                     )),
+                    accepted: None,
                 };
                 if holes.is_empty() {
                     entry.loss = Some(format!("{problem:?} at byte {offset}"));
@@ -932,6 +943,7 @@ impl Log {
             compressed: false,
             state: if loss.is_some() { "degraded" } else { "sealed" }.into(),
             loss,
+            accepted: None,
         });
         self.manifest.active = None;
         self.write_manifest()
@@ -1002,6 +1014,18 @@ impl Log {
         self.write_manifest()?;
         fs::remove_file(self.dir.join(sealed_name(s, e)))?;
         fsx::sync_dir(&self.dir)
+    }
+
+    pub fn segment_named(&self, file: &str) -> Option<SegmentEntry> {
+        self.manifest.segments.iter().find(|s| s.file_name() == file).cloned()
+    }
+
+    pub fn accept(&mut self, start_seq: u64, accepted: Accepted) -> Result<()> {
+        let Some(entry) = self.manifest.segments.iter_mut().find(|s| s.start_seq == start_seq) else {
+            fail!("invalid", "that segment is not in this log");
+        };
+        entry.accepted = Some(accepted);
+        self.write_manifest()
     }
 
     pub fn retirement(&self, through_start: u64, ask: Ask<'_>) -> Result<Retirement> {
