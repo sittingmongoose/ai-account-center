@@ -111,6 +111,7 @@ mod tests {
                         location: Location::Cursor,
                         changed_at: None,
                         ends_at: None,
+                        renewable: false,
                     }],
                 }),
             },

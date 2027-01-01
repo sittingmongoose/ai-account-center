@@ -832,6 +832,7 @@ mod tests {
                 location: Location::CodexHome,
                 ends_at: None,
                 changed_at: None,
+                renewable: false,
             });
         for (status, health, text) in [
             ("needs_sign_in", "needs_you", "Sign in again"),
@@ -909,6 +910,7 @@ mod tests {
                     account: None,
                     ends_at: Some(NOW + 4 * DAY_MS),
                     changed_at: Some(NOW - DAY_MS),
+                    renewable: false,
                 }],
             }),
         };
@@ -1352,6 +1354,7 @@ mod tests {
                     location,
                     ends_at: None,
                     changed_at: None,
+                    renewable: false,
                 });
         }
         let view = compose(&accounts, Some(&report), &sign_in, &[], &inventory, NOW);
@@ -1395,6 +1398,7 @@ mod tests {
                     location: Location::T3Home,
                     ends_at: None,
                     changed_at: None,
+                    renewable: false,
                 });
             accounts.push(
                 json!({"provider": provider, "email": email, "host": "1070ti",
@@ -1811,6 +1815,7 @@ mod tests {
                     location: Location::CodexHome,
                     ends_at: None,
                     changed_at: None,
+                    renewable: false,
                 });
         }
         inventory

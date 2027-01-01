@@ -21,6 +21,7 @@ struct WireLogin {
     location: Location,
     ends_at: Option<String>,
     changed_at: Option<String>,
+    renewable: Option<bool>,
 }
 
 fn date(value: Option<String>) -> Option<i64> {
@@ -47,6 +48,7 @@ fn sanitize(wire: WireLogin, provider: ToolProvider, now: i64) -> Option<ToolLog
         location: wire.location,
         ends_at: date(wire.ends_at),
         changed_at: date(wire.changed_at).filter(|&at| at <= now),
+        renewable: wire.renewable == Some(true),
     })
 }
 
@@ -95,6 +97,7 @@ fn legacy(candidate: &Value, provider: ToolProvider) -> Option<WireLogin> {
         location,
         ends_at: None,
         changed_at: None,
+        renewable: None,
     })
 }
 
@@ -298,6 +301,7 @@ mod tests {
                 location: Location::T3Home,
                 ends_at: None,
                 changed_at: None,
+                renewable: false,
             }],
         };
 

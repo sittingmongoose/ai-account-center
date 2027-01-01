@@ -86,6 +86,8 @@ pub struct ToolLogin {
     pub location: Location,
     pub ends_at: Option<i64>,
     pub changed_at: Option<i64>,
+    #[serde(default)]
+    pub renewable: bool,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -120,6 +122,11 @@ fn row(
         Location::SavedCopy => (format!("AAC · {provider_label}"), "AAC"),
         Location::AntigravityCli => ("Antigravity CLI".into(), renewer),
         _ => (tool.into(), renewer),
+    };
+    let renewer = if provider == ToolProvider::Codex && login.renewable {
+        "AAC"
+    } else {
+        renewer
     };
     let account = login.account.as_deref().unwrap_or("Account unknown");
     let (health, health_text) = match login.ends_at {

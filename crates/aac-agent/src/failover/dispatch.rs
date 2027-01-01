@@ -532,7 +532,46 @@ fn rows(raw: &Value, provider: &str) -> Vec<(Value, Value)> {
     found.retain(|(p, _)| !ambiguous.contains(p["locator"].as_str().unwrap_or("")));
     found
 }
-fn login_presence(public: &Value, private: &Value, provider: &str, now: i64) -> Option<Value> {
+fn codex_logins(before: &Value) -> Vec<Value> {
+    let Some(logins) = before["logins"].as_array().filter(|list| list.len() <= 64) else {
+        return Vec::new();
+    };
+    let mut valid = vec![];
+    for entry in logins {
+        if digest(&entry["locator"])
+            && digest(&entry["identity"])
+            && entry["refreshTokenPresent"].is_boolean()
+            && (entry["endsAt"].is_null() || entry["endsAt"].as_i64().is_some_and(|ms| ms > 0))
+        {
+            valid.push(json!({
+                "locator": entry["locator"],
+                "identity": entry["identity"],
+                "endsAt": entry["endsAt"],
+                "refreshTokenPresent": entry["refreshTokenPresent"],
+            }));
+        }
+    }
+    valid
+}
+
+fn login_end(public: &Value, logins: &[Value]) -> Option<(Option<String>, bool)> {
+    let locator = public["locator"].as_str()?;
+    let entry = logins
+        .iter()
+        .find(|entry| entry["locator"].as_str() == Some(locator))?;
+    let ends = entry["endsAt"]
+        .as_i64()
+        .and_then(aac_num::ecma::to_iso_string);
+    Some((ends, entry["refreshTokenPresent"] == true))
+}
+
+fn login_presence(
+    public: &Value,
+    private: &Value,
+    provider: &str,
+    now: i64,
+    logins: &[Value],
+) -> Option<Value> {
     let selectors = public["selectors"].as_array()?;
     let storage = private["_credential"]["source"].as_str();
     let location = match provider {
@@ -551,11 +590,17 @@ fn login_presence(public: &Value, private: &Value, provider: &str, now: i64) -> 
         "cursor" => "cursor",
         _ => return None,
     };
-    Some(json!({
+    let mut row = json!({
         "account": public["email"],
         "location": location,
         "changedAt": timestamp(&private["_loginChangedAt"], true, now),
-    }))
+    });
+    if provider == "codex" {
+        let (ends, renewable) = login_end(public, logins).unwrap_or((None, false));
+        row["endsAt"] = json!(ends);
+        row["renewable"] = json!(renewable);
+    }
+    Some(row)
 }
 
 #[cfg(test)]
@@ -564,20 +609,31 @@ fn login_presence_uses_fixed_locations_and_the_recorded_change_date() {
     let changed = "2026-12-01T15:15:00.000Z";
     let public = json!({"selectors":["t3"], "email":null, "locator":"private-marker"});
     let private = json!({"_loginChangedAt":changed, "_token":"private-marker"});
-    let row = login_presence(&public, &private, "codex", 1_796_236_800_000).expect("reported");
+    let row = login_presence(&public, &private, "codex", 1_796_236_800_000, &[]).expect("reported");
     assert_eq!(
         row,
-        json!({"account":null, "location":"t3-home", "changedAt":changed})
+        json!({"account":null, "location":"t3-home", "changedAt":changed, "endsAt":null,
+               "renewable":false})
     );
+    let logins = [
+        json!({"locator":"private-marker", "identity":"private-marker",
+                         "endsAt": 1_800_000_000_000i64, "refreshTokenPresent": true}),
+    ];
+    let held =
+        login_presence(&public, &private, "codex", 1_796_236_800_000, &logins).expect("reported");
+    assert_eq!(held["endsAt"], json!("2027-01-15T08:00:00.000Z"));
+    assert_eq!(held["renewable"], json!(true));
     let omp = login_presence(
         &public,
         &json!({"_loginLocation":"omp","_credential":{"source":"Grok Build"}}),
         "cursor",
         1_796_236_800_000,
+        &[],
     )
     .expect("reported");
     assert_eq!(omp["location"], "omp");
     assert!(omp["changedAt"].is_null());
+    assert!(omp.get("endsAt").is_none(), "{omp}");
 }
 
 fn unread(raw: &Value, selectors: &Value, platform: &str) -> bool {
@@ -691,6 +747,11 @@ pub(crate) async fn execute(request: &Value, adapter: &mut impl Adapter, now: i6
     if inventory {
         let mut out = json!({"version":1,"action":"inventory","candidates":before_rows.iter().map(|(p,_)|p).collect::<Vec<_>>()});
         use aac_providers::ProviderId::{self, Antigravity, Codex, Cursor, Muse};
+        let logins = if provider == "codex" {
+            codex_logins(&before)
+        } else {
+            Vec::new()
+        };
         if matches!(
             ProviderId::parse(provider),
             Some(Codex | Antigravity | Muse | Cursor)
@@ -703,7 +764,7 @@ pub(crate) async fn execute(request: &Value, adapter: &mut impl Adapter, now: i6
                     before_rows
                         .iter()
                         .filter_map(|(public, private)| {
-                            login_presence(public, private, provider, now)
+                            login_presence(public, private, provider, now, &logins)
                         })
                         .collect::<Vec<_>>()
                 )
@@ -711,28 +772,8 @@ pub(crate) async fn execute(request: &Value, adapter: &mut impl Adapter, now: i6
                 Value::Null
             };
         }
-        if provider == "codex"
-            && let Some(logins) = before["logins"].as_array().filter(|list| list.len() <= 64)
-        {
-            let mut valid = vec![];
-            for entry in logins {
-                if digest(&entry["locator"])
-                    && digest(&entry["identity"])
-                    && entry["refreshTokenPresent"].is_boolean()
-                    && (entry["endsAt"].is_null()
-                        || entry["endsAt"].as_i64().is_some_and(|ms| ms > 0))
-                {
-                    valid.push(json!({
-                        "locator": entry["locator"],
-                        "identity": entry["identity"],
-                        "endsAt": entry["endsAt"],
-                        "refreshTokenPresent": entry["refreshTokenPresent"],
-                    }));
-                }
-            }
-            if !valid.is_empty() {
-                out["logins"] = json!(valid);
-            }
+        if !logins.is_empty() {
+            out["logins"] = json!(logins);
         }
         if provider == "claude"
             && let Some(statuses) = before["signInNeededSelectors"]
