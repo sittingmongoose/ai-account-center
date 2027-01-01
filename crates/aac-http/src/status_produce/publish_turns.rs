@@ -1,3 +1,4 @@
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicU8, Ordering};
 
 const IDLE: u8 = 0;
@@ -19,9 +20,7 @@ impl PublishTurns {
     }
 
     pub(super) fn pass(&self, publish: impl FnOnce()) -> bool {
-        let pass = Pass(self);
-        publish();
-        drop(pass);
+        let _ = catch_unwind(AssertUnwindSafe(publish));
         self.step(|held| {
             if held == RUNNING_AND_ASKED {
                 RUNNING
@@ -32,25 +31,12 @@ impl PublishTurns {
     }
 
     fn step(&self, next: impl Fn(u8) -> u8) -> u8 {
-        let (Ok(held) | Err(held)) =
-            self.0
-                .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |held| Some(next(held)));
-        held
+        self.0.update(Ordering::SeqCst, Ordering::SeqCst, next)
     }
 
     #[cfg(test)]
     pub(super) fn idle(&self) -> bool {
         self.0.load(Ordering::SeqCst) == IDLE
-    }
-}
-
-struct Pass<'a>(&'a PublishTurns);
-
-impl Drop for Pass<'_> {
-    fn drop(&mut self) {
-        if std::thread::panicking() {
-            self.0.0.store(IDLE, Ordering::SeqCst);
-        }
     }
 }
 
@@ -74,15 +60,61 @@ mod tests {
         assert!(turns.ask());
     }
 
+    fn panics() {
+        std::panic::resume_unwind(Box::new("the pass ended early"))
+    }
+
     #[test]
     fn a_pass_that_panics_leaves_the_turn_free() {
         let turns = PublishTurns::default();
         assert!(turns.ask());
-        let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            turns.pass(|| std::panic::resume_unwind(Box::new("the pass ended early")))
-        }));
-        assert!(ended.is_err());
+        assert!(!turns.pass(panics));
+        assert!(turns.idle());
         assert!(turns.ask());
+    }
+
+    #[test]
+    fn a_publish_asked_for_during_a_pass_that_panics_gets_its_pass() {
+        let turns = PublishTurns::default();
+        assert!(turns.ask());
+        assert!(turns.pass(|| {
+            assert!(!turns.ask());
+            panics();
+        }));
+        assert!(!turns.idle());
+        assert!(!turns.pass(|| ()));
+        assert!(turns.idle());
+    }
+
+    #[test]
+    fn no_two_passes_run_at_once_with_panics_between() {
+        const ROUNDS: u64 = 4_000;
+        let turns = PublishTurns::default();
+        let inside = AtomicU64::new(0);
+        let doubled = AtomicU64::new(0);
+        std::thread::scope(|threads| {
+            for worker in 0..4_u64 {
+                let (turns, inside, doubled) = (&turns, &inside, &doubled);
+                threads.spawn(move || {
+                    for round in 0..ROUNDS {
+                        if !turns.ask() {
+                            continue;
+                        }
+                        while turns.pass(|| {
+                            if inside.fetch_add(1, Ordering::SeqCst) != 0 {
+                                doubled.fetch_add(1, Ordering::SeqCst);
+                            }
+                            inside.fetch_sub(1, Ordering::SeqCst);
+                            if (round + worker).is_multiple_of(7) {
+                                panics();
+                            }
+                        }) {}
+                    }
+                });
+            }
+        });
+        assert_eq!(doubled.load(Ordering::SeqCst), 0);
+        assert!(turns.idle());
     }
 
     #[test]

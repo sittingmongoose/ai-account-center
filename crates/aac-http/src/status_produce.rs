@@ -4613,6 +4613,36 @@ mod low_tests {
         );
     }
 
+    async fn passes_after_a_second_change_waits(first_pass_panics: bool) -> u64 {
+        let (_scratch, ccs, reports) = scratch();
+        let produce = Produce::new(Feeds::new(), AnswersOwned::new(ccs.clone(), reports), ccs);
+        stop_background_reads(&produce);
+        produce
+            .after_scan(scan_with_thread("vm.l1", 1_795_000_000_000))
+            .await;
+        wait_for(|| produce.publish_turns.idle()).await;
+        let entered = Arc::clone(&produce.publish_entered);
+        let before = entered.load(Ordering::SeqCst);
+        {
+            let busy = produce.publisher.lock().unwrap_or_else(|p| p.into_inner());
+            produce
+                .publish_panic_once
+                .store(first_pass_panics, Ordering::SeqCst);
+            produce.mark_answers();
+            produce.mark_answers();
+            drop(busy);
+        }
+        wait_for(|| produce.publish_turns.idle()).await;
+        assert!(!produce.state().answers_dirty);
+        entered.load(Ordering::SeqCst) - before
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_change_waiting_behind_a_publish_is_published_even_when_that_one_panics() {
+        assert_eq!(passes_after_a_second_change_waits(false).await, 2);
+        assert_eq!(passes_after_a_second_change_waits(true).await, 2);
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn publish_running_is_cleared_when_a_publish_panics() {
         let (_scratch, ccs, reports) = scratch();

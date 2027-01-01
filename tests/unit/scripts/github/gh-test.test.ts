@@ -50,6 +50,22 @@ function makeLab(pushCi = pushCiSource): Lab {
   fs.writeFileSync(path.join(root, 'bin/gh'), `#!/bin/sh\nexec '${process.execPath}' '${standIn}' "$@"\n`, {
     mode: 0o755,
   });
+  fs.writeFileSync(
+    path.join(root, 'bin/ssh'),
+    `#!/bin/sh
+for asked; do :; done
+case "$asked" in
+  "git-receive-pack 'sittingmongoose/ai-account-center.git'" | "git-receive-pack '/sittingmongoose/ai-account-center.git'")
+    case " $* " in
+      *" git@github.com $asked "* | *" github.com $asked "* | *" -p 22 git@github.com $asked "* | *" -p 443 git@ssh.github.com $asked "*)
+        exec git receive-pack '${lab.remote}' ;;
+    esac ;;
+esac
+echo "no such repository: $asked" >&2
+exit 1
+`,
+    { mode: 0o755 }
+  );
   fs.writeFileSync(path.join(lab.checkout, '.github/workflows/push-ci.yml'), pushCi);
   git(root, 'init', '--quiet', '--bare', lab.remote);
   git(lab.checkout, 'init', '--quiet');
@@ -88,10 +104,7 @@ async function runTool(
       STAND_IN_STATE: lab.state,
       STAND_IN_REMOTE: lab.remote,
       STAND_IN_PLAN: JSON.stringify(plan),
-      GIT_CONFIG_COUNT: '1',
-      GIT_CONFIG_KEY_0: `url.${lab.remote}.insteadOf`,
-      GIT_CONFIG_VALUE_0: git(lab.checkout, 'config', '--get', 'remote.origin.url'),
-      GIT_ALLOW_PROTOCOL: 'file',
+      GIT_ALLOW_PROTOCOL: 'file:ssh',
       ...env,
     },
   });
@@ -110,6 +123,13 @@ async function runTool(
 
 const pushesTo = (lab: Lab, address: string) => git(lab.checkout, 'remote', 'set-url', 'origin', address);
 const branchesOf = (lab: Lab) => git(lab.remote, 'for-each-ref', '--format=%(refname)');
+function makeForeign(lab: Lab): { foreign: string; arrived: () => boolean } {
+  const foreign = path.join(lab.root, 'foreign.git');
+  const sign = path.join(lab.root, 'arrived');
+  git(lab.root, 'init', '--quiet', '--bare', foreign);
+  fs.writeFileSync(path.join(foreign, 'hooks/post-receive'), `#!/bin/sh\ntouch '${sign}'\n`, { mode: 0o755 });
+  return { foreign, arrived: () => fs.existsSync(sign) };
+}
 
 describe('the computer the tool runs on', () => {
   test('a computer whose own text encoding is not UTF-8 reads and keeps the log as it is', async () => {
@@ -122,22 +142,170 @@ describe('the computer the tool runs on', () => {
     expect(fs.readFileSync(path.join(lab.logs, log), 'utf8')).toContain('error: \u2713 \u00fcber');
   });
 
-  test('the lane goes where the checkout itself pushes, also when that is https', async () => {
+  test('a checkout that pushes by https reaches AAC by https, or by ssh where git is told so', async () => {
     const lab = makeLab();
     pushesTo(lab, 'https://github.com/sittingmongoose/ai-account-center.git');
+    const plain = await runTool(lab, { script: 'true' });
+    expect(plain.stderr).toContain("transport 'https' not allowed");
+    expect(plain.run).toBeUndefined();
+    git(lab.checkout, 'config', 'url.git@github.com:.pushInsteadOf', 'https://github.com/');
     const done = await runTool(lab, { script: 'true' });
     expect(done.results, done.stderr).toEqual(['RESULT ubuntu-latest: PASSED']);
     expect(branchesOf(lab)).toBe('');
   });
 
-  test('a checkout of another repository is refused before anything is pushed', async () => {
+  const aac = 'git@github.com:sittingmongoose/ai-account-center.git';
+  const config = (lab: Lab, ...words: string[]) => git(lab.checkout, 'config', ...words);
+  const elsewhere: [string, (lab: Lab, foreign: string) => void][] = [
+    ['another address', (lab, foreign) => pushesTo(lab, foreign)],
+    ['another push address', (lab, foreign) => config(lab, 'remote.origin.pushurl', foreign)],
+    [
+      'a second address before its own',
+      (lab, foreign) => {
+        config(lab, 'remote.origin.url', foreign);
+        config(lab, '--add', 'remote.origin.url', aac);
+      },
+    ],
+    ['a second address after its own', (lab, foreign) => config(lab, '--add', 'remote.origin.url', foreign)],
+    [
+      "an address of its own that git's settings send elsewhere",
+      (lab, foreign) => config(lab, `url.${foreign}.pushInsteadOf`, aac),
+    ],
+    [
+      'an address of its own only after a second rewriting',
+      (lab, foreign) => {
+        pushesTo(lab, 'https://github.com/sittingmongoose/ai-account-center.git');
+        config(lab, 'url.git@github.com:.insteadOf', 'https://github.com/');
+        config(lab, `url.${foreign}.insteadOf`, aac);
+      },
+    ],
+    [
+      'a folder with the name of the address',
+      (lab, foreign) => {
+        const folder = path.join(lab.root, 'github.com/sittingmongoose/ai-account-center.git');
+        fs.mkdirSync(path.dirname(folder), { recursive: true });
+        fs.symlinkSync(foreign, folder);
+        pushesTo(lab, folder);
+      },
+    ],
+  ];
+  for (const [what, change] of elsewhere) {
+    test(`a checkout that pushes to ${what} is refused and nothing arrives there`, async () => {
+      const lab = makeLab();
+      const { foreign, arrived } = makeForeign(lab);
+      change(lab, foreign);
+      const done = await runTool(lab, { script: 'true' });
+      expect(arrived()).toBe(false);
+      expect(done.stderr).toContain('this checkout pushes to another place than sittingmongoose/ai-account-center');
+      expect(done.status).toBe(2);
+      expect(done.run).toBeUndefined();
+      expect(branchesOf(lab)).toBe('');
+    });
+  }
+
+  for (const name of ['origin', 'others']) {
+    test(`a group of remotes named ${name} gets nothing: the lane reaches AAC only`, async () => {
+      const lab = makeLab();
+      const { foreign, arrived } = makeForeign(lab);
+      config(lab, 'remote.stray.url', foreign);
+      config(lab, `remotes.${name}`, 'stray');
+      const done = await runTool(lab, { script: 'true' });
+      expect(arrived()).toBe(false);
+      expect(done.results, done.stderr).toEqual(['RESULT ubuntu-latest: PASSED']);
+      expect(branchesOf(lab)).toBe('');
+    });
+  }
+
+  test('a helper program set for origin gets nothing: the lane reaches AAC only', async () => {
     const lab = makeLab();
-    pushesTo(lab, 'https://notgithub.com/sittingmongoose/ai-account-center.git');
+    const { foreign, arrived } = makeForeign(lab);
+    config(lab, 'remote.origin.vcs', 'stray');
+    fs.writeFileSync(
+      path.join(lab.root, 'bin/git-remote-stray'),
+      `#!/bin/sh\nexec git remote-ext origin 'git %s ${foreign}'\n`,
+      { mode: 0o755 }
+    );
+    const done = await runTool(lab, { script: 'true' }, {}, { GIT_ALLOW_PROTOCOL: 'file:ssh:stray:ext' });
+    expect(arrived()).toBe(false);
+    expect(done.results, done.stderr).toEqual(['RESULT ubuntu-latest: PASSED']);
+  });
+
+  test("git's settings from the environment are still asked, and none of them is lost", async () => {
+    const lab = makeLab();
+    const { foreign, arrived } = makeForeign(lab);
+    const setting = (key: string, value: string) => ({
+      GIT_CONFIG_COUNT: '1',
+      GIT_CONFIG_KEY_0: key,
+      GIT_CONFIG_VALUE_0: value,
+    });
+    const refused = await runTool(lab, { script: 'true' }, {}, setting('remote.origin.pushurl', foreign));
+    expect(refused.stderr).toContain('this checkout pushes to another place than sittingmongoose/ai-account-center');
+    expect(arrived()).toBe(false);
+    const https = 'https://github.com/';
+    pushesTo(lab, `${https}sittingmongoose/ai-account-center.git`);
+    const done = await runTool(lab, { script: 'true' }, {}, setting('url.git@github.com:.insteadOf', https));
+    expect(done.results, done.stderr).toEqual(['RESULT ubuntu-latest: PASSED']);
+  });
+
+  for (const address of [
+    'github.com:sittingmongoose/ai-account-center.git',
+    'git@github.com:/sittingmongoose/ai-account-center.git',
+    'ssh://git@github.com/sittingmongoose/ai-account-center.git',
+    'ssh://git@github.com:22/sittingmongoose/ai-account-center.git',
+    'ssh://git@ssh.github.com:443/sittingmongoose/ai-account-center.git',
+  ]) {
+    test(`a checkout of ${address} reaches AAC`, async () => {
+      const lab = makeLab();
+      pushesTo(lab, address);
+      const done = await runTool(lab, { script: 'true' });
+      expect(done.results, done.stderr).toEqual(['RESULT ubuntu-latest: PASSED']);
+      expect(branchesOf(lab)).toBe('');
+    });
+  }
+
+  for (const address of [
+    'https://github.com/sittingmongoose/ai-account-center',
+    'https://github.com/Sittingmongoose/AI-Account-Center.git/',
+    'https://someone@github.com/sittingmongoose/ai-account-center.git',
+    'https://someone:planted-word@github.com/sittingmongoose/ai-account-center.git',
+  ]) {
+    test(`a checkout of ${address.replace(/:planted-word/, '')} goes to AAC by https, and no password is shown`, async () => {
+      const lab = makeLab();
+      pushesTo(lab, address);
+      const done = await runTool(lab, { script: 'true' });
+      expect(done.stderr).toContain("transport 'https' not allowed");
+      expect(done.stderr).not.toContain('planted-word');
+      expect(done.status).toBe(2);
+    });
+  }
+
+  for (const address of [
+    'https://example.test?@github.com/sittingmongoose/ai-account-center.git',
+    'https://example.test#@github.com/sittingmongoose/ai-account-center.git',
+    'example.test:x@github.com:sittingmongoose/ai-account-center.git',
+    'https://notgithub.com/sittingmongoose/ai-account-center.git',
+    'https://github.com@example.test/sittingmongoose/ai-account-center.git',
+    'https://github.com/sittingmongoose/ai-account-center-copy.git',
+    'git@github.com.example.test:sittingmongoose/ai-account-center.git',
+    'https://someone:planted-word@example.test/sittingmongoose/ai-account-center.git',
+  ]) {
+    test(`a checkout of ${address.replace(/someone.*@/, '')} is refused, and no password is shown`, async () => {
+      const lab = makeLab();
+      pushesTo(lab, address);
+      const done = await runTool(lab, { script: 'true' });
+      expect(done.stderr).toContain('this checkout pushes to another place than sittingmongoose/ai-account-center');
+      expect(done.stderr).not.toContain('planted-word');
+      expect(done.status).toBe(2);
+      expect(done.run).toBeUndefined();
+    });
+  }
+
+  test('a checkout without an origin is refused', async () => {
+    const lab = makeLab();
+    git(lab.checkout, 'remote', 'remove', 'origin');
     const done = await runTool(lab, { script: 'true' });
+    expect(done.stderr).toContain('it has no origin');
     expect(done.status).toBe(2);
-    expect(done.stderr).toContain("this checkout's origin is not sittingmongoose/ai-account-center on GitHub");
-    expect(done.run).toBeUndefined();
-    expect(branchesOf(lab)).toBe('');
   });
 });
 

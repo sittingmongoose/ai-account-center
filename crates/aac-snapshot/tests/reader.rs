@@ -720,7 +720,6 @@ fn native_rules_text(snapshot_dir: &std::path::Path) -> String {
         .text
 }
 
-#[cfg(unix)]
 fn portable_reader() -> std::path::PathBuf {
     std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/agent-usage/aac-usage")
 }
@@ -772,13 +771,11 @@ fn status_word_for(output: &str, marker_path: &std::path::Path) -> String {
         .unwrap_or_default()
 }
 
-#[cfg(unix)]
 struct CliRun {
     out: String,
     code: i32,
 }
 
-#[cfg(unix)]
 fn run_native_cli(home: &std::path::Path, snapshot_dir: &std::path::Path) -> CliRun {
     let output = std::process::Command::new(env!("CARGO_BIN_EXE_aac-usage"))
         .arg("install-rules")
@@ -795,7 +792,6 @@ fn run_native_cli(home: &std::path::Path, snapshot_dir: &std::path::Path) -> Cli
     }
 }
 
-#[cfg(unix)]
 fn run_portable_cli(home: &std::path::Path, snapshot_dir: &std::path::Path) -> CliRun {
     let python = if cfg!(windows) { "python" } else { "python3" };
     let output = std::process::Command::new(python)
@@ -818,7 +814,6 @@ fn run_portable_cli(home: &std::path::Path, snapshot_dir: &std::path::Path) -> C
     }
 }
 
-#[cfg(unix)]
 fn normalized(out: &str, home: &std::path::Path) -> String {
     let out = &out
         .lines()
@@ -915,7 +910,6 @@ fn cli_pair(
     cli_pair_with(setups, &|_| {})
 }
 
-#[cfg(unix)]
 fn cli_pair_with(
     setups: &[(&str, &[u8])],
     prepare: &dyn Fn(&std::path::Path),
@@ -932,7 +926,7 @@ fn cli_pair_with(
         .expect("valid offline reader fixture")
         .keep();
     let portable_home = tempfile::Builder::new()
-        .prefix("aac-ar46-portable-")
+        .prefix("aac-ar46-python-")
         .tempdir()
         .expect("valid offline reader fixture")
         .keep();
@@ -1020,7 +1014,6 @@ fn at_every_place(places: &[String], ignored: &[String], data: &[u8]) -> Vec<(St
         .collect()
 }
 
-#[cfg(unix)]
 fn reported(out: &str) -> Vec<(String, String)> {
     let mut found = Vec::new();
     for line in out.replace('\\', "/").lines() {
@@ -1039,7 +1032,6 @@ fn reported(out: &str) -> Vec<(String, String)> {
     found
 }
 
-#[cfg(unix)]
 fn names_place(out: &str, word: &str, rel: &str) -> bool {
     let wanted = format!("/{rel}");
     reported(out)
@@ -1142,6 +1134,8 @@ fn install_rules_link_that_leads_nowhere_is_a_line_in_both_writers() {
             let loop_path = home.join(".claude-t3-other/CLAUDE.md");
             std::fs::remove_file(&loop_path).expect("place file");
             std::os::unix::fs::symlink(&loop_path, &loop_path).expect("link loop");
+            let folder = home.join(".codex-t3-other");
+            std::os::unix::fs::symlink(&folder, &folder).expect("link loop");
         },
     );
     assert_eq!(native.code, 0, "{}", native.out);
@@ -1157,7 +1151,13 @@ fn install_rules_link_that_leads_nowhere_is_a_line_in_both_writers() {
             run.out
         );
         assert!(
-            run.out.contains("(a link that leads nowhere)"),
+            names_place(&run.out, "skip", ".codex-t3-other"),
+            "{}",
+            run.out
+        );
+        assert_eq!(
+            run.out.matches("(a link that leads nowhere)").count(),
+            2,
             "{}",
             run.out
         );
@@ -1168,49 +1168,299 @@ fn install_rules_link_that_leads_nowhere_is_a_line_in_both_writers() {
 }
 
 #[cfg(unix)]
-#[test]
-fn install_rules_unreadable_folder_is_a_line_in_both_writers() {
+fn set_mode(path: &std::path::Path, mode: u32) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).expect("mode");
+}
+
+fn both_writers_keep_out_of(
+    theirs: &str,
+    prepare: &dyn Fn(&std::path::Path),
+    restore: &dyn Fn(&std::path::Path),
+) -> String {
     let (native, portable, native_home, portable_home, _snapshot) = cli_pair_with(
         &[
-            (".gemini-t3/work/deep/GEMINI.md", b"# Keep\n"),
-            (".claude-t3-other/CLAUDE.md", b"# Mine\n"),
+            (".claude/CLAUDE.md", b"# Mine\n" as &[u8]),
+            (".gemini-t3-other/GEMINI.md", b"# Mine\n"),
+            (theirs, b"# Keep\n"),
         ],
-        &|home| {
-            use std::os::unix::fs::PermissionsExt;
-            let folder = home.join(".gemini-t3/work");
-            let mut mode = std::fs::metadata(&folder).expect("folder").permissions();
-            mode.set_mode(0o000);
-            std::fs::set_permissions(&folder, mode).expect("unreadable folder");
-        },
+        prepare,
     );
     for home in [&native_home, &portable_home] {
-        use std::os::unix::fs::PermissionsExt;
-        let folder = home.join(".gemini-t3/work");
-        let mut mode = std::fs::metadata(&folder).expect("folder").permissions();
-        mode.set_mode(0o700);
-        std::fs::set_permissions(&folder, mode).expect("readable folder again");
+        restore(home);
     }
     assert_eq!(native.code, 0, "{}", native.out);
-    assert_eq!(portable.code, native.code);
-    assert_eq!(
-        normalized(&native.out, &native_home),
-        normalized(&portable.out, &portable_home)
-    );
-    for (home, run) in [(&native_home, &native), (&portable_home, &portable)] {
+    assert_eq!(portable.code, 0, "{}", portable.out);
+    let said = normalized(&native.out, &native_home);
+    assert_eq!(said, normalized(&portable.out, &portable_home));
+    for home in [&native_home, &portable_home] {
         assert!(
-            names_place(&run.out, "skip", ".gemini-t3/work"),
-            "{}",
-            run.out
+            std::fs::read(home.join(theirs))
+                .expect("kept file")
+                .ends_with(b"# Keep\n"),
+            "{said}"
         );
-        assert!(run.out.contains("(cannot be read:"), "{}", run.out);
-        assert_eq!(
-            std::fs::read(home.join(".gemini-t3/work/deep/GEMINI.md")).expect("kept place"),
-            b"# Keep\n"
+        assert!(
+            !std::fs::read(home.join(theirs))
+                .expect("kept file")
+                .starts_with(RULES_BEGIN.as_bytes()),
+            "{said}"
         );
-        let written = std::fs::read_to_string(home.join(".claude-t3-other/CLAUDE.md"))
-            .expect("the other place stays readable");
-        assert!(written.contains(RULES_BEGIN), "{}", run.out);
+        for rel in [".claude/CLAUDE.md", ".gemini-t3-other/GEMINI.md"] {
+            assert!(
+                std::fs::read_to_string(home.join(rel))
+                    .expect("written place")
+                    .contains(RULES_BEGIN),
+                "{rel}: {said}"
+            );
+        }
     }
+    said
+}
+
+#[cfg(unix)]
+#[test]
+fn install_rules_unreadable_folder_is_a_line_in_both_writers() {
+    for (theirs, closed) in [
+        (".gemini-t3/work/deep/GEMINI.md", ".gemini-t3/work"),
+        (".codex-t3/work/deep/AGENTS.md", ".codex-t3/work/deep"),
+        (".codex-t3/AGENTS.override.md", ".codex-t3"),
+        (
+            ".t3/userdata/providers/antigravity/one/config/GEMINI.md",
+            ".t3/userdata/providers/antigravity/one/config",
+        ),
+        (
+            ".t3/userdata/providers/antigravity/one/config/GEMINI.md",
+            ".t3/userdata",
+        ),
+        (".gemini/config/GEMINI.md", ".gemini/config"),
+    ] {
+        for mode in [0o000, 0o400] {
+            let said = both_writers_keep_out_of(
+                theirs,
+                &|home| set_mode(&home.join(closed), mode),
+                &|home| set_mode(&home.join(closed), 0o700),
+            );
+            assert!(names_place(&said, "skip", closed), "{closed}: {said}");
+            assert_eq!(said.matches("(cannot be read:").count(), 1, "{said}");
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn install_rules_link_into_a_closed_folder_is_a_line_in_both_writers() {
+    use std::os::unix::fs::symlink;
+    for (theirs, target, link) in [
+        (
+            "closed/profile/AGENTS.md",
+            "../closed/profile",
+            ".codex-t3/one",
+        ),
+        ("closed/profile/CLAUDE.md", "closed/profile", ".claude-t3-x"),
+        (
+            "closed/AGENTS.md",
+            "../../closed/AGENTS.md",
+            ".codex-t3/one/AGENTS.md",
+        ),
+    ] {
+        for (mode, unread) in [(0o000, 1), (0o700, 0)] {
+            let said = both_writers_keep_out_of(
+                theirs,
+                &|home| {
+                    let link = home.join(link);
+                    std::fs::create_dir_all(link.parent().expect("folder")).expect("folder");
+                    symlink(target, link).expect("link");
+                    set_mode(&home.join("closed"), mode);
+                },
+                &|home| set_mode(&home.join("closed"), 0o700),
+            );
+            assert_eq!(said.matches("(cannot be read:").count(), unread, "{said}");
+            assert_eq!(said.matches("is a link;").count(), 1 - unread, "{said}");
+            assert!(
+                unread == 0 || names_place(&said, "skip", link),
+                "{link}: {said}"
+            );
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn install_rules_folder_without_a_text_name_stops_no_other_place() {
+    use std::os::unix::ffi::OsStrExt;
+    let said = both_writers_keep_out_of(
+        "elsewhere/AGENTS.md",
+        &|home| {
+            let folder = home
+                .join(".codex-t3")
+                .join(std::ffi::OsStr::from_bytes(b"\xff"));
+            std::fs::create_dir_all(&folder).expect("folder");
+            std::fs::write(folder.join("AGENTS.md"), b"# Theirs\n").expect("file");
+        },
+        &|_| {},
+    );
+    assert!(said.contains("codec can't encode"), "{said}");
+}
+
+#[test]
+fn install_rules_read_only_found_file_stops_no_other_place_in_either_writer() {
+    let theirs = ".codex-t3/one/AGENTS.md";
+    let asked = |program: &str, before: &[&str], path: &std::path::Path, after: &[&str]| {
+        let done = std::process::Command::new(program)
+            .args(before)
+            .arg(path)
+            .args(after)
+            .output()
+            .expect("the system's own tool runs");
+        assert!(done.status.success(), "{done:?}");
+    };
+    let read_only = |home: &std::path::Path| {
+        let path = home.join(theirs);
+        let mut rights = std::fs::metadata(&path).expect("file").permissions();
+        rights.set_readonly(true);
+        std::fs::set_permissions(&path, rights).expect("read-only");
+    };
+    let locked = |home: &std::path::Path| {
+        if cfg!(windows) {
+            asked(
+                "icacls",
+                &[],
+                &home.join(theirs),
+                &["/deny", "*S-1-1-0:(WD)"],
+            );
+        } else if cfg!(target_os = "macos") {
+            asked("chflags", &["uchg"], &home.join(theirs), &[]);
+        } else {
+            read_only(home);
+        }
+    };
+    let unlocked = |home: &std::path::Path| {
+        if cfg!(windows) {
+            asked("icacls", &[], &home.join(theirs), &["/reset"]);
+        } else if cfg!(target_os = "macos") {
+            asked("chflags", &["nouchg"], &home.join(theirs), &[]);
+        }
+    };
+    for (prepare, restore) in [
+        (
+            &read_only as &dyn Fn(&std::path::Path),
+            &(|_: &std::path::Path| {}) as &dyn Fn(&std::path::Path),
+        ),
+        (&locked, &unlocked),
+    ] {
+        let said = both_writers_keep_out_of(theirs, prepare, restore);
+        assert!(names_place(&said, "skip", theirs), "{said}");
+        assert_eq!(
+            said.matches("(Profile is not writable at ").count(),
+            1,
+            "{said}"
+        );
+    }
+}
+
+#[test]
+fn install_rules_place_that_is_named_and_found_is_one_line_in_both_writers() {
+    let named = ".codex-t3/AGENTS.override.md";
+    for dead in [false, true] {
+        let (native, portable, native_home, portable_home, _snapshot) =
+            cli_pair_with(&[(named, b"# Mine\n")], &|home| {
+                if dead {
+                    let path = home.join(named);
+                    std::fs::remove_file(&path).expect("place file");
+                    #[cfg(unix)]
+                    std::os::unix::fs::symlink("nowhere.md", &path).expect("link");
+                    #[cfg(windows)]
+                    std::os::windows::fs::symlink_file("nowhere.md", &path).expect("link");
+                }
+            });
+        let said = normalized(&native.out, &native_home);
+        assert_eq!(said, normalized(&portable.out, &portable_home));
+        assert_eq!((native.code, portable.code), (0, 0), "{said}");
+        assert_eq!(said.matches("AGENTS.override.md").count(), 1, "{said}");
+        let word = if dead { "skip" } else { "updated" };
+        assert!(names_place(&said, word, named), "{said}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn install_rules_found_place_that_cannot_be_written_stops_no_other_place() {
+    use std::os::unix::fs::symlink;
+    type Prepare = fn(&std::path::Path);
+    let cases: [(&str, &str, &str, Prepare); 5] = [
+        (
+            "elsewhere/skills/AGENTS.md",
+            ".codex-t3/one/skills/AGENTS.md",
+            "is a link;",
+            |home| {
+                std::fs::create_dir_all(home.join(".codex-t3/one")).expect("folder");
+                symlink("../../elsewhere/skills", home.join(".codex-t3/one/skills")).expect("link");
+            },
+        ),
+        (
+            "project/CLAUDE.md",
+            ".claude-t3/up/project/CLAUDE.md",
+            "is a link;",
+            |home| {
+                std::fs::create_dir_all(home.join(".claude-t3")).expect("folder");
+                symlink("..", home.join(".claude-t3/up")).expect("link");
+            },
+        ),
+        (
+            "elsewhere/AGENTS.md",
+            ".codex-t3/one/AGENTS.md",
+            "has an unaccounted hard link;",
+            |home| {
+                std::fs::create_dir_all(home.join(".codex-t3/one")).expect("folder");
+                std::fs::hard_link(
+                    home.join("elsewhere/AGENTS.md"),
+                    home.join(".codex-t3/one/AGENTS.md"),
+                )
+                .expect("second name");
+            },
+        ),
+        (
+            ".codex-t3/one/AGENTS.md",
+            ".codex-t3/one/AGENTS.md",
+            "invalid start byte",
+            |home| {
+                std::fs::write(home.join(".codex-t3/one/AGENTS.md"), b"\xff# Keep\n")
+                    .expect("file");
+            },
+        ),
+        (
+            ".codex-t3/one/AGENTS.md",
+            ".codex-t3/one/AGENTS.md",
+            "Permission denied",
+            |home| set_mode(&home.join(".codex-t3/one/AGENTS.md"), 0o000),
+        ),
+    ];
+    for (theirs, place, reason, prepare) in cases {
+        let said = both_writers_keep_out_of(theirs, &prepare, &|home| {
+            set_mode(&home.join(theirs), 0o600)
+        });
+        assert!(names_place(&said, "skip", place), "{place}: {said}");
+        assert!(said.contains(reason), "{reason}: {said}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn install_rules_linked_folder_without_a_rule_file_is_no_line_in_both_writers() {
+    use std::os::unix::fs::symlink;
+    let said = both_writers_keep_out_of(
+        "elsewhere/skills/README.md",
+        &|home| {
+            let one = home.join(".codex-t3/one");
+            std::fs::create_dir_all(&one).expect("folder");
+            symlink("../../elsewhere/skills", one.join("skills")).expect("link");
+            symlink("nowhere", one.join("gone")).expect("link");
+            symlink(".", one.join("again")).expect("link");
+        },
+        &|_| {},
+    );
+    assert!(!said.contains(".codex-t3/one/"), "{said}");
 }
 
 #[cfg(unix)]
@@ -2590,6 +2840,7 @@ fn lists_the_file(output: &RunOutput, path: &str) -> bool {
     output
         .stdout
         .lines()
+        .map(|line| line.replace('\\', "/"))
         .any(|line| line.contains("(listed in skip_files)") && line.contains(path))
 }
 
