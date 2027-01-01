@@ -1603,7 +1603,8 @@ mod tests {
             crate::collector::ScanCut {
                 limit: ScanLimit::Entries,
                 of: 2,
-                reached: 2
+                reached: 2,
+                used_seconds: None,
             }
         );
     }
@@ -1622,7 +1623,8 @@ mod tests {
             crate::collector::ScanCut {
                 limit: ScanLimit::Folders,
                 of: 1,
-                reached: 1
+                reached: 1,
+                used_seconds: None,
             }
         );
     }

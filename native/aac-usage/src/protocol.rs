@@ -5361,6 +5361,7 @@ fn the_answer_names_the_limit_that_ended_the_search_and_how_far_it_got() {
             limit: crate::collector::ScanLimit::Entries,
             of: 100_000,
             reached: 100_000,
+            used_seconds: None,
         },
     );
     let text = serde_json::to_string(&cut).expect("serialize a cut answer");

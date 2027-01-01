@@ -1,4 +1,4 @@
-use crate::collector::{self, Collector, MAX_MESSAGES, MAX_ROWS, MAX_SROWS, Tokens};
+use crate::collector::{self, Collector, MAX_MESSAGES, MAX_ROWS, MAX_SROWS, ScanLimit, Tokens};
 use crate::discover::{self, Env};
 use crate::evidence::{Clock, Record};
 use crate::fsx;
@@ -359,6 +359,16 @@ impl Pass {
             self.whole = false;
         }
         self.cut
+    }
+
+    fn note_limit(&self, collector: &mut Collector) {
+        if collector.expired() {
+            collector.note_cut_out_of_time(KIND);
+        } else if self.files >= self.max_files {
+            collector.note_cut(KIND, ScanLimit::Files, self.max_files as u64, self.files as u64);
+        } else if self.bytes >= self.max_bytes {
+            collector.note_cut(KIND, ScanLimit::Bytes, self.max_bytes, self.bytes);
+        }
     }
 }
 
@@ -1984,6 +1994,39 @@ mod tests {
             );
             assert!(!resumed.usage_partial.contains(KIND));
         }
+    }
+
+    #[test]
+    fn a_grok_pass_that_ends_at_its_file_limit_names_the_limit() {
+        let home = tempfile::tempdir().unwrap();
+        let at = now() - 3_600_000;
+        for index in 0..3 {
+            session(home.path(), &format!("s{index}"), &[("t", at, 10)]);
+        }
+        let mut collector = Collector::new(0, 60.0, Map::new());
+        let mut cut = Pass::new(1, MAX_PASS_BYTES);
+        cut.observed += util::WRITE_TIME_MARGIN * 2;
+        collect_within(&mut collector, home.path(), &env(home.path()), cut);
+        let named = collector.cuts[KIND];
+        assert_eq!(named.limit, ScanLimit::Files, "{named:?}");
+        assert_eq!(named.of, 1, "{named:?}");
+        assert_eq!(named.reached, 1, "{named:?}");
+    }
+
+    #[test]
+    fn a_grok_pass_that_ends_at_its_byte_limit_names_the_limit() {
+        let home = tempfile::tempdir().unwrap();
+        let at = now() - 3_600_000;
+        let first = session(home.path(), "a", &[("t", at, 10)]);
+        let size = std::fs::metadata(&first).unwrap().len();
+        session(home.path(), "b", &[("t", at, 10)]);
+        let mut collector = Collector::new(0, 60.0, Map::new());
+        let mut cut = Pass::new(MAX_PASS_FILES, size);
+        cut.observed += util::WRITE_TIME_MARGIN * 2;
+        collect_within(&mut collector, home.path(), &env(home.path()), cut);
+        let named = collector.cuts[KIND];
+        assert_eq!(named.limit, ScanLimit::Bytes, "{named:?}");
+        assert_eq!(named.of, size, "{named:?}");
     }
 
     fn raw_session(home: &Path, id: &str, turns: Vec<Value>) -> PathBuf {

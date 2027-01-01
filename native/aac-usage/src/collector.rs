@@ -15,16 +15,18 @@ pub const MAX_MESSAGES: usize = 20_000;
 
 pub type Tokens = [u64; 4];
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
-#[serde(rename_all = "lowercase")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ScanLimit {
     Entries,
     Folders,
     Files,
     Time,
+    Bytes,
 }
 
 impl ScanLimit {
+    pub const ALL: [Self; 5] = [Self::Entries, Self::Folders, Self::Files, Self::Time, Self::Bytes];
+
     #[must_use]
     pub fn name(self) -> &'static str {
         match self {
@@ -32,16 +34,36 @@ impl ScanLimit {
             Self::Folders => "folders",
             Self::Files => "files",
             Self::Time => "minutes",
+            Self::Bytes => "bytes",
         }
+    }
+
+    #[must_use]
+    pub fn of_name(word: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|limit| limit.name() == word)
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ScanCut {
     pub limit: ScanLimit,
     pub of: u64,
     pub reached: u64,
+    pub used_seconds: Option<u64>,
+}
+
+impl serde::Serialize for ScanCut {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+        let mut out = serializer.serialize_struct("ScanCut", 4)?;
+        out.serialize_field("limit", self.limit.name())?;
+        out.serialize_field("of", &self.of)?;
+        out.serialize_field("reached", &self.reached)?;
+        if let Some(seconds) = self.used_seconds {
+            out.serialize_field("usedSeconds", &seconds)?;
+        }
+        out.end()
+    }
 }
 
 #[derive(Default)]
@@ -741,25 +763,40 @@ impl Collector {
         if self.cuts.contains_key(kind) {
             return;
         }
-        self.cuts.insert(kind.to_owned(), ScanCut { limit, of, reached });
+        self.cuts.insert(
+            kind.to_owned(),
+            ScanCut {
+                limit,
+                of,
+                reached,
+                used_seconds: None,
+            },
+        );
     }
 
     pub fn note_cut_out_of_time(&mut self, kind: &str) {
-        let minutes_used = self.minutes_used();
         self.note_cut(
             kind,
             ScanLimit::Time,
             (self.budget / 60.0).ceil().max(1.0) as u64,
-            minutes_used,
+            self.minutes_used(),
         );
+        let seconds = self.seconds_used();
+        if let Some(cut) = self.cuts.get_mut(kind) {
+            cut.used_seconds = Some(seconds);
+        }
     }
 
     fn minutes_used(&self) -> u64 {
+        self.seconds_used() / 60
+    }
+
+    fn seconds_used(&self) -> u64 {
         let left = self
             .deadline
             .saturating_duration_since(crate::clock::now())
             .as_secs_f64();
-        ((self.budget - left).max(0.0) / 60.0).round() as u64
+        (self.budget - left).max(0.0).round() as u64
     }
 
     pub(crate) fn set_output_cap(&mut self, cap: Option<usize>) {
@@ -2931,7 +2968,8 @@ mod cut_tests {
             ScanCut {
                 limit: ScanLimit::Files,
                 of: MAX_FILES as u64,
-                reached: MAX_FILES as u64 + 1
+                reached: MAX_FILES as u64 + 1,
+                used_seconds: None,
             }
         );
     }
@@ -2964,9 +3002,32 @@ mod cut_tests {
             ScanCut {
                 limit: ScanLimit::Time,
                 of: 60,
-                reached: 30
+                reached: 30,
+                used_seconds: Some(1_800),
             }
         );
+    }
+
+    #[test]
+    fn the_time_limit_says_the_seconds_that_were_used() {
+        let _clock = crate::clock::VirtualClock::install();
+        let mut collector = Collector::new(0, 60.0, Map::new());
+        crate::clock::advance(std::time::Duration::from_secs(12));
+        collector.note_cut_out_of_time("omp");
+        assert_eq!(collector.cuts["omp"].used_seconds, Some(12));
+        let text = serde_json::to_string(&collector.cuts).expect("the cut is serialised");
+        assert!(text.contains("\"usedSeconds\":12"), "{text}");
+        assert!(text.contains("\"limit\":\"minutes\""), "{text}");
+    }
+
+    #[test]
+    fn every_limit_names_itself_through_the_same_word() {
+        let mut spelled = Vec::new();
+        for limit in ScanLimit::ALL {
+            spelled.push(limit.name());
+            assert_eq!(ScanLimit::of_name(limit.name()), Some(limit));
+        }
+        assert_eq!(spelled, vec!["entries", "folders", "files", "minutes", "bytes"]);
     }
 
     #[test]
@@ -2979,10 +3040,11 @@ mod cut_tests {
             ScanCut {
                 limit: ScanLimit::Folders,
                 of: 10_000,
-                reached: 10_000
+                reached: 10_000,
+                used_seconds: None,
             }
         );
-        assert!(collector.cuts.get("grok").is_none());
+        assert!(!collector.cuts.contains_key("grok"));
     }
 }
 
