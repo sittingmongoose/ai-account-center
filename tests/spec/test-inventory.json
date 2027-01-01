@@ -1367,6 +1367,12 @@
       "behaviourTest": "uncovered"
     },
     {
+      "file": "crates/aac-http/src/cli/store.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
       "file": "crates/aac-http/src/cli/tls.rs",
       "kind": "internal",
       "evidence": [],
