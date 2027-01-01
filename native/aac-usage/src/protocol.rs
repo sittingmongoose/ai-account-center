@@ -1,4 +1,4 @@
-use crate::collector::{Collector, DevinCursor, Message, Row, SessionRow};
+use crate::collector::{Collector, DevinCursor, Message, Row, ScanCut, SessionRow};
 use crate::discover::{self, Env};
 use crate::prior::{CompactHash, PriorPrint, PriorState, RawFingerprints, SettledConfirmed, unpack_settled_into};
 use crate::read;
@@ -1125,6 +1125,7 @@ impl<'a> Delivered<'a> {
 struct ScanAnswer {
     truncated: bool,
     discovery_truncated: bool,
+    cuts: BTreeMap<String, ScanCut>,
     kinds: Vec<(String, KindAnswer)>,
     rows: Vec<Row>,
     srows: Vec<SessionRow>,
@@ -1148,6 +1149,9 @@ impl Serialize for ScanAnswer {
         map.serialize_entry("version", &VERSION)?;
         map.serialize_entry("truncated", &self.truncated)?;
         map.serialize_entry("discoveryTruncated", &self.discovery_truncated)?;
+        if !self.cuts.is_empty() {
+            map.serialize_entry("cuts", &self.cuts)?;
+        }
         map.serialize_entry("kinds", &OrderedKindsWireRef(&self.kinds))?;
         map.serialize_entry("rows", &RowsSlice(&self.rows))?;
         map.serialize_entry("srows", &SessionRowsSlice(&self.srows))?;
@@ -2170,6 +2174,7 @@ impl ScanAnswer {
         let mut page = Self {
             truncated: true,
             discovery_truncated: self.discovery_truncated,
+            cuts: self.cuts.clone(),
             kinds: self
                 .kinds
                 .iter()
@@ -3912,6 +3917,7 @@ fn scan_with_evidence(
             || ledgers.get(kind).is_some_and(|ledger| !ledger.missing.is_empty());
         if expired {
             collector.truncated = true;
+            collector.note_cut_out_of_time(kind);
         }
         let optional_limited = found.as_ref().is_some_and(|f| f.optional_limited);
         if let Some(fresh) = collector.fresh.get(kind) {
@@ -4117,6 +4123,7 @@ fn scan_with_evidence(
     let mut answer = ScanAnswer {
         truncated: collector.truncated,
         discovery_truncated: collector.discovery_truncated,
+        cuts: collector.cuts.clone(),
         kinds: kind_answers,
         rows,
         srows,
@@ -4363,6 +4370,7 @@ fn pending_scan_answer(kinds: &[String], tombstones: bool) -> ScanAnswer {
     ScanAnswer {
         truncated: true,
         discovery_truncated: false,
+        cuts: BTreeMap::new(),
         kinds: kinds.iter().map(|kind| (kind.clone(), KindAnswer::pending())).collect(),
         rows: Vec::new(),
         srows: Vec::new(),
@@ -4905,6 +4913,7 @@ fn r74_page_aggregate_bounds_oversized_answer_with_no_active_kind() {
     let multi = ScanAnswer {
         truncated: false,
         discovery_truncated: false,
+        cuts: BTreeMap::new(),
         kinds: vec![
             (
                 "claude".to_string(),
@@ -4942,6 +4951,7 @@ fn r74_page_aggregate_bounds_oversized_answer_with_no_active_kind() {
     let single = ScanAnswer {
         truncated: false,
         discovery_truncated: false,
+        cuts: BTreeMap::new(),
         kinds: vec![("codex".to_string(), make_kind(SettledWire::Full(full_entries), false))],
         rows: Vec::new(),
         srows: Vec::new(),
@@ -5040,6 +5050,7 @@ fn r74_page_aggregate_cursor_over_estimate_strips_meta_without_empty_livelock() 
         ScanAnswer {
             truncated: !include_items,
             discovery_truncated: false,
+            cuts: BTreeMap::new(),
             kinds: vec![(
                 "devin".to_string(),
                 KindAnswer {
@@ -5318,6 +5329,7 @@ fn r75_bounded_page(kinds: Vec<(String, KindAnswer)>, discovery: Value, cap: usi
     let answer = ScanAnswer {
         truncated: false,
         discovery_truncated: false,
+        cuts: BTreeMap::new(),
         kinds,
         rows: Vec::new(),
         srows: Vec::new(),
@@ -5337,6 +5349,35 @@ fn r75_bounded_page(kinds: Vec<(String, KindAnswer)>, discovery: Value, cap: usi
     let full = serde_json::to_vec(&answer).unwrap().len();
     assert!(full > cap, "fixture {full} fits {cap}; nothing is truncated");
     serde_json::from_slice(&answer.bounded_bytes(cap, None)).unwrap()
+}
+
+#[cfg(test)]
+#[test]
+fn the_answer_names_the_limit_that_ended_the_search_and_how_far_it_got() {
+    let mut cut = pending_scan_answer(&["omp".to_owned()], false);
+    cut.cuts.insert(
+        "omp".to_owned(),
+        ScanCut {
+            limit: crate::collector::ScanLimit::Entries,
+            of: 100_000,
+            reached: 100_000,
+        },
+    );
+    let text = serde_json::to_string(&cut).expect("serialize a cut answer");
+    let parsed: Value = serde_json::from_str(&text).expect("parse a cut answer");
+    assert_eq!(
+        parsed["cuts"]["omp"],
+        json!({"limit": "entries", "of": 100_000, "reached": 100_000}),
+        "{parsed}"
+    );
+
+    let whole = pending_scan_answer(&["omp".to_owned()], false);
+    let text = serde_json::to_string(&whole).expect("serialize a whole answer");
+    let parsed: Value = serde_json::from_str(&text).expect("parse a whole answer");
+    assert!(
+        parsed.get("cuts").is_none(),
+        "an answer that never hit a limit named one: {parsed}"
+    );
 }
 
 #[cfg(test)]
@@ -5622,6 +5663,7 @@ mod r75_paging_tests {
         ScanAnswer {
             truncated: false,
             discovery_truncated: false,
+            cuts: BTreeMap::new(),
             kinds,
             rows: Vec::new(),
             srows: Vec::new(),
@@ -6292,6 +6334,7 @@ mod r76_scanner_tests {
         ScanAnswer {
             truncated: false,
             discovery_truncated: false,
+            cuts: BTreeMap::new(),
             kinds: vec![("cursor".to_string(), kind)],
             rows,
             srows: Vec::new(),
@@ -6964,6 +7007,7 @@ mod r77_wincodex_tests {
             ScanAnswer {
                 truncated: collector.truncated,
                 discovery_truncated: collector.discovery_truncated,
+                cuts: collector.cuts.clone(),
                 kinds: vec![("codex".to_owned(), kind)],
                 rows: self.rows.clone(),
                 srows: Vec::new(),

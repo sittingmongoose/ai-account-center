@@ -918,6 +918,9 @@ fn scan_source_state(
         "cause": cause,
         "lastScanAt": aac_num::ecma::to_iso_string(now).unwrap_or_default(),
     });
+    if let Some(detail) = cut_words(&answer.cuts, kind) {
+        source["detail"] = json!(detail);
+    }
     if freshness.is_some()
         || unmeasured_files.is_some()
         || unread_usage.is_some()
@@ -935,6 +938,28 @@ fn scan_source_state(
         });
     }
     source
+}
+
+fn cut_words(cuts: &Value, kind: &str) -> Option<String> {
+    let cut = cuts.get(kind)?;
+    let limit = cut["limit"].as_str()?;
+    let of = aac_num::intl::decimal0(cut["of"].as_u64()? as f64)?;
+    let reached = aac_num::intl::decimal0(cut["reached"].as_u64()? as f64)?;
+    Some(match limit {
+        "entries" => {
+            format!("The search ended at its {of}-entry limit; it had walked {reached} entries.")
+        }
+        "folders" => {
+            format!("The search ended at its {of}-folder limit; it had visited {reached} folders.")
+        }
+        "files" => {
+            format!("The search ended at its {of}-file limit; it had {reached} files to read.")
+        }
+        "minutes" => format!(
+            "The search ended at its {of}-minute time limit; it had used {reached} minutes."
+        ),
+        _ => return None,
+    })
 }
 
 fn presence_state(
@@ -9268,6 +9293,43 @@ mod shaped_tests {
                 "i": 300 + file as u64 + bump, "o": 60, "cr": 1500, "cw": 90, "n": 6}));
         }
         collect::worker_from_scan(&rows, &srows, tool, host, NOW, &ResolverPricing::new(dir))
+    }
+
+    fn answer_with_cuts(cuts: Value) -> Answer {
+        serde_json::from_value(json!({
+            "version": 2,
+            "reader": {"name": "aac-usage-scan"},
+            "truncated": cuts != Value::Null,
+            "cuts": cuts,
+            "kinds": {"omp": {"state": "ok", "fingerprints": {}}},
+            "discovery": {"kinds": {}}
+        }))
+        .expect("parse the scan answer")
+    }
+
+    #[test]
+    fn a_cut_search_says_which_limit_ended_it_on_the_source_row() {
+        let answer =
+            answer_with_cuts(json!({"omp": {"limit": "files", "of": 20000, "reached": 20001}}));
+        let row = scan_source_state(&answer, "omp", "ubuntu", NOW, "cached", None);
+        assert_eq!(
+            row["detail"],
+            "The search ended at its 20,000-file limit; it had 20,001 files to read."
+        );
+
+        let whole = answer_with_cuts(Value::Null);
+        let row = scan_source_state(&whole, "omp", "ubuntu", NOW, "ok", None);
+        assert!(
+            row.get("detail").is_none(),
+            "a whole read named a limit: {row}"
+        );
+
+        let unknown = answer_with_cuts(json!({"omp": {"limit": "phases", "of": 3, "reached": 3}}));
+        let row = scan_source_state(&unknown, "omp", "ubuntu", NOW, "cached", None);
+        assert!(
+            row.get("detail").is_none(),
+            "an unknown limit invented words: {row}"
+        );
     }
 
     fn source(tool: &str, host: &str, state: &str) -> Value {

@@ -15,6 +15,35 @@ pub const MAX_MESSAGES: usize = 20_000;
 
 pub type Tokens = [u64; 4];
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ScanLimit {
+    Entries,
+    Folders,
+    Files,
+    Time,
+}
+
+impl ScanLimit {
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Entries => "entries",
+            Self::Folders => "folders",
+            Self::Files => "files",
+            Self::Time => "minutes",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScanCut {
+    pub limit: ScanLimit,
+    pub of: u64,
+    pub reached: u64,
+}
+
 #[derive(Default)]
 pub struct FileCap {
     to_read: usize,
@@ -22,7 +51,7 @@ pub struct FileCap {
 }
 
 impl FileCap {
-    pub fn over(collector: &Collector, kind: &str, paths: &[PathBuf]) -> Self {
+    pub fn over(collector: &mut Collector, kind: &str, paths: &[PathBuf]) -> Self {
         let mut cap = Self::default();
         for path in paths {
             cap.admit(collector, kind, path);
@@ -30,10 +59,23 @@ impl FileCap {
         cap
     }
 
-    pub fn admit(&mut self, collector: &Collector, kind: &str, path: &Path) -> bool {
+    pub fn admit(&mut self, collector: &mut Collector, kind: &str, path: &Path) -> bool {
         self.walked += 1;
         self.to_read += usize::from(collector.settled_key(kind, path).is_none());
-        self.to_read <= MAX_FILES && self.walked <= crate::fsx::WALK_MAX_ENTRIES
+        if self.to_read > MAX_FILES {
+            collector.note_cut(kind, ScanLimit::Files, MAX_FILES as u64, self.to_read as u64);
+            return false;
+        }
+        if self.walked > crate::fsx::WALK_MAX_ENTRIES {
+            collector.note_cut(
+                kind,
+                ScanLimit::Entries,
+                crate::fsx::WALK_MAX_ENTRIES as u64,
+                self.walked as u64,
+            );
+            return false;
+        }
+        true
     }
 }
 
@@ -330,6 +372,7 @@ pub struct Collector {
     deadline: Instant,
     pub budget: f64,
     pub walk_entries: usize,
+    pub walk_folders: usize,
     pub now_ms: i64,
     pub prior: PriorState,
     pub fresh: BTreeMap<String, BTreeMap<String, Print>>,
@@ -341,6 +384,7 @@ pub struct Collector {
     pub truncated: bool,
     pub row_cap: bool,
     pub discovery_truncated: bool,
+    pub cuts: BTreeMap<String, ScanCut>,
     pub wal_unread: bool,
     pub files_seen: usize,
     pub capture: Option<HashSet<String>>,
@@ -610,6 +654,7 @@ impl Collector {
             deadline: crate::clock::now() + std::time::Duration::from_secs_f64(budget_seconds.max(0.0)),
             budget: budget_seconds,
             walk_entries: crate::fsx::WALK_MAX_ENTRIES,
+            walk_folders: crate::fsx::WALK_MAX_DIRS,
             now_ms,
             prior,
             fresh: BTreeMap::new(),
@@ -620,6 +665,7 @@ impl Collector {
             srow_list: Vec::new(),
             truncated: false,
             row_cap: false,
+            cuts: BTreeMap::new(),
             discovery_truncated: false,
             wal_unread: false,
             files_seen: 0,
@@ -689,6 +735,31 @@ impl Collector {
 
     pub fn expired(&self) -> bool {
         self.lines_left == Some(0) || crate::clock::now() >= self.deadline
+    }
+
+    pub fn note_cut(&mut self, kind: &str, limit: ScanLimit, of: u64, reached: u64) {
+        if self.cuts.contains_key(kind) {
+            return;
+        }
+        self.cuts.insert(kind.to_owned(), ScanCut { limit, of, reached });
+    }
+
+    pub fn note_cut_out_of_time(&mut self, kind: &str) {
+        let minutes_used = self.minutes_used();
+        self.note_cut(
+            kind,
+            ScanLimit::Time,
+            (self.budget / 60.0).ceil().max(1.0) as u64,
+            minutes_used,
+        );
+    }
+
+    fn minutes_used(&self) -> u64 {
+        let left = self
+            .deadline
+            .saturating_duration_since(crate::clock::now())
+            .as_secs_f64();
+        ((self.budget - left).max(0.0) / 60.0).round() as u64
     }
 
     pub(crate) fn set_output_cap(&mut self, cap: Option<usize>) {
@@ -1393,6 +1464,7 @@ impl Collector {
         self.files_seen += 1;
         if self.files_seen > MAX_FILES {
             self.truncated = true;
+            self.note_cut(kind, ScanLimit::Files, MAX_FILES as u64, self.files_seen as u64);
             return None;
         }
         let change_stamp = (kind == "codex")
@@ -2835,6 +2907,83 @@ pub fn decoded_size(path: &Path) -> Option<u64> {
         }
     }
     zstd::zstd_safe::get_frame_content_size(&header[..read]).ok().flatten()
+}
+
+#[cfg(test)]
+mod cut_tests {
+    use super::*;
+
+    #[test]
+    fn a_search_that_ends_at_its_file_limit_names_the_limit_and_how_far_it_got() {
+        let mut collector = Collector::new(0, 60.0, Map::new());
+        let mut cap = FileCap::default();
+        let mut admitted = 0;
+        for index in 0..=MAX_FILES {
+            let path = PathBuf::from(format!("/fixture/{index}.jsonl"));
+            if !cap.admit(&mut collector, "omp", &path) {
+                break;
+            }
+            admitted += 1;
+        }
+        assert_eq!(admitted, MAX_FILES);
+        assert_eq!(
+            collector.cuts["omp"],
+            ScanCut {
+                limit: ScanLimit::Files,
+                of: MAX_FILES as u64,
+                reached: MAX_FILES as u64 + 1
+            }
+        );
+    }
+
+    #[test]
+    fn a_hundred_thousand_paths_are_admitted_at_the_file_limit_the_answer_names() {
+        let mut collector = Collector::new(0, 60.0, Map::new());
+        let paths: Vec<PathBuf> = (0..100_000)
+            .map(|index| PathBuf::from(format!("/fixture/{index}.jsonl")))
+            .collect();
+        let started = std::time::Instant::now();
+        let _cap = FileCap::over(&mut collector, "omp", &paths);
+        println!(
+            "100,000 paths: {:?} ({} per path)",
+            started.elapsed(),
+            started.elapsed().as_nanos() / paths.len() as u128
+        );
+        assert!(collector.cuts["omp"].reached > MAX_FILES as u64);
+        assert_eq!(collector.cuts["omp"].limit, ScanLimit::Files);
+    }
+
+    #[test]
+    fn a_search_that_ends_at_its_time_limit_names_the_limit_and_how_far_it_got() {
+        let _clock = crate::clock::VirtualClock::install();
+        let mut collector = Collector::new(0, 3_600.0, Map::new());
+        crate::clock::advance(std::time::Duration::from_secs(1_800));
+        collector.note_cut_out_of_time("omp");
+        assert_eq!(
+            collector.cuts["omp"],
+            ScanCut {
+                limit: ScanLimit::Time,
+                of: 60,
+                reached: 30
+            }
+        );
+    }
+
+    #[test]
+    fn the_first_limit_that_ends_a_search_is_the_one_the_answer_names() {
+        let mut collector = Collector::new(0, 60.0, Map::new());
+        collector.note_cut("omp", ScanLimit::Folders, 10_000, 10_000);
+        collector.note_cut("omp", ScanLimit::Entries, 100_000, 100_000);
+        assert_eq!(
+            collector.cuts["omp"],
+            ScanCut {
+                limit: ScanLimit::Folders,
+                of: 10_000,
+                reached: 10_000
+            }
+        );
+        assert!(collector.cuts.get("grok").is_none());
+    }
 }
 
 #[cfg(test)]

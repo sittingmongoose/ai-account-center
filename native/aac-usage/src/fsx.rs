@@ -1,4 +1,4 @@
-use crate::collector::Collector;
+use crate::collector::{Collector, ScanLimit};
 use crate::util::{self, abspath, normpath, path_text, realpath};
 use std::collections::HashSet;
 use std::fs;
@@ -318,8 +318,15 @@ pub fn walk_files(
     let mut visited_dirs = 0usize;
     let mut visited_entries = 0usize;
     while let Some((directory, depth, stamp)) = pending.pop() {
-        if visited_dirs >= WALK_MAX_DIRS || collector.expired() {
+        if visited_dirs >= collector.walk_folders {
+            let limit = collector.walk_folders as u64;
             collector.truncated = true;
+            collector.note_cut(kind, ScanLimit::Folders, limit, visited_dirs as u64);
+            return found;
+        }
+        if collector.expired() {
+            collector.truncated = true;
+            collector.note_cut_out_of_time(kind);
             return found;
         }
         visited_dirs += 1;
@@ -342,7 +349,9 @@ pub fn walk_files(
         let mut settled_files: Vec<Box<str>> = Vec::new();
         for name in names {
             if visited_entries >= collector.walk_entries {
+                let limit = collector.walk_entries as u64;
                 collector.truncated = true;
+                collector.note_cut(kind, ScanLimit::Entries, limit, visited_entries as u64);
                 return found;
             }
             visited_entries += 1;
@@ -1184,8 +1193,15 @@ pub fn walk_t3_files(
     let mut seen: HashSet<(u64, u64)> = HashSet::new();
     let mut entries = 0usize;
     while let Some((directory, depth)) = pending.pop() {
-        if seen.len() >= WALK_MAX_DIRS || collector.expired() {
+        if seen.len() >= collector.walk_folders {
+            let limit = collector.walk_folders as u64;
             collector.truncated = true;
+            collector.note_cut(kind, ScanLimit::Folders, limit, seen.len() as u64);
+            return found;
+        }
+        if collector.expired() {
+            collector.truncated = true;
+            collector.note_cut_out_of_time(kind);
             return found;
         }
         match identity(&directory) {
@@ -1208,6 +1224,7 @@ pub fn walk_t3_files(
             entries += 1;
             if entries > WALK_MAX_ENTRIES {
                 collector.truncated = true;
+                collector.note_cut(kind, ScanLimit::Entries, WALK_MAX_ENTRIES as u64, entries as u64);
                 return found;
             }
             if skipped(&name) {
@@ -1558,6 +1575,57 @@ pub fn guard_mounts(wait: Duration) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn logs(dir: &Path, folders: usize, files: usize) -> PathBuf {
+        let root = dir.join("logs");
+        std::fs::create_dir_all(&root).unwrap();
+        for folder in 0..folders {
+            let nested = root.join(format!("f{folder}"));
+            std::fs::create_dir_all(&nested).unwrap();
+            for file in 0..files {
+                std::fs::write(nested.join(format!("{file}.jsonl")), "{}\n").unwrap();
+            }
+        }
+        root
+    }
+
+    #[test]
+    fn a_walk_that_ends_at_its_entry_limit_names_the_limit_and_how_far_it_got() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = logs(dir.path(), 1, 3);
+        let mut collector = Collector::new(0, 60.0, serde_json::Map::new());
+        collector.walk_entries = 2;
+        let found = walk_files("omp", &root, &|name| name.ends_with(".jsonl"), &mut collector, None);
+        assert!(found.len() < 3, "a cut walk returned every file: {found:?}");
+        assert!(collector.truncated);
+        assert_eq!(
+            collector.cuts["omp"],
+            crate::collector::ScanCut {
+                limit: ScanLimit::Entries,
+                of: 2,
+                reached: 2
+            }
+        );
+    }
+
+    #[test]
+    fn a_walk_that_ends_at_its_folder_limit_names_the_limit_and_how_far_it_got() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = logs(dir.path(), 2, 1);
+        let mut collector = Collector::new(0, 60.0, serde_json::Map::new());
+        collector.walk_folders = 1;
+        let found = walk_files("omp", &root, &|name| name.ends_with(".jsonl"), &mut collector, None);
+        assert!(found.is_empty(), "a cut walk returned {found:?}");
+        assert!(collector.truncated);
+        assert_eq!(
+            collector.cuts["omp"],
+            crate::collector::ScanCut {
+                limit: ScanLimit::Folders,
+                of: 1,
+                reached: 1
+            }
+        );
+    }
 
     #[test]
     fn one_probe_thread_per_distinct_path() {
