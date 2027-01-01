@@ -171,7 +171,7 @@ impl Lab {
 
     fn entry(&self, db: &Path) -> PathBuf {
         self.cache_dir()
-            .join(format!("{}.agy", util::filekey("antigravity", db)))
+            .join(format!("{}.agy", util::filekey("antigravity", &util::realpath(db))))
     }
 
     fn scan(&self, prior: Option<&Value>, extra: Value) -> Value {

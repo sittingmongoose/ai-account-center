@@ -488,12 +488,13 @@ pub fn link_inside(path: &Path, start: &Path) -> Option<PathBuf> {
     } else if let Some(rest) = text.strip_prefix(r"\\?\") {
         text = rest.to_string();
     }
+    let real_start = realpath(start);
     let target = normpath(&path.parent().unwrap_or(Path::new("")).join(text));
-    if !same_or_inside(&target, &[start.to_path_buf()]) || avoided(&target) {
+    if !same_or_inside(&target, &[start.to_path_buf(), real_start.clone()]) || avoided(&target) {
         return None;
     }
     let real = realpath(path);
-    if same_or_inside(&real, &[start.to_path_buf()]) {
+    if same_or_inside(&real, &[real_start]) {
         Some(real)
     } else {
         None

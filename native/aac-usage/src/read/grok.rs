@@ -1863,10 +1863,24 @@ mod tests {
         let listed = session(home.path(), "local", &[("local", now(), 20)]);
         let folder = listed.parent().unwrap();
         let renamed = folder.parent().unwrap().join(std::ffi::OsStr::from_bytes(b"\xff"));
-        std::fs::rename(folder, renamed).unwrap();
+        let held = std::fs::rename(folder, &renamed).is_ok();
         let mut collector = Collector::new(0, 60.0, Map::new());
         collect(&mut collector, home.path(), &env(home.path()));
-        assert!(collector.usage_partial.contains(KIND));
+        if held {
+            assert!(
+                collector.usage_partial.contains(KIND),
+                "a folder the scan cannot name is not complete usage"
+            );
+        } else {
+            assert!(
+                folder.is_dir() && !renamed.exists(),
+                "the name was not made, so no folder was left out"
+            );
+            assert!(
+                !collector.usage_partial.contains(KIND),
+                "no folder was left out, so the answer is whole"
+            );
+        }
     }
 
     #[test]
