@@ -33,6 +33,9 @@ pub(crate) async fn listening(mut child: Child, limit: Duration) -> (Child, Stri
         }
     };
     tokio::spawn(async move { while let Ok(Some(_)) = lines.next_line().await {} });
-    tokio::spawn(async move { while let Ok(Some(_)) = errors.next_line().await {} });
+    tokio::spawn(async move {
+        let mut sink = String::new();
+        let _ = errors.read_to_string(&mut sink).await;
+    });
     (child, address)
 }
