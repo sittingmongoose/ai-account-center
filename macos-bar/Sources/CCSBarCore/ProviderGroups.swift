@@ -89,7 +89,7 @@ enum ProviderGroupBuilder {
     }
   }
 
-  static let perAccountProviders: Set<String> = ["opencode-go"]
+  static let perAccountProviders: Set<String> = ["opencode-go", "mistral"]
 
   private static func group(
     id: String, provider: String, accounts: [DashboardAccount], representative: DashboardAccount

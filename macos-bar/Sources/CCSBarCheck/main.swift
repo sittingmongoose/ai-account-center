@@ -752,6 +752,46 @@ private func checkVisibleUsageWindows() throws {
   try expect(kimi.providerGroups.flatMap(\.trayRows).map(\.id) == ["kimi-code"]
     && kimi.providerGroups[0].trayRows[0].accounts.count == 2,
     "Providers not listed account by account keep one representative row")
+  var mistralOne = accountObject("mistral:acct:first", "mistral", [
+    ["key": "vibe-monthly", "label": "Vibe monthly", "kind": "rate_limit", "usedPercent": 0.01, "used": 0.02, "limit": 299.8, "unit": "USD", "resetAt": "2027-01-28T00:00:00Z"],
+    ["key": "api-monthly", "label": "API monthly", "kind": "spend", "usedPercent": 0.0, "used": 0.0, "limit": 30.0, "unit": "USD", "resetAt": "2027-01-28T00:00:00Z"],
+  ])
+  mistralOne["providerLabel"] = "Mistral Vibe"; mistralOne["label"] = "first@example.com"; mistralOne["email"] = NSNull()
+  mistralOne["plan"] = "Individual"; mistralOne["status"] = "ok"; mistralOne["sampledAt"] = "2026-12-31T00:00:00Z"
+  var mistralTwo = accountObject("mistral:acct:second", "mistral", [
+    ["key": "vibe-monthly", "label": "Vibe monthly", "kind": "rate_limit", "usedPercent": 0.37, "used": 1.11, "limit": 299.8, "unit": "USD", "resetAt": "2027-01-31T00:00:00Z"],
+    ["key": "api-monthly", "label": "API monthly", "kind": "spend", "usedPercent": 0.0, "used": 0.0, "limit": 14.99, "unit": "USD", "resetAt": "2027-01-31T00:00:00Z"],
+  ])
+  mistralTwo["providerLabel"] = "Mistral Vibe"; mistralTwo["label"] = "second@example.com"; mistralTwo["email"] = NSNull()
+  mistralTwo["plan"] = "Individual"; mistralTwo["status"] = "cached"; mistralTwo["sampledAt"] = "2026-12-30T23:58:00Z"
+  goDashboardObject["accounts"] = [mistralOne, mistralTwo]
+  let mistralDashboard = try JSONDecoder().decode(AccountDashboard.self,
+    from: JSONSerialization.data(withJSONObject: goDashboardObject))
+  let mistralRows = mistralDashboard.providerGroups.flatMap(\.trayRows)
+  try expect(mistralRows.map(\.id) == ["mistral|mistral:acct:first", "mistral|mistral:acct:second"]
+    && mistralRows.allSatisfy { $0.isAccountRow && $0.provider == "mistral" && $0.accounts.count == 1 },
+    "Every Mistral Vibe account must be its own tray row")
+  try expect(mistralRows[0].representative.glanceWindows.map(\.key) == ["vibe-monthly"]
+    && mistralRows[1].representative.glanceWindows.map(\.key) == ["vibe-monthly"]
+    && mistralRows[1].representative.glanceWindows[0].resetAt == "2027-01-31T00:00:00Z",
+    "Each Mistral Vibe row must show its own Vibe monthly meter and reset")
+  try expect(mistralRows[0].meta(now: at) == "first · Live 1m ago"
+    && mistralRows[1].meta(now: at) == "second · Cached 3m ago"
+    && mistralRows[0].accountHelp.hasPrefix("Mistral Vibe first@example.com (Individual) usage details")
+    && !mistralRows.contains { $0.meta(now: at).contains(" of ") },
+    "A Mistral Vibe row must name its account, plan and status, never \"1 of N\": \(mistralRows.map { $0.meta(now: at) })")
+  try expect(mistralDashboard.providerGroups.map(\.id) == ["mistral"],
+    "The provider list still names Mistral Vibe once")
+  var mistralSecondHidden = mistralTwo
+  mistralSecondHidden["trayHidden"] = true
+  goDashboardObject["accounts"] = [mistralOne, mistralSecondHidden]
+  let singleMistralRows = try JSONDecoder().decode(AccountDashboard.self,
+    from: JSONSerialization.data(withJSONObject: goDashboardObject)).providerGroups.flatMap(\.trayRows)
+  try expect(singleMistralRows.map(\.id) == ["mistral|mistral:acct:first"]
+    && singleMistralRows[0].isAccountRow
+    && singleMistralRows[0].accounts.map(\.id) == ["mistral:acct:first"]
+    && singleMistralRows[0].meta(now: at) == "first · Live 1m ago",
+    "One Mistral Vibe account left after tray hides keeps its account row id and label")
 }
 
 private func checkCodexCompactFullDashboardDTO() throws {
