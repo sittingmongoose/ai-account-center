@@ -3789,59 +3789,163 @@ fn mail_folders_for(explicit: Option<&Path>) -> Vec<PathBuf> {
     folders
 }
 
-fn rules_targets(home: &Path) -> Result<Vec<(String, PathBuf, String, bool)>, String> {
-    let mut targets = vec![
-        (
-            ".claude".to_string(),
-            home.join(".claude/CLAUDE.md"),
-            "claude".to_string(),
-            true,
-        ),
-        (
-            ".codex".to_string(),
-            home.join(".codex/AGENTS.md"),
-            "other".to_string(),
-            true,
-        ),
-        (
-            ".omp".to_string(),
-            home.join(".omp/agent/AGENTS.md"),
-            "other".to_string(),
-            true,
-        ),
-        (
-            ".gemini".to_string(),
-            home.join(".gemini/GEMINI.md"),
-            "other".to_string(),
-            true,
-        ),
-        (
-            ".claude-t3".to_string(),
-            home.join(".claude-t3/CLAUDE.md"),
-            "claude".to_string(),
-            true,
-        ),
-        (
-            ".codex-t3".to_string(),
-            home.join(".codex-t3/AGENTS.override.md"),
-            "other".to_string(),
-            false,
-        ),
-    ];
-    for (base, name, kind) in [
-        (".claude-t3", "CLAUDE.md", "claude"),
-        (".codex-t3", "AGENTS.override.md", "other"),
-    ] {
-        let folder = home.join(base);
-        if folder.is_dir() {
-            let mut children = read_sorted(&folder)?;
-            children.retain(|child| child.is_dir() && child.join(name).is_file());
-            for child in children {
-                targets.push((base.to_string(), child.join(name), kind.to_string(), false));
+const RULE_DEAD_LINK: &str = "(a link that leads nowhere)";
+
+type RuleTarget = (String, PathBuf, String, bool);
+type RuleTrouble = (PathBuf, String);
+
+const RULE_KIND_CLAUDE: &str = "claude";
+const RULE_KIND_OTHER: &str = "other";
+
+const RULE_PLACES: [(&str, &str, &str); 23] = [
+    (".claude/CLAUDE.md", RULE_KIND_CLAUDE, "create"),
+    (".codex/AGENTS.md", RULE_KIND_OTHER, "create"),
+    (".omp/agent/AGENTS.md", RULE_KIND_OTHER, "create"),
+    (".gemini/GEMINI.md", RULE_KIND_OTHER, "create"),
+    (".claude-t3/CLAUDE.md", RULE_KIND_CLAUDE, "create"),
+    (".codex-t3/AGENTS.override.md", RULE_KIND_OTHER, "named"),
+    (".codex/AGENTS.override.md", RULE_KIND_OTHER, "there"),
+    (".gemini/config/GEMINI.md", RULE_KIND_OTHER, "there"),
+    (".claude-t3*/CLAUDE.md", RULE_KIND_CLAUDE, "there"),
+    (".claude-t3*/*/CLAUDE.md", RULE_KIND_CLAUDE, "there"),
+    (".claude-t3*/*/*/CLAUDE.md", RULE_KIND_CLAUDE, "there"),
+    (".codex-t3*/AGENTS.override.md", RULE_KIND_OTHER, "there"),
+    (".codex-t3*/*/AGENTS.override.md", RULE_KIND_OTHER, "there"),
+    (
+        ".codex-t3*/*/*/AGENTS.override.md",
+        RULE_KIND_OTHER,
+        "there",
+    ),
+    (".codex-t3*/AGENTS.md", RULE_KIND_OTHER, "there"),
+    (".codex-t3*/*/AGENTS.md", RULE_KIND_OTHER, "there"),
+    (".codex-t3*/*/*/AGENTS.md", RULE_KIND_OTHER, "there"),
+    (".gemini-t3*/GEMINI.md", RULE_KIND_OTHER, "there"),
+    (".gemini-t3*/*/GEMINI.md", RULE_KIND_OTHER, "there"),
+    (".gemini-t3*/*/*/GEMINI.md", RULE_KIND_OTHER, "there"),
+    (
+        ".t3/userdata/providers/antigravity/*/config/GEMINI.md",
+        RULE_KIND_OTHER,
+        "there",
+    ),
+    (
+        ".t3/userdata/providers/antigravity/*/config/.gemini/GEMINI.md",
+        RULE_KIND_OTHER,
+        "there",
+    ),
+    (
+        ".t3/userdata/providers/antigravity/*/config/.gemini/config/GEMINI.md",
+        RULE_KIND_OTHER,
+        "there",
+    ),
+];
+
+fn place_name_matches(pattern: &str, name: &str) -> bool {
+    match pattern.split_once('*') {
+        Some((head, tail)) => {
+            name.starts_with(head)
+                && (head.len()..=name.len())
+                    .any(|at| name.is_char_boundary(at) && place_name_matches(tail, &name[at..]))
+        }
+        None => pattern == name,
+    }
+}
+
+fn rule_places_under(
+    folder: &Path,
+    place: &str,
+    found: &mut Vec<PathBuf>,
+    troubles: &mut Vec<RuleTrouble>,
+) -> Result<(), String> {
+    let (head, tail) = place.split_once('/').unwrap_or((place, ""));
+    if head.contains('*') {
+        if !folder.is_dir() {
+            return Ok(());
+        }
+        let children = match read_sorted(folder) {
+            Ok(children) => children,
+            Err(error) => {
+                troubles.push((folder.to_path_buf(), format!("(cannot be read: {error})")));
+                return Ok(());
+            }
+        };
+        for child in children {
+            let name = child
+                .file_name()
+                .map(|name| name.to_string_lossy().to_string())
+                .unwrap_or_default();
+            if !child.is_dir() || !place_name_matches(head, &name) {
+                continue;
+            }
+            if tail.is_empty() {
+                if child.is_file() {
+                    found.push(child);
+                } else if is_link_path(&child) && !child.exists() {
+                    troubles.push((child, RULE_DEAD_LINK.to_string()));
+                }
+            } else {
+                rule_places_under(&child, tail, found, troubles)?;
             }
         }
+        return Ok(());
     }
-    Ok(targets)
+    let path = folder.join(head);
+    if tail.is_empty() {
+        if path.is_file() {
+            found.push(path);
+        } else if is_link_path(&path) && !path.exists() {
+            troubles.push((path, RULE_DEAD_LINK.to_string()));
+        }
+    } else {
+        rule_places_under(&path, tail, found, troubles)?;
+    }
+    Ok(())
+}
+
+fn rule_place_paths(
+    home: &Path,
+    place: &str,
+    listed: bool,
+    troubles: &mut Vec<RuleTrouble>,
+) -> Result<Vec<PathBuf>, String> {
+    if place.contains('*') {
+        let mut found = Vec::new();
+        rule_places_under(home, place, &mut found, troubles)?;
+        return Ok(found);
+    }
+    let path = home.join(place);
+    if listed || path.is_file() {
+        return Ok(vec![path]);
+    }
+    if is_link_path(&path) && !path.exists() {
+        troubles.push((path, RULE_DEAD_LINK.to_string()));
+    }
+    Ok(Vec::new())
+}
+
+fn rules_targets(home: &Path) -> Result<(Vec<RuleTarget>, Vec<RuleTrouble>), String> {
+    let mut targets: Vec<RuleTarget> = Vec::new();
+    let mut troubles: Vec<RuleTrouble> = Vec::new();
+    let mut seen: Vec<String> = Vec::new();
+    for (place, kind, how) in RULE_PLACES {
+        for path in rule_place_paths(home, place, how != "there", &mut troubles)? {
+            let text = path_text(&path);
+            if seen.contains(&text) {
+                continue;
+            }
+            seen.push(text);
+            let root = path
+                .strip_prefix(home)
+                .ok()
+                .and_then(|rest| {
+                    rest.components()
+                        .next()
+                        .map(|part| part.as_os_str().to_string_lossy().to_string())
+                })
+                .unwrap_or_default();
+            targets.push((root, path, kind.to_string(), how == "create"));
+        }
+    }
+    Ok((targets, troubles))
 }
 
 fn enrollment(home: &Path) -> Result<Option<Pin>, String> {
@@ -3883,7 +3987,15 @@ fn install_phase(
     let mut report: Vec<ReportRow> = Vec::new();
     let mut entries: Vec<Entry> = Vec::new();
     let mut report_entries: Vec<Option<usize>> = Vec::new();
-    for (root, path, kind, create) in rules_targets(home)? {
+    let (targets, troubles) = rules_targets(home)?;
+    for (folder, extra) in troubles {
+        report.push(ReportRow {
+            skip: Some((folder, extra)),
+            entry: None,
+        });
+        report_entries.push(None);
+    }
+    for (root, path, kind, create) in targets {
         if !home.join(&root).is_dir() {
             report.push(ReportRow {
                 skip: Some((path, format!("(no {root} here)"))),
@@ -7154,6 +7266,63 @@ except BaseException as error:
         assert!(!skip_is_whole_path("\\x"));
         assert!(!skip_is_whole_path("C:x"));
         assert!(!skip_is_whole_path(".claude/CLAUDE.md"));
+    }
+
+    #[test]
+    fn place_name_matches_takes_a_star_as_the_rest() {
+        assert!(place_name_matches(".claude-t3*", ".claude-t3"));
+        assert!(place_name_matches(".claude-t3*", ".claude-t3-second"));
+        assert!(!place_name_matches(".claude-t3*", ".codex-t3"));
+        assert!(!place_name_matches(".claude-t3", ".claude-t3-second"));
+        assert!(place_name_matches("*", "anything"));
+        assert!(place_name_matches(".gemini-t3", ".gemini-t3"));
+    }
+
+    #[test]
+    fn rule_places_match_the_kit_fixture() {
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../scripts/agent-usage/rule-places.json");
+        let raw = std::fs::read(&path).expect("rule places fixture readable");
+        assert_eq!(
+            aac_core::sha256_hex(&raw),
+            "d397cf42ca1a9aa65eb2fb9b641069c0c256690b7c0305afce9735676ed29183"
+        );
+        let spec: Value = serde_json::from_slice(&raw).expect("rule places parse");
+        assert_eq!(
+            spec["from_sha256"],
+            "513402ab3c8f147a0fdcc72c3ad71d46440731d598be302787fc4a2dc16803d8"
+        );
+        let temp = tempfile::tempdir().expect("rule places home");
+        let home = py_resolve(temp.path());
+        for key in ["places", "not_places"] {
+            for rel in spec[key].as_array().expect("rule places list") {
+                let rel = rel.as_str().expect("rule place text");
+                let file = home.join(rel);
+                std::fs::create_dir_all(file.parent().expect("place parent"))
+                    .expect("rule place folder");
+                std::fs::write(&file, b"# Mine\n").expect("rule place file");
+            }
+        }
+        let mut found: Vec<String> = rules_targets(&home)
+            .expect("rule targets")
+            .0
+            .into_iter()
+            .map(|(_, path, _, _)| {
+                path.strip_prefix(&home)
+                    .unwrap_or(&path)
+                    .to_string_lossy()
+                    .replace('\\', "/")
+            })
+            .collect();
+        found.sort();
+        let mut wanted: Vec<String> = spec["places"]
+            .as_array()
+            .expect("rule places")
+            .iter()
+            .map(|rel| rel.as_str().expect("rule place").to_string())
+            .collect();
+        wanted.sort();
+        assert_eq!(found, wanted);
     }
 
     #[test]

@@ -786,6 +786,20 @@ fn cli_pair(
     std::path::PathBuf,
     std::path::PathBuf,
 ) {
+    cli_pair_with(setups, &|_| {})
+}
+
+#[cfg(unix)]
+fn cli_pair_with(
+    setups: &[(&str, &[u8])],
+    prepare: &dyn Fn(&std::path::Path),
+) -> (
+    CliRun,
+    CliRun,
+    std::path::PathBuf,
+    std::path::PathBuf,
+    std::path::PathBuf,
+) {
     let native_home = tempfile::Builder::new()
         .prefix("aac-ar46-native-")
         .tempdir()
@@ -808,6 +822,7 @@ fn cli_pair(
                 .expect("valid offline reader fixture");
             std::fs::write(&path, data).expect("valid offline reader fixture");
         }
+        prepare(home);
     }
     let native = run_native_cli(&native_home, &snapshot_dir);
     let portable = run_portable_cli(&portable_home, &snapshot_dir);
@@ -843,6 +858,233 @@ fn install_rules_cli_matches_portable_bytes_and_journal() {
         normalized_files(&portable_home)
     );
     assert!(native.out.contains("unchanged"), "{}", native.out);
+}
+
+#[cfg(unix)]
+fn kit_places() -> (Vec<String>, Vec<String>) {
+    let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../scripts/agent-usage/rule-places.json");
+    let raw = std::fs::read(&fixture).expect("rule places fixture readable");
+    assert_eq!(
+        aac_core::sha256_hex(&raw),
+        "d397cf42ca1a9aa65eb2fb9b641069c0c256690b7c0305afce9735676ed29183"
+    );
+    let spec: serde_json::Value = serde_json::from_slice(&raw).expect("rule places parse");
+    assert_eq!(
+        spec["from_sha256"],
+        "513402ab3c8f147a0fdcc72c3ad71d46440731d598be302787fc4a2dc16803d8"
+    );
+    let listed = |key: &str| -> Vec<String> {
+        spec[key]
+            .as_array()
+            .expect("rule places list")
+            .iter()
+            .map(|rel| rel.as_str().expect("rule place").to_string())
+            .collect()
+    };
+    (listed("places"), listed("not_places"))
+}
+
+#[cfg(unix)]
+fn at_every_place(places: &[String], ignored: &[String], data: &[u8]) -> Vec<(String, Vec<u8>)> {
+    places
+        .iter()
+        .chain(ignored.iter())
+        .map(|rel| (rel.clone(), data.to_vec()))
+        .collect()
+}
+
+#[cfg(unix)]
+fn reported(out: &str) -> Vec<(String, String)> {
+    let mut found = Vec::new();
+    for line in out.replace('\\', "/").lines() {
+        let mut words = line.split_whitespace();
+        let word = words.next().unwrap_or_default();
+        if !matches!(
+            word,
+            "updated" | "unchanged" | "managed" | "routed" | "linked" | "skip" | "error"
+        ) {
+            continue;
+        }
+        if let Some(path) = words.next() {
+            found.push((word.to_string(), path.to_string()));
+        }
+    }
+    found
+}
+
+#[cfg(unix)]
+fn names_place(out: &str, word: &str, rel: &str) -> bool {
+    let wanted = format!("/{rel}");
+    reported(out)
+        .into_iter()
+        .any(|(seen, path)| seen == word && path.ends_with(&wanted))
+}
+
+#[cfg(unix)]
+#[test]
+fn install_rules_both_writers_find_every_place_the_kit_names() {
+    let (places, ignored) = kit_places();
+    let files = at_every_place(&places, &ignored, b"# Mine\n");
+    let setups: Vec<(&str, &[u8])> = files
+        .iter()
+        .map(|(rel, data)| (rel.as_str(), data.as_slice()))
+        .collect();
+    let (native, portable, native_home, portable_home, _snapshot) = cli_pair(&setups);
+    assert_eq!(native.code, 0, "{}", native.out);
+    assert_eq!(portable.code, native.code);
+    assert_eq!(
+        normalized(&native.out, &native_home),
+        normalized(&portable.out, &portable_home)
+    );
+    assert_eq!(
+        normalized_files(&native_home),
+        normalized_files(&portable_home)
+    );
+    for (home, run) in [(&native_home, &native), (&portable_home, &portable)] {
+        for (word, path) in reported(&run.out) {
+            assert_eq!(word, "updated", "{path} was not updated: {}", run.out);
+            assert!(
+                places.iter().any(|rel| path.ends_with(&format!("/{rel}"))),
+                "{path} is not a place the kit names: {}",
+                run.out
+            );
+        }
+        for rel in &places {
+            assert!(names_place(&run.out, "updated", rel), "{rel}: {}", run.out);
+            let text = std::fs::read_to_string(home.join(rel))
+                .unwrap_or_else(|error| panic!("{rel}: {error}"));
+            assert!(
+                text.contains(RULES_BEGIN),
+                "{rel} was left without the section: {}",
+                run.out
+            );
+        }
+        for rel in &ignored {
+            assert_eq!(
+                std::fs::read(home.join(rel)).expect("ignored place"),
+                b"# Mine\n",
+                "{rel} was changed"
+            );
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn install_rules_migrated_home_routes_every_place_the_kit_names() {
+    let (places, ignored) = kit_places();
+    let mut files = at_every_place(&places, &ignored, b"# Mine\n");
+    files.push((".agent-guides/receipt.json".to_string(), b"{}\n".to_vec()));
+    let setups: Vec<(&str, &[u8])> = files
+        .iter()
+        .map(|(rel, data)| (rel.as_str(), data.as_slice()))
+        .collect();
+    let (native, portable, native_home, portable_home, _snapshot) = cli_pair(&setups);
+    assert_eq!(native.code, 0, "{}", native.out);
+    assert_eq!(portable.code, native.code);
+    assert_eq!(
+        normalized(&native.out, &native_home),
+        normalized(&portable.out, &portable_home)
+    );
+    for (home, run) in [(&native_home, &native), (&portable_home, &portable)] {
+        for rel in &places {
+            assert_eq!(
+                std::fs::read(home.join(rel)).expect("place file"),
+                b"# Mine\n",
+                "{rel} was written in a migrated home"
+            );
+            assert!(
+                names_place(&run.out, "routed", rel),
+                "{rel} was not reported as routed: {}",
+                run.out
+            );
+        }
+        assert!(!home.join(".agent-rules-history-v1").exists());
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn install_rules_link_that_leads_nowhere_is_a_line_in_both_writers() {
+    let (native, portable, native_home, portable_home, _snapshot) = cli_pair_with(
+        &[
+            (".gemini-t3-other/GEMINI.md", b"# Mine\n"),
+            (".claude-t3-other/CLAUDE.md", b"# Keep\n"),
+        ],
+        &|home| {
+            let loop_path = home.join(".claude-t3-other/CLAUDE.md");
+            std::fs::remove_file(&loop_path).expect("place file");
+            std::os::unix::fs::symlink(&loop_path, &loop_path).expect("link loop");
+        },
+    );
+    assert_eq!(native.code, 0, "{}", native.out);
+    assert_eq!(portable.code, native.code);
+    assert_eq!(
+        normalized(&native.out, &native_home),
+        normalized(&portable.out, &portable_home)
+    );
+    for (home, run) in [(&native_home, &native), (&portable_home, &portable)] {
+        assert!(
+            names_place(&run.out, "skip", ".claude-t3-other/CLAUDE.md"),
+            "{}",
+            run.out
+        );
+        assert!(
+            run.out.contains("(a link that leads nowhere)"),
+            "{}",
+            run.out
+        );
+        let written = std::fs::read_to_string(home.join(".gemini-t3-other/GEMINI.md"))
+            .expect("the other place stays readable");
+        assert!(written.contains(RULES_BEGIN), "{}", run.out);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn install_rules_unreadable_folder_is_a_line_in_both_writers() {
+    let (native, portable, native_home, portable_home, _snapshot) = cli_pair_with(
+        &[
+            (".gemini-t3/work/deep/GEMINI.md", b"# Keep\n"),
+            (".claude-t3-other/CLAUDE.md", b"# Mine\n"),
+        ],
+        &|home| {
+            use std::os::unix::fs::PermissionsExt;
+            let folder = home.join(".gemini-t3/work");
+            let mut mode = std::fs::metadata(&folder).expect("folder").permissions();
+            mode.set_mode(0o000);
+            std::fs::set_permissions(&folder, mode).expect("unreadable folder");
+        },
+    );
+    for home in [&native_home, &portable_home] {
+        use std::os::unix::fs::PermissionsExt;
+        let folder = home.join(".gemini-t3/work");
+        let mut mode = std::fs::metadata(&folder).expect("folder").permissions();
+        mode.set_mode(0o700);
+        std::fs::set_permissions(&folder, mode).expect("readable folder again");
+    }
+    assert_eq!(native.code, 0, "{}", native.out);
+    assert_eq!(portable.code, native.code);
+    assert_eq!(
+        normalized(&native.out, &native_home),
+        normalized(&portable.out, &portable_home)
+    );
+    for (home, run) in [(&native_home, &native), (&portable_home, &portable)] {
+        assert!(
+            names_place(&run.out, "skip", ".gemini-t3/work"),
+            "{}",
+            run.out
+        );
+        assert!(run.out.contains("(cannot be read:"), "{}", run.out);
+        assert_eq!(
+            std::fs::read(home.join(".gemini-t3/work/deep/GEMINI.md")).expect("kept place"),
+            b"# Keep\n"
+        );
+        let written = std::fs::read_to_string(home.join(".claude-t3-other/CLAUDE.md"))
+            .expect("the other place stays readable");
+        assert!(written.contains(RULES_BEGIN), "{}", run.out);
+    }
 }
 
 #[cfg(unix)]
@@ -1033,7 +1275,18 @@ fn check_gemini_delivery(mut reader: std::process::Command) {
     std::os::unix::fs::symlink("../GEMINI.md", config.join("GEMINI.md")).expect("linked rules");
     let second = install();
     assert_eq!(status_word_for(&second, &rules), "unchanged", "{second}");
-    assert_eq!(second.matches("GEMINI.md").count(), 1, "{second}");
+    let written: Vec<&str> = second
+        .lines()
+        .filter(|line| !line.starts_with("skip"))
+        .collect();
+    assert_eq!(
+        written
+            .iter()
+            .filter(|line| line.contains("GEMINI.md"))
+            .count(),
+        1,
+        "{second}"
+    );
     assert_eq!(
         std::fs::read_to_string(&rules).expect("delivered rules"),
         content

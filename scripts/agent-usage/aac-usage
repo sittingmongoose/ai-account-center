@@ -2327,22 +2327,90 @@ def _listed_text(path):
     return text
 
 
+RULE_DEAD_LINK = "(a link that leads nowhere)"
+
+RULE_PLACES = (
+    (".claude/CLAUDE.md", "claude", "create"),
+    (".codex/AGENTS.md", "other", "create"),
+    (".omp/agent/AGENTS.md", "other", "create"),
+    (".gemini/GEMINI.md", "other", "create"),
+    (".claude-t3/CLAUDE.md", "claude", "create"),
+    (".codex-t3/AGENTS.override.md", "other", "named"),
+    (".codex/AGENTS.override.md", "other", "there"),
+    (".gemini/config/GEMINI.md", "other", "there"),
+    (".claude-t3*/CLAUDE.md", "claude", "there"),
+    (".claude-t3*/*/CLAUDE.md", "claude", "there"),
+    (".claude-t3*/*/*/CLAUDE.md", "claude", "there"),
+    (".codex-t3*/AGENTS.override.md", "other", "there"),
+    (".codex-t3*/*/AGENTS.override.md", "other", "there"),
+    (".codex-t3*/*/*/AGENTS.override.md", "other", "there"),
+    (".codex-t3*/AGENTS.md", "other", "there"),
+    (".codex-t3*/*/AGENTS.md", "other", "there"),
+    (".codex-t3*/*/*/AGENTS.md", "other", "there"),
+    (".gemini-t3*/GEMINI.md", "other", "there"),
+    (".gemini-t3*/*/GEMINI.md", "other", "there"),
+    (".gemini-t3*/*/*/GEMINI.md", "other", "there"),
+    (".t3/userdata/providers/antigravity/*/config/GEMINI.md", "other", "there"),
+    (".t3/userdata/providers/antigravity/*/config/.gemini/GEMINI.md", "other", "there"),
+    (".t3/userdata/providers/antigravity/*/config/.gemini/config/GEMINI.md", "other", "there"),
+)
+
+
+def rule_name_matches(pattern, name):
+    head, star, tail = pattern.partition("*")
+    if not star:
+        return pattern == name
+    return name.startswith(head) and any(rule_name_matches(tail, name[at:])
+                                        for at in range(len(head), len(name) + 1))
+
+
+def rule_places_under(folder, place, troubles):
+    head, _, tail = place.partition("/")
+    if "*" in head:
+        if not folder.is_dir():
+            return
+        try:
+            children = sorted((child for child in folder.iterdir() if child.is_dir()), key=str)
+        except OSError as error:
+            troubles.append((folder, "(cannot be read: %s)" % _error_text(error)))
+            return
+        for child in children:
+            if not rule_name_matches(head, child.name):
+                continue
+            if tail:
+                yield from rule_places_under(child, tail, troubles)
+            elif child.is_file():
+                yield child
+            elif _is_link_path(child) and not os.path.exists(child):
+                troubles.append((child, RULE_DEAD_LINK))
+    elif tail:
+        yield from rule_places_under(folder / head, tail, troubles)
+    elif (folder / head).is_file():
+        yield folder / head
+    elif _is_link_path(folder / head) and not os.path.exists(folder / head):
+        troubles.append((folder / head, RULE_DEAD_LINK))
+
+
+def rule_place_paths(home, place, listed, troubles):
+    if "*" in place:
+        return list(rule_places_under(home, place, troubles))
+    path = home.joinpath(*place.split("/"))
+    if listed or path.is_file():
+        return [path]
+    if _is_link_path(path) and not os.path.exists(path):
+        troubles.append((path, RULE_DEAD_LINK))
+    return []
+
+
 def rules_targets(home):
-    targets = [
-        (".claude", home / ".claude" / "CLAUDE.md", "claude", True),
-        (".codex", home / ".codex" / "AGENTS.md", "other", True),
-        (".omp", home / ".omp" / "agent" / "AGENTS.md", "other", True),
-        (".gemini", home / ".gemini" / "GEMINI.md", "other", True),
-        (".claude-t3", home / ".claude-t3" / "CLAUDE.md", "claude", True),
-        (".codex-t3", home / ".codex-t3" / "AGENTS.override.md", "other", False),
-    ]
-    for base, name, kind in ((".claude-t3", "CLAUDE.md", "claude"), (".codex-t3", "AGENTS.override.md", "other")):
-        folder = home / base
-        if folder.is_dir():
-            for child in sorted(folder.iterdir(), key=str):
-                if child.is_dir() and (child / name).is_file():
-                    targets.append((base, child / name, kind, False))
-    return targets
+    targets, troubles, seen = [], [], set()
+    for place, kind, how in RULE_PLACES:
+        for path in rule_place_paths(home, place, how != "there", troubles):
+            if str(path) in seen:
+                continue
+            seen.add(str(path))
+            targets.append((path.relative_to(home).parts[0], path, kind, how == "create"))
+    return targets, troubles
 
 
 def _enrollment(home):
@@ -2369,7 +2437,10 @@ def _install_phase(home, explicit, may_write):
     enrolled = _enrollment(home)
     report = []
     entries = []
-    for root, path, kind, create in rules_targets(home):
+    targets, troubles = rules_targets(home)
+    for folder, extra in troubles:
+        report.append(("skip", folder, extra))
+    for root, path, kind, create in targets:
         if not (home / root).is_dir():
             report.append(("skip", path, "(no %s here)" % root))
             continue
