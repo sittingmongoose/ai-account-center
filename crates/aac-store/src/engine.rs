@@ -1082,7 +1082,7 @@ impl Engine {
             .lock()
             .unwrap()
             .iter()
-            .filter(|finding| !accepted_here(*finding))
+            .filter(|finding| !accepted_here(finding))
             .cloned()
             .collect();
         let mut findings = self.findings.lock().unwrap().clone();
