@@ -1,7 +1,9 @@
 use aac_files::read::{self, Read, ReadPolicy};
 use std::{fs, path::Path};
 
-pub(crate) use aac_files::path::{Hop, hop, linked_within, python::normpath as lexical, safe_name};
+pub(crate) use aac_files::path::{
+    Hop, hop, linked_within, long_spelling, python::normpath as lexical, safe_name,
+};
 
 pub(crate) fn double_root(raw: &str) -> bool {
     let unproved = aac_files::path::python::double_root(raw);

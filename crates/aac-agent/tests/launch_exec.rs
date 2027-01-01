@@ -135,11 +135,10 @@ fn direct_route_spawns_detached_with_the_spec_environment_and_cwd() {
     let recorded = recorded.expect("the detached child wrote its marker");
     assert_eq!(recorded["env"], json!([["AAC_TEST_KEY", "fixture-value"]]));
     assert_eq!(recorded["args"], json!([]));
-    let cwd = recorded["cwd"].as_str().unwrap();
-    let plain = |p: &str| p.strip_prefix(r"\\?\").unwrap_or(p).to_string();
+    let cwd = recorded["cwd"].as_str().expect("the child's folder");
     assert_eq!(
-        plain(cwd),
-        plain(&std::fs::canonicalize(dir.path()).unwrap().to_string_lossy())
+        std::fs::canonicalize(cwd).expect("the child's folder is here"),
+        std::fs::canonicalize(dir.path()).expect("the spec's folder is here")
     );
 }
 

@@ -109,7 +109,9 @@ struct DesktopRoot {
     listed: bool,
 }
 fn path_key(p: &Path) -> String {
-    let text = files::lexical(p).to_string_lossy().replace('/', "\\");
+    let text = files::lexical(&files::long_spelling(p))
+        .to_string_lossy()
+        .replace('/', "\\");
     if cfg!(windows) {
         text.to_lowercase()
     } else {

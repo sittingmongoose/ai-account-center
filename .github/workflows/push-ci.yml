@@ -902,9 +902,13 @@ jobs:
           key: ${{ runner.os }}-rust-tests-v3-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'crates/*/Cargo.toml', 'rust-toolchain.toml') }}
           restore-keys: ${{ github.ref != 'refs/heads/main' && format('{0}-rust-tests-v3-', runner.os) || '' }}
 
-      - name: Test the agent's app updates on Windows
+      - name: Test the agent's library on Windows
         run: |
-          cargo test --locked -p aac-agent --lib apps:: --no-fail-fast
+          cargo test --locked -p aac-agent --lib --no-fail-fast
+
+      - name: Test the agent's launches on Windows
+        if: ${{ !cancelled() }}
+        run: cargo test --locked -p aac-agent --test launch_exec --no-fail-fast
 
       - name: Test the whole Update all run on Windows
         if: ${{ !cancelled() }}

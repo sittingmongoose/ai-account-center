@@ -187,6 +187,22 @@ fn walk_with(base: &Path, path: &Path, leaf: bool, between: &mut dyn FnMut(usize
     }
 }
 
+/// This path as the platform's own file system spells it, so that one folder reached under two
+/// names has one name to compare: on Windows an 8.3 short name is written out in its long form,
+/// and everywhere else a path is its own spelling.
+#[cfg(windows)]
+pub fn long_spelling(path: &Path) -> PathBuf {
+    crate::windows_acl::long_spelling(path).unwrap_or_else(|| path.to_path_buf())
+}
+
+/// This path as the platform's own file system spells it, so that one folder reached under two
+/// names has one name to compare: on Windows an 8.3 short name is written out in its long form,
+/// and everywhere else a path is its own spelling.
+#[cfg(not(windows))]
+pub fn long_spelling(path: &Path) -> PathBuf {
+    path.to_path_buf()
+}
+
 /// True when a component strictly between `base` and `path` is a link, or cannot be checked.
 /// Readers that must not be redirected below a home (plan credentials) decline those paths.
 pub fn linked_below(base: &Path, path: &Path) -> bool {

@@ -403,7 +403,8 @@ fn nt_create_owner_only_at(
     })
 }
 
-pub(crate) fn long_spelling(path: &Path) -> Option<std::path::PathBuf> {
+/// This path spelled with every 8.3 short name of it written out, when the volume holds one.
+pub fn long_spelling(path: &Path) -> Option<std::path::PathBuf> {
     use std::os::windows::ffi::OsStringExt;
     use windows_sys::Win32::Storage::FileSystem::GetLongPathNameW;
     let mut wide: Vec<u16> = path.as_os_str().encode_wide().collect();
