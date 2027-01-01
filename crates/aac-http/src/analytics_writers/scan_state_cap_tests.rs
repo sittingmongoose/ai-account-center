@@ -365,3 +365,181 @@ fn past_any_cap_the_save_is_refused_and_the_stored_state_is_unchanged() {
     pass(&store, "omp", &grown, &settle("omp"), Some(limits)).expect("exactly at every cap");
     assert_eq!(held(&store, "omp"), sorted(&grown));
 }
+
+const HISTORY_CHECKPOINT: &str = "history/0/fixture/omp";
+
+fn import_cache(fingerprints: Fingerprints, settled: &HashMap<String, u64>) -> Cache {
+    let mut cache = Cache {
+        fingerprints,
+        ..Cache::default()
+    };
+    cache.note_settled(settled);
+    cache
+}
+
+fn import_row(kind: &str, file: &str) -> ScanRow {
+    ScanRow::from_value(
+        &json!({"k": kind, "f": file, "s": "01a10000-0000-7000-8000-000000000001",
+            "m": "fixture-model", "p": "fixture-provider", "h": "2026-11-19T10:00:00.000Z",
+            "a": 1_797_000_000_000i64, "z": 1_797_000_100_000i64,
+            "i": 10, "o": 1, "cr": 0, "cw": 0, "c": 0.25, "n": 1}),
+        &mut Interner::default(),
+    )
+}
+
+fn stored_body(store: &Engine, key: &str) -> Value {
+    let bytes = analytics_cache::get(store, key)
+        .expect("read the checkpoint")
+        .expect("the import stored its checkpoint");
+    serde_json::from_slice(&bytes).expect("checkpoint json")
+}
+
+fn checkpoint_parts(body: &Value) -> &Map<String, Value> {
+    body.get("parts")
+        .and_then(Value::as_object)
+        .unwrap_or_else(|| {
+            panic!(
+                "the checkpoint has no parts, so the import stored it raw: revision {:?}",
+                body.get("_nativeRevision")
+            )
+        })
+}
+
+fn packed_total(body: &Value) -> usize {
+    checkpoint_parts(body)
+        .values()
+        .filter_map(|part| part["settledPacked"].as_str())
+        .map(|text| unpack_settled(text).expect("packed prints").len())
+        .sum()
+}
+
+fn full_total(body: &Value) -> usize {
+    checkpoint_parts(body)
+        .values()
+        .map(|part| part["fingerprints"].as_object().expect("prints").len())
+        .sum()
+}
+
+#[test]
+fn a_historical_checkpoint_keeps_the_settled_prints_packed_and_reads_them_back() {
+    let home = tempfile::tempdir().expect("home");
+    let store = store(home.path());
+    let all = prints(200, 12);
+    let mut cache = import_cache(
+        Fingerprints::from_value(&json!({ "omp": all })),
+        &settle("omp"),
+    );
+    cache.rows = all.keys().map(|file| import_row("omp", file)).collect();
+    let bytes = cache.encode().expect("the import saves its checkpoint");
+    analytics_cache::put(&store, HISTORY_CHECKPOINT, &bytes).expect("stored");
+    let body = stored_body(&store, HISTORY_CHECKPOINT);
+    assert_eq!(
+        (full_total(&body), packed_total(&body)),
+        (12, 200),
+        "the import stored every print in full instead of packing the settled ones"
+    );
+    let read = Cache::decode(&bytes).expect("read back");
+    assert_eq!(read.fingerprints["omp"].to_value(), sorted(&all));
+    assert_eq!(
+        read.rows.len(),
+        all.len(),
+        "the checkpoint lost rows on the way back"
+    );
+    assert_eq!(
+        read.settled_before.get("omp").copied(),
+        Some(SETTLED_BEFORE),
+        "the checkpoint lost its settle line, so the next pass would unpack everything"
+    );
+}
+
+#[test]
+fn a_historical_checkpoint_an_older_version_began_is_read_and_carried_on() {
+    #[derive(Serialize)]
+    struct Older<'a> {
+        #[serde(rename = "_nativeRevision")]
+        revision: u8,
+        fingerprints: &'a Fingerprints,
+        rows: &'a [ScanRow],
+        srows: &'a [ScanRow],
+        states: &'a Map<String, Value>,
+    }
+    let home = tempfile::tempdir().expect("home");
+    let store = store(home.path());
+    let all = prints(20, 3);
+    let cache = Cache {
+        fingerprints: Fingerprints::from_value(&json!({ "omp": all })),
+        rows: all.keys().map(|file| import_row("omp", file)).collect(),
+        ..Cache::default()
+    };
+    let older = serde_json::to_vec(&Older {
+        revision: 1,
+        fingerprints: &cache.fingerprints,
+        rows: &cache.rows,
+        srows: &cache.srows,
+        states: &cache.states,
+    })
+    .expect("the body an older dashboard wrote");
+    analytics_cache::put(&store, HISTORY_CHECKPOINT, &older).expect("stored");
+    let started = stored_body(&store, HISTORY_CHECKPOINT);
+    let read = Cache::decode(
+        &analytics_cache::get(&store, HISTORY_CHECKPOINT)
+            .expect("read")
+            .expect("stored"),
+    )
+    .expect("a checkpoint an older version began is read");
+    assert_eq!(read.fingerprints["omp"].to_value(), sorted(&all));
+    assert_eq!(read.rows.len(), all.len());
+    let carried = read.encode().expect("the import carries on");
+    let again = Cache::decode(&carried).expect("read back what the import wrote");
+    assert_eq!(again.fingerprints["omp"].to_value(), sorted(&all));
+    assert_eq!(
+        again.rows.len(),
+        all.len(),
+        "the carried checkpoint lost rows"
+    );
+    assert_eq!(
+        started["fingerprints"]["omp"].as_object().map(Map::len),
+        Some(all.len()),
+        "the older body did not hold the prints in full, so this is not its form"
+    );
+}
+
+#[test]
+fn a_historical_checkpoint_of_67_500_real_size_files_is_saved_and_read_back() {
+    let home = tempfile::tempdir().expect("home");
+    let store = store(home.path());
+    let count = 67_500usize;
+    let kind = super::ledger_tests::KIND;
+    let fingerprints = super::ledger_tests::real_size_prints(count);
+    let rows: Vec<ScanRow> = fingerprints[kind]
+        .keys()
+        .map(|file| import_row(kind, file))
+        .collect();
+    let settled = [(kind.to_owned(), super::ledger_tests::SETTLED_BEFORE)]
+        .into_iter()
+        .collect();
+    let mut cache = import_cache(fingerprints, &settled);
+    cache.rows = rows;
+    let started = std::time::Instant::now();
+    let bytes = cache
+        .encode()
+        .expect("an import of 67,500 real-size files completes inside today's limits");
+    analytics_cache::put(&store, HISTORY_CHECKPOINT, &bytes).expect("stored");
+    let read = Cache::decode(&bytes).expect("read back");
+    let body = stored_body(&store, HISTORY_CHECKPOINT);
+    println!(
+        "{count} real-size files: checkpoint {} B in {:.1} s, {} settled prints packed into {} B, {} full prints and rows",
+        bytes.len(),
+        started.elapsed().as_secs_f64(),
+        packed_total(&body),
+        checkpoint_parts(&body)
+            .values()
+            .filter_map(|part| part["settledPacked"].as_str())
+            .map(|text| text.len())
+            .sum::<usize>(),
+        full_total(&body)
+    );
+    assert_eq!(read.fingerprints[kind].len(), count);
+    assert_eq!(read.rows.len(), count);
+    assert_eq!(read.srows.len(), 0);
+}

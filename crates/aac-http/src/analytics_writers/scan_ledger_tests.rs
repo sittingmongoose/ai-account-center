@@ -3,10 +3,10 @@ use aac_usage::ledger::{BUCKETS, Buckets, Digests, SENT_BUDGET_BYTES};
 use serde_json::json;
 use std::time::Instant;
 
-const KIND: &str = "omp";
+pub(super) const KIND: &str = "omp";
 const INSTANCE: &str = "fixture-instance";
 const NOW: i64 = 1_797_600_000_000;
-const SETTLED_BEFORE: u64 = 1_797_500_000_000;
+pub(super) const SETTLED_BEFORE: u64 = 1_797_500_000_000;
 
 struct Hex(u64);
 
@@ -24,7 +24,7 @@ impl Hex {
     }
 }
 
-fn real_size_prints(count: usize) -> Fingerprints {
+pub(super) fn real_size_prints(count: usize) -> Fingerprints {
     let mut hex = Hex(0x9e37_79b9_7f4a_7c15);
     let prints: serde_json::Map<String, Value> = (0..count)
         .map(|index| {

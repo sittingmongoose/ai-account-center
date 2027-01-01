@@ -1440,6 +1440,52 @@ mod tests {
         write(&root.join("Local State"), json!({}));
     }
 
+    #[cfg(windows)]
+    #[allow(unsafe_code)]
+    fn short_path_name(path: &Path) -> PathBuf {
+        use std::ffi::OsString;
+        use std::os::windows::ffi::{OsStrExt, OsStringExt};
+
+        let mut wide: Vec<u16> = path.as_os_str().encode_wide().collect();
+        wide.push(0);
+        let mut buffer = vec![0u16; 512];
+        loop {
+            let written = unsafe {
+                windows_sys::Win32::Storage::FileSystem::GetShortPathNameW(
+                    wide.as_ptr(),
+                    buffer.as_mut_ptr(),
+                    buffer.len() as u32,
+                )
+            } as usize;
+            if written == 0 {
+                panic!("GetShortPathNameW failed for {}", path.display());
+            }
+            if written < buffer.len() {
+                return PathBuf::from(OsString::from_wide(&buffer[..written]));
+            }
+            buffer.resize(written + 1, 0);
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_folder_reached_by_its_short_name_and_its_long_name_has_one_key() {
+        let dir = tempfile::tempdir().expect("fixture home");
+        let long = std::fs::canonicalize(dir.path()).expect("long home");
+        let short = short_path_name(&long);
+        assert!(
+            short != long && short.to_string_lossy().contains('~'),
+            "the test volume created no 8.3 alias for {} (GetShortPathNameW returned {}), so a folder reached by its short name cannot be put here",
+            long.display(),
+            short.display()
+        );
+        assert_eq!(
+            path_key(&short),
+            path_key(&long),
+            "one folder reached once by its short name and once by its long name has two keys, so the agent lists one profile twice"
+        );
+    }
+
     #[cfg(unix)]
     #[test]
     fn desktop_discovery_reports_a_dangling_default_store_root() {
