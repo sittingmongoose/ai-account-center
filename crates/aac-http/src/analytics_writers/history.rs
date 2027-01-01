@@ -212,6 +212,8 @@ impl<'a> Source<'a> {
         pricing: &dyn collect::Pricing,
     ) -> Result<(bool, Option<[u8; 32]>)> {
         let complete = cache.apply(self.tool, response, complete, LOOKBACK);
+        let kinds = [self.tool.to_owned()];
+        cache.note_settled(&super::settle_lines(store, self.computer, &kinds, now));
         let unreadable_records = unreadable_records_of(response, self.tool);
         let readable = super::has_readable_records(response, &cache, self.tool);
         let (_, cause) = super::scan_state(response, self.tool, readable);

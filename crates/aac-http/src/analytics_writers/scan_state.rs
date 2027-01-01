@@ -142,7 +142,6 @@ struct Header {
     settled_before: BTreeMap<String, u64>,
 }
 
-#[cfg(test)]
 #[derive(Deserialize)]
 struct Part {
     #[serde(default)]
@@ -153,6 +152,53 @@ struct Part {
     rows: Vec<ScanRow>,
     #[serde(default)]
     srows: Vec<ScanRow>,
+    #[serde(default, rename = "costBasisKept")]
+    cost_basis_kept: bool,
+}
+
+const CHECKPOINT_REVISION: u8 = 2;
+
+#[derive(Deserialize)]
+struct PackedCheckpoint {
+    #[serde(default)]
+    parts: BTreeMap<String, Part>,
+    #[serde(default, rename = "settledBefore")]
+    settled_before: BTreeMap<String, u64>,
+    #[serde(default)]
+    states: Map<String, Value>,
+}
+
+#[derive(Serialize)]
+struct PackedBody<'a> {
+    #[serde(rename = "_nativeRevision")]
+    revision: u8,
+    parts: PartsOut,
+    #[serde(rename = "settledBefore", skip_serializing_if = "BTreeMap::is_empty")]
+    settled_before: &'a BTreeMap<String, u64>,
+    states: &'a Map<String, Value>,
+}
+
+struct PartsOut(Vec<(String, Box<RawValue>)>);
+
+impl Serialize for PartsOut {
+    fn serialize<S: Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
+        let mut map = serializer.serialize_map(Some(self.0.len()))?;
+        for (key, part) in &self.0 {
+            map.serialize_entry(key, part)?;
+        }
+        map.end()
+    }
+}
+
+fn checkpoint_revision(bytes: &[u8]) -> Result<u8> {
+    #[derive(Deserialize)]
+    struct Marker {
+        #[serde(rename = "_nativeRevision")]
+        revision: Option<u8>,
+    }
+    Ok(serde_json::from_slice::<Marker>(bytes)?
+        .revision
+        .unwrap_or(1))
 }
 
 #[derive(Serialize)]
@@ -1175,7 +1221,6 @@ pub(super) struct Cache {
     pub fingerprints: Fingerprints,
     pub rows: Vec<ScanRow>,
     pub srows: Vec<ScanRow>,
-    #[cfg(test)]
     pub settled_before: BTreeMap<String, u64>,
     states: Map<String, Value>,
     pub strings: Interner,
@@ -3175,7 +3220,6 @@ fn limit(what: &str) -> aac_store::error::Error {
 }
 
 impl Cache {
-    #[cfg(test)]
     pub fn note_settled(&mut self, settled: &HashMap<String, u64>) {
         merge_settled_before(&mut self.settled_before, settled);
     }
@@ -3279,16 +3323,113 @@ impl Cache {
         Ok(cache.unwrap_or_default())
     }
 
-    /// A checkpoint's bytes as a cache (any revision; a legacy form's version is not checked).
+    /// A checkpoint's bytes as a cache: this version's packed parts, or the raw body an older
+    /// version wrote (any revision; a legacy form's version is not checked).
     pub fn decode(bytes: &[u8]) -> Result<Self> {
+        if checkpoint_revision(bytes)? == CHECKPOINT_REVISION {
+            return Self::decode_packed(bytes);
+        }
         Ok(Stored::read(bytes, Interner::default())?.into_cache())
+    }
+
+    fn decode_packed(bytes: &[u8]) -> Result<Self> {
+        let (body, strings) = with_interner(Interner::default(), || {
+            serde_json::from_slice::<PackedCheckpoint>(bytes)
+        });
+        let mut body = body?;
+        let mut cache = Cache {
+            settled_before: std::mem::take(&mut body.settled_before),
+            states: std::mem::take(&mut body.states),
+            strings,
+            ..Cache::default()
+        };
+        for (key, mut part) in body.parts {
+            let kind = key.rsplit_once('/').map_or(key.as_str(), |(kind, _)| kind);
+            if kind == COST_BASIS_KIND && !part.cost_basis_kept {
+                continue;
+            }
+            merge_settled(&mut part.fingerprints, part.settled_packed.as_deref())?;
+            cache
+                .fingerprints
+                .entry(kind.to_owned())
+                .or_default()
+                .extend(part.fingerprints.0);
+            cache.rows.extend(part.rows);
+            cache.srows.extend(part.srows);
+        }
+        cache.order_rows();
+        Ok(cache)
     }
 
     fn check_rows(&self) -> Result<()> {
         LIMITS.check(self.rows.len(), self.srows.len(), self.fingerprints.count())
     }
 
+    /// The checkpoint as the live scan's parts, all in one body: a part holds one tool's folder
+    /// bucket of prints and the rows below it, and a print the settle line has passed is kept
+    /// packed. `decode` still reads the raw body an older version wrote.
     pub fn encode(&self) -> Result<Vec<u8>> {
+        self.check_rows()?;
+        type Group<'a> = (
+            Vec<(&'a Arc<str>, &'a Print)>,
+            Vec<&'a ScanRow>,
+            Vec<&'a ScanRow>,
+        );
+        let mut groups: BTreeMap<(&str, u32), Group<'_>> = BTreeMap::new();
+        for (kind, prints) in self.fingerprints.iter() {
+            for (key, print) in prints.iter() {
+                groups
+                    .entry((kind, bucket(key)))
+                    .or_default()
+                    .0
+                    .push((key, print));
+            }
+        }
+        for row in &self.rows {
+            groups
+                .entry((&row.kind, bucket(&row.file)))
+                .or_default()
+                .1
+                .push(row);
+        }
+        for row in &self.srows {
+            groups
+                .entry((&row.kind, bucket(&row.file)))
+                .or_default()
+                .2
+                .push(row);
+        }
+        let mut parts = Vec::with_capacity(groups.len());
+        let mut settled_bytes = 0;
+        for ((kind, slot), (prints, rows, srows)) in groups {
+            let cutoff = self.settled_before.get(kind).copied().unwrap_or(0) as i64;
+            let PartPrintRefs { full, packed, .. } = PartPrintRefs::split(prints, cutoff);
+            settled_bytes += packed.as_ref().map_or(0, |text| json_len(text.as_str()));
+            let bytes = serde_json::to_vec(&PartRef {
+                fingerprints: PrintRefs(full),
+                settled_packed: packed.as_deref(),
+                rows: &rows,
+                srows: &srows,
+                cost_basis_kept: kind == COST_BASIS_KIND,
+            })?;
+            let text = String::from_utf8(bytes)
+                .map_err(|_| aac_store::error::Error::new("io", "Analytics checkpoint text"))?;
+            parts.push((format!("{kind}/{slot:02x}"), RawValue::from_string(text)?));
+        }
+        let bytes = serde_json::to_vec(&PackedBody {
+            revision: CHECKPOINT_REVISION,
+            parts: PartsOut(parts),
+            settled_before: &self.settled_before,
+            states: &self.states,
+        })?;
+        LIMITS.check_bytes(bytes.len().saturating_sub(settled_bytes), settled_bytes)?;
+        Ok(bytes)
+    }
+
+    /// The body an older version wrote: every print in full, one key. Nothing reads it but the
+    /// cases that start an import, a migration or a rollback from such a checkpoint.
+    #[cfg(test)]
+    pub fn encode_raw(&self) -> Result<Vec<u8>> {
         self.check_rows()?;
         #[derive(Serialize)]
         struct Checkpoint<'a> {
@@ -4440,12 +4581,12 @@ mod tests {
         let store = fixture_store(home.path());
         let mut old = Cache::default();
         assert!(old.apply_value("codex", &two_files(5, 7), true, 0));
-        let document = old.encode().expect("revision 1 document");
+        let document = old.encode_raw().expect("revision 1 document");
         analytics_cache::put(&store, &legacy_key("fixture"), &document).expect("old build save");
 
         forget_checked();
         let mut migrated = Cache::load(&store, "fixture").expect("migrate");
-        assert_eq!(migrated.encode().expect("encode"), document);
+        assert_eq!(migrated.encode_raw().expect("encode"), document);
         assert_eq!(migrated.save(&store, "fixture").expect("parts").keys, 3);
         assert_eq!(
             analytics_cache::get(&store, &legacy_key("fixture")).expect("kept"),
@@ -4469,13 +4610,13 @@ mod tests {
 
         let mut rolled_back = Cache::decode(&document).expect("old build load");
         assert!(rolled_back.apply_value("codex", &two_files(6, 11), true, 0));
-        let rolled_document = rolled_back.encode().expect("old build encode");
+        let rolled_document = rolled_back.encode_raw().expect("old build encode");
         analytics_cache::put(&store, &legacy_key("fixture"), &rolled_document)
             .expect("old build save");
 
         forget_checked();
         let mut forward = Cache::load(&store, "fixture").expect("roll forward");
-        assert_eq!(forward.encode().expect("encode"), rolled_document);
+        assert_eq!(forward.encode_raw().expect("encode"), rolled_document);
         assert_eq!(forward.save(&store, "fixture").expect("rewrite").keys, 3);
         forget_checked();
         let again = Cache::load(&store, "fixture").expect("after roll forward");
@@ -5187,7 +5328,7 @@ mod tests {
         for (index, kind) in PARK_KINDS.iter().enumerate() {
             assert!(old.apply_value(kind, &tool_read(kind, 30 + index, 1), true, 0));
         }
-        let document = old.encode().expect("revision 1 document");
+        let document = old.encode_raw().expect("revision 1 document");
         for store in [&whole, &parts] {
             analytics_cache::put(store, &legacy_key("fixture"), &document).expect("old save");
         }
@@ -6261,7 +6402,7 @@ mod tests {
                 )
                 .0,
             );
-        let document = cache.encode().expect("revision 1 document");
+        let document = cache.encode_raw().expect("revision 1 document");
         analytics_cache::put(&store, &legacy_key("fixture"), &document).expect("old build save");
         forget_checked();
         let mut migrated = Cache::load(&store, "fixture").expect("migrate");
