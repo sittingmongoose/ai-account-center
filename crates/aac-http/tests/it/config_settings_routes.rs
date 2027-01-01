@@ -9,21 +9,18 @@
 #![cfg(unix)]
 #![allow(clippy::unwrap_used)]
 
+use crate::dashboard;
 use futures_util::StreamExt;
 use reqwest::{Client, StatusCode, header};
 use serde_json::{Value, json};
 use std::{
     fs,
-    net::{Ipv4Addr, TcpListener},
     os::unix::fs::{PermissionsExt, symlink},
     path::{Path, PathBuf},
     process::Stdio,
     time::Duration,
 };
-use tokio::{
-    io::{AsyncBufReadExt, BufReader},
-    process::{Child, Command},
-};
+use tokio::process::{Child, Command};
 use tokio_tungstenite::{
     connect_async,
     tungstenite::{Message, client::IntoClientRequest},
@@ -111,18 +108,14 @@ impl DashboardFixture {
             .unwrap();
         let path_env =
             std::env::join_paths([stubs.clone(), "/usr/bin".into(), "/bin".into()]).unwrap();
-        let probe = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-        let port = probe.local_addr().unwrap().port();
-        drop(probe);
-
-        let mut child = Command::new(env!("CARGO_BIN_EXE_ai-account-center"))
+        let child = Command::new(env!("CARGO_BIN_EXE_ai-account-center"))
             .args([
                 "dashboard",
                 "--no-open",
                 "--host",
                 "127.0.0.1",
                 "--port",
-                &port.to_string(),
+                "0",
                 "--config-dir",
             ])
             .arg(&ccs)
@@ -144,24 +137,12 @@ impl DashboardFixture {
             .env("AAC_CURSOR_BILLING_ENABLED", "0")
             .env("AAC_AGENT_PACKAGE_ROOT", package)
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
+            .stderr(Stdio::piped())
             .spawn()
             .unwrap();
+        let (child, address) = dashboard::listening(child, Duration::from_secs(20)).await;
 
-        let stdout = child.stdout.take().unwrap();
-        let mut lines = BufReader::new(stdout).lines();
-        tokio::time::timeout(Duration::from_secs(20), async {
-            while let Ok(Some(line)) = lines.next_line().await {
-                if line.contains("public listening on") {
-                    break;
-                }
-            }
-        })
-        .await
-        .expect("dashboard listener started");
-        tokio::spawn(async move { while let Ok(Some(_)) = lines.next_line().await {} });
-
-        let base = format!("http://127.0.0.1:{port}");
+        let base = format!("http://{address}");
         let origin = base.clone();
         let client = Client::builder()
             .timeout(Duration::from_secs(15))

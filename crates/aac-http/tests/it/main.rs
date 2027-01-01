@@ -7,6 +7,9 @@ mod boot_files;
 mod codex_signin;
 mod config_settings_routes;
 mod contract_edge_and_hub;
+#[cfg(unix)]
+#[path = "../support/dashboard.rs"]
+mod dashboard;
 mod dashboard_log;
 mod g4_parity;
 mod install_gate;
