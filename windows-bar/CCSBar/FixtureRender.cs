@@ -294,6 +294,65 @@ public static class FixtureRender
                 && Meta("opencode-go:usage:beadcafe").StartsWith("beadcafe · ", StringComparison.Ordinal)
                 && keyOnlyCard is { } keyRow && FindUid(keyRow, "meta:opencode-go:usage:beadcafe") is not null;
 
+            var mistralTwo = Clone(fixture);
+            mistralTwo.Accounts.RemoveAll(account => account.Provider == "mistral");
+            foreach (var (id, label, vibeUsed, vibePct, apiLimit, resetAt) in new[]
+            {
+                ("mistral:acct:first", "first@example.com", 0.02, 0.01, 30.0, "2027-01-28T00:00:00.000Z"),
+                ("mistral:acct:second", "second@example.com", 1.11, 0.37, 14.99, "2027-01-31T00:00:00.000Z"),
+            })
+            {
+                mistralTwo.Accounts.Add(new DashboardAccount
+                {
+                    Id = id,
+                    Provider = "mistral",
+                    ProviderLabel = "Mistral Vibe",
+                    Label = label,
+                    Email = null,
+                    Plan = "Individual",
+                    Platform = "ubuntu",
+                    Status = "ok",
+                    SampledAt = fixture.UpdatedAt,
+                    FetchedAt = fixture.UpdatedAt,
+                    Windows =
+                    {
+                        new QuotaWindow { Key = "vibe-monthly", Label = "Vibe monthly", Kind = "rate_limit", UsedPercent = vibePct, Used = vibeUsed, Limit = 299.8, Unit = "USD", ResetAt = resetAt, Status = "ok", SampledAt = fixture.UpdatedAt },
+                        new QuotaWindow { Key = "api-monthly", Label = "API monthly", Kind = "spend", UsedPercent = 0, Used = 0, Limit = apiLimit, Unit = "USD", ResetAt = resetAt, Status = "ok", SampledAt = fixture.UpdatedAt },
+                    },
+                });
+            }
+            window.ApplyDashboardSample(mistralTwo);
+            await Settle(window);
+            window.ContentScroll.ScrollToEnd();
+            await Settle(window);
+            SavePng(window, Path.Combine(directory, $"panel-{name}-mistral-rows.png"));
+            window.ContentScroll.ScrollToHome();
+            var mistralCards = new[] { "mistral:acct:first", "mistral:acct:second" }.Select(id => FindUid(window.ContentPanel, "provider:mistral:" + id)).ToArray();
+            report.Checks[$"{name}_mistral_one_row_per_account"] = mistralCards.All(card => card is not null)
+                && FindUid(window.ContentPanel, "provider:mistral") is null
+                && mistralCards.All(card => FindMetersIn(card!).Any())
+                && Meta("mistral:acct:first").StartsWith("first · ", StringComparison.Ordinal)
+                && Meta("mistral:acct:second").StartsWith("second · ", StringComparison.Ordinal)
+                && !All(window.ContentPanel).OfType<TextBlock>().Any(text => text.Text.Contains(" · 1 of 2", StringComparison.Ordinal));
+            window.ToggleDetailsForCheck("prov:mistral:mistral:acct:second");
+            await Settle(window);
+            var mistralDetails = DetailsText();
+            report.Checks[$"{name}_mistral_row_details_are_its_own"] = mistralDetails.Contains("$14.99", StringComparison.Ordinal)
+                && !mistralDetails.Contains("$30.00", StringComparison.Ordinal)
+                && !mistralDetails.Contains("first@example.com", StringComparison.Ordinal);
+            window.ToggleDetailsForCheck("prov:mistral:mistral:acct:second");
+
+            var mistralSingle = Clone(mistralTwo);
+            mistralSingle.Accounts.First(account => account.Id == "mistral:acct:second").TrayHidden = true;
+            window.ApplyDashboardSample(mistralSingle);
+            await Settle(window);
+            var mistralSingleCard = FindUid(window.ContentPanel, "provider:mistral:mistral:acct:first");
+            report.Checks[$"{name}_mistral_single_row_keeps_account_presentation"] = mistralSingleCard is not null
+                && FindUid(window.ContentPanel, "provider:mistral") is null
+                && FindUid(window.ContentPanel, "provider:mistral:mistral:acct:second") is null
+                && Meta("mistral:acct:first").StartsWith("first · ", StringComparison.Ordinal)
+                && FindUid(mistralSingleCard!, "meta:mistral:acct:first") is not null;
+
             window.ApplyDashboardSample(Clone(fixture));
             window.ToggleDetailsForCheck("claude:example-1");
             await Settle(window);

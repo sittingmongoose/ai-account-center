@@ -574,6 +574,19 @@ public static partial class Checks
         report.Checks["opencode_go_row_name_is_cut_in_the_middle"] = fitted.Contains('…') && fitted.EndsWith("1", StringComparison.Ordinal)
             && fitted.StartsWith("op", StringComparison.Ordinal) && Formatting.TextWidth(fitted, 11.5) <= Formatting.TextWidth("opencode-go-1", 11.5)
             && Formatting.FitMiddle("Account 2", 170) == "Account 2";
+        var mistralAccounts = new[]
+        {
+            new DashboardAccount { Id = "mistral:acct:first", Provider = "mistral", ProviderLabel = "Mistral Vibe", Label = "first@example.com", Email = "first@example.com", Plan = "Individual", Status = "ok", SampledAt = Formatting.Now().AddMinutes(-1).ToString("O") },
+            new DashboardAccount { Id = "mistral:acct:second", Provider = "mistral", ProviderLabel = "Mistral Vibe", Label = "second@example.com", Plan = "Individual", Status = "cached", SampledAt = Formatting.Now().AddMinutes(-3).ToString("O") },
+        };
+        var mistralRows = Formatting.TrayRows("mistral", mistralAccounts);
+        report.Checks["mistral_accounts_are_separate_rows"] = mistralRows.Length == 2 && mistralRows.All(row => row.Length == 1)
+            && mistralRows.Select(row => row[0].Id).SequenceEqual(mistralAccounts.Select(account => account.Id))
+            && Formatting.TrayRows("mistral", mistralAccounts[..1]).Length == 1
+            && Formatting.PerAccountProviders.Contains("mistral")
+            && Formatting.ProviderOrder(mistralAccounts).SequenceEqual(new[] { "mistral" });
+        report.Checks["mistral_row_names_its_account_and_status"] = Formatting.AccountRowMeta(mistralAccounts[0]) == ("first", "Live 1m ago")
+            && Formatting.AccountRowMeta(mistralAccounts[1]) == ("second", "Cached 3m ago");
         report.Checks["provider_order_keeps_any_provider"] = Formatting.ProviderOrder(mixed).SequenceEqual(new[] { "claude", "codex", "antigravity", "zai", "newcode" });
         var trayHidden = JsonSerializer.Deserialize<AccountDashboard>("{\"schemaVersion\":1,\"accounts\":[],\"providers\":[{\"id\":\"kimi-code\",\"visible\":true,\"trayVisible\":false},{\"id\":\"qwen\",\"visible\":false,\"trayVisible\":true},{\"id\":\"zai\",\"visible\":false},{\"id\":\"../x\",\"trayVisible\":false}]}", Formatting.Json)!;
         var trayHiddenNested = JsonSerializer.Deserialize<AccountDashboard>("{\"schemaVersion\":1,\"accounts\":[],\"settings\":{\"refreshIntervalSeconds\":60,\"hiddenProviders\":[\"muse\"],\"trayHiddenProviders\":[\"qwen\"]}}", Formatting.Json)!;

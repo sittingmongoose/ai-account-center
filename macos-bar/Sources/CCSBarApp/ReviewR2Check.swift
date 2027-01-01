@@ -122,6 +122,7 @@ enum ReviewR2Check {
     } catch { failures.append("view check error: \(error)") }
     do { try AntigravityTrayCheck.run(check) } catch { failures.append("Antigravity view check error: \(error)") }
     do { try openCodeKeyRows(check) } catch { failures.append("OpenCode Go rows check error: \(error)") }
+    do { try mistralAccountRows(check) } catch { failures.append("Mistral Vibe rows check error: \(error)") }
     if failures.isEmpty { print("PASS native review row, tooltip and sign-out checks") }
     else { for failure in failures { print("FAIL \(failure)") } }
     exit(failures.isEmpty ? 0 : 1)
@@ -162,5 +163,58 @@ enum ReviewR2Check {
         && singleText.contains("beadcafe"),
         "one visible OpenCode Go key row keeps its digest (\(label)): \(singleText)")
     }
+  }
+
+  static func mistralAccountRows(_ check: (Bool, String) -> Void) throws {
+    let fixture = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+      .deletingLastPathComponent().appendingPathComponent("Tests/Fixtures/opencode-three-keys.json")
+    var object = try JSONSerialization.jsonObject(with: Data(contentsOf: fixture)) as! [String: Any]
+    let updatedAt = object["updatedAt"] as? String ?? "2026-12-31T00:00:00Z"
+    let accounts: [[String: Any]] = [
+      [
+        "id": "mistral:acct:first", "provider": "mistral", "providerLabel": "Mistral Vibe",
+        "label": "first@example.com", "email": NSNull(), "plan": "Individual", "platform": "ubuntu",
+        "source": "Native quota", "status": "ok", "message": NSNull(), "sampledAt": updatedAt, "fetchedAt": updatedAt, "isActive": false,
+        "capabilities": ["claudePlatforms": []],
+        "windows": [
+          ["key": "vibe-monthly", "label": "Vibe monthly", "kind": "rate_limit", "usedPercent": 0.01, "used": 0.02, "limit": 299.8, "unit": "USD", "resetAt": "2027-01-28T00:00:00Z", "status": "ok", "sampledAt": updatedAt],
+          ["key": "api-monthly", "label": "API monthly", "kind": "spend", "usedPercent": 0.0, "used": 0.0, "limit": 30.0, "unit": "USD", "resetAt": "2027-01-28T00:00:00Z", "status": "ok", "sampledAt": updatedAt],
+        ],
+      ],
+      [
+        "id": "mistral:acct:second", "provider": "mistral", "providerLabel": "Mistral Vibe",
+        "label": "second@example.com", "email": NSNull(), "plan": "Individual", "platform": "ubuntu",
+        "source": "Native quota", "status": "ok", "message": NSNull(), "sampledAt": updatedAt, "fetchedAt": updatedAt, "isActive": false,
+        "capabilities": ["claudePlatforms": []],
+        "windows": [
+          ["key": "vibe-monthly", "label": "Vibe monthly", "kind": "rate_limit", "usedPercent": 0.37, "used": 1.11, "limit": 299.8, "unit": "USD", "resetAt": "2027-01-31T00:00:00Z", "status": "ok", "sampledAt": updatedAt],
+          ["key": "api-monthly", "label": "API monthly", "kind": "spend", "usedPercent": 0.0, "used": 0.0, "limit": 14.99, "unit": "USD", "resetAt": "2027-01-31T00:00:00Z", "status": "ok", "sampledAt": updatedAt],
+        ],
+      ],
+    ]
+    object["accounts"] = accounts
+    let sample = try JSONDecoder().decode(AccountDashboard.self, from: JSONSerialization.data(withJSONObject: object))
+    AlignmentProbe.frames = [:]
+    let (host, _, window) = PreviewRenderer.host(sample, options: PreviewRenderer.Options([]))
+    defer { window.orderOut(nil) }
+    let text = try PreviewRenderer.recognizedText(host).joined(separator: " ")
+    let rows = ["mistral:acct:first", "mistral:acct:second"]
+    check(rows.allSatisfy { AlignmentProbe.frames["row|provider|mistral|\($0)"] != nil }
+      && AlignmentProbe.frames["row|provider|mistral"] == nil, "two Mistral Vibe rows render")
+    check(text.contains("first") && text.contains("second")
+      && text.range(of: #"\b1 of 2\b"#, options: .regularExpression) == nil,
+      "each Mistral Vibe row shows its own name: \(text)")
+    var singleAccounts = accounts
+    singleAccounts[1]["trayHidden"] = true
+    object["accounts"] = singleAccounts
+    let single = try JSONDecoder().decode(AccountDashboard.self, from: JSONSerialization.data(withJSONObject: object))
+    AlignmentProbe.frames = [:]
+    let (singleHost, _, singleWindow) = PreviewRenderer.host(single, options: PreviewRenderer.Options([]))
+    defer { singleWindow.orderOut(nil) }
+    let singleText = try PreviewRenderer.recognizedText(singleHost).joined(separator: " ")
+    check(AlignmentProbe.frames["row|provider|mistral|mistral:acct:first"] != nil
+      && AlignmentProbe.frames["row|provider|mistral"] == nil
+      && singleText.contains("first"),
+      "one visible Mistral Vibe row keeps its account label: \(singleText)")
   }
 }

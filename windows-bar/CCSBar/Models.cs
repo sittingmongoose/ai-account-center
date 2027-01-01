@@ -660,7 +660,7 @@ public static class Formatting
 
     public static readonly string[] PreferredOrder = { "claude", "codex", "antigravity", "cursor", "muse", "kimi-code", "qwen", "zai", "opencode-go", "mistral" };
 
-    public static readonly string[] PerAccountProviders = { "opencode-go" };
+    public static readonly string[] PerAccountProviders = { "opencode-go", "mistral" };
 
     public static DashboardAccount[][] TrayRows(string provider, DashboardAccount[] accounts) =>
         PerAccountProviders.Contains(provider)
