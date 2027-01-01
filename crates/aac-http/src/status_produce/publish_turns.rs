@@ -31,10 +31,7 @@ impl PublishTurns {
     }
 
     fn step(&self, next: impl Fn(u8) -> u8) -> u8 {
-        let (Ok(held) | Err(held)) =
-            self.0
-                .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |held| Some(next(held)));
-        held
+        self.0.update(Ordering::SeqCst, Ordering::SeqCst, next)
     }
 
     #[cfg(test)]
