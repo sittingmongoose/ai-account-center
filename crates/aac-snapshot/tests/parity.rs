@@ -266,15 +266,15 @@ fn a_settings_file_that_is_not_private_reads_as_not_readable_said_once() {
              "state": "unavailable", "fixCommand": "claude /login",
              "error": "settings file is not private",
              "settingsWarning": "settings file is not private"},
-            {"name": "jmtashjian", "provider": "claude", "platform": "windows", "machine": "windows",
+            {"name": "home", "provider": "claude", "platform": "windows", "machine": "windows",
              "state": "ok", "fixCommand": "",
-             "staticToken": "sha256:b5d781900a1859d1", "account": "jmtashjian", "renewedBy": "none"}
+             "staticToken": "sha256:b5d781900a1859d1", "account": "home", "renewedBy": "none"}
         ]
     });
     let markdown = render_snapshot_markdown(&snapshot, now);
     for line in [
         "- **claude · windows/default**: not readable on this machine. (settings file is not private)",
-        "- **claude · windows/jmtashjian**: static token for jmtashjian, renewed by: none needed.",
+        "- **claude · windows/home**: static token for home, renewed by: none needed.",
     ] {
         assert!(markdown.lines().any(|l| l == line), "{line}\n{markdown}");
     }

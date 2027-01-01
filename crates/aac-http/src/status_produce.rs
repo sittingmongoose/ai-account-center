@@ -5371,19 +5371,22 @@ mod machine_deadline_tests {
         let doc = machines_now(&produce);
         let dash = machine_row(&doc, "dash");
         assert!(
-            !dash["problems"].as_array().unwrap().is_empty(),
+            !dash["problems"].as_array().expect("problems").is_empty(),
             "an ssh that starts with a dash was not refused: {dash}"
         );
         let space = machine_row(&doc, "space-host");
         assert!(
-            !space["problems"].as_array().unwrap().is_empty(),
+            !space["problems"].as_array().expect("problems").is_empty(),
             "an ssh with a space was not refused: {space}"
         );
         let control = machine_row(&doc, "hj");
         assert!(
-            control["problems"].as_array().unwrap().contains(&json!(
-                "The fleet entry's aacId is not a plain name; its name is used."
-            )),
+            control["problems"]
+                .as_array()
+                .expect("problems")
+                .contains(&json!(
+                    "The fleet entry's aacId is not a plain name; its name is used."
+                )),
             "an aacId with a control character was not refused: {control}"
         );
         assert_eq!(

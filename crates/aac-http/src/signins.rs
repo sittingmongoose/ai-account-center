@@ -423,7 +423,8 @@ mod tests {
             .find(|row| row["name"] == "party")
             .expect("party row")
             .clone();
-        assert_eq!(row["error"], "credentials file missing or unreadable");
+        assert_eq!(row["state"], "ok");
+        assert!(row.get("error").is_none(), "{row}");
         assert_eq!(row["staticToken"], fingerprint);
         assert!(row.get("settingsWarning").is_none(), "{row}");
         let ends = "2027-11-29T00:00:00Z";
@@ -494,11 +495,10 @@ mod tests {
             .clone();
         assert_eq!(row["staticToken"], fingerprint);
         assert_eq!(row["state"], "ok");
-        assert!(
-            row["refreshExpiresAt"]
-                .as_str()
-                .is_some_and(|stamp| stamp.starts_with("2026-11-30")),
-            "the monthly credentials reading is the one the scan reports: {row}"
+        assert_eq!(
+            row["refreshExpiresAt"],
+            Value::Null,
+            "the unused saved login's end is not the token's: {row}"
         );
         assert!(row.get("renewedBy").is_none(), "{row}");
         let ends = "2027-11-29T00:00:00Z";
