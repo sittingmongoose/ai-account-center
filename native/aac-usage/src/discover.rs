@@ -2,7 +2,7 @@ use crate::collector::Collector;
 use crate::fsx::{self, home_path, is_dir, is_link, link_inside, skipped};
 use crate::util::{self, path_text, realpath};
 use serde_json::{Map, Value, json};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -224,31 +224,94 @@ fn signature_homes_checked(
         dirs.push((name, path));
     }
     dirs.sort_by(|a, b| a.0.cmp(&b.0));
-    let total = dirs.len();
+    let mut candidates = dirs.len();
+    let mut looked = 0usize;
+    let mut found: Vec<(PathBuf, bool, bool)> = Vec::new();
+    let mut cut = false;
+    for (_, path) in dirs.iter() {
+        if looked >= SIGNATURE_MAX_CHILDREN || crate::clock::now() >= deadline {
+            cut = true;
+            break;
+        }
+        looked += 1;
+        match signature_of(path) {
+            Ok((codex_home, claude_home)) => found.push((path.clone(), codex_home, claude_home)),
+            Err(error) => failures.push((path.clone(), fsx::error_cause(&error))),
+        }
+    }
+    let homes: HashSet<PathBuf> = found
+        .iter()
+        .filter(|(_, codex_home, claude_home)| *codex_home || *claude_home)
+        .map(|(path, _, _)| realpath(path))
+        .collect();
+    if !raw_limited && !cut {
+        let mut entries = raw_seen;
+        let mut entered: HashSet<PathBuf> = HashSet::new();
+        for (_, path) in dirs.iter() {
+            if looked >= SIGNATURE_MAX_CHILDREN || entries >= SIGNATURE_MAX_RAW_ENTRIES {
+                cut = true;
+                break;
+            }
+            if crate::clock::now() >= deadline {
+                cut = true;
+                break;
+            }
+            let real = realpath(path);
+            if homes.contains(&real) || !entered.insert(real) {
+                continue;
+            }
+            let Ok(names) = fsx::list_dir(path) else {
+                continue;
+            };
+            entries += names.len();
+            for name in names {
+                if looked >= SIGNATURE_MAX_CHILDREN || crate::clock::now() >= deadline {
+                    cut = true;
+                    break;
+                }
+                if skipped(&name) || name == "PM-Experiments" || fsx::personal_or_cloud(&name) {
+                    continue;
+                }
+                let child = path.join(&name);
+                if fsx::is_avoided_entry(&child) || !enterable(&child, home) {
+                    continue;
+                }
+                candidates += 1;
+                looked += 1;
+                match signature_of(&child) {
+                    Ok((codex_home, claude_home)) => found.push((child, codex_home, claude_home)),
+                    Err(error) => failures.push((child, fsx::error_cause(&error))),
+                }
+            }
+        }
+    }
+    let mut seen: HashSet<PathBuf> = HashSet::new();
+    for (path, codex_home, claude_home) in found {
+        if !seen.insert(realpath(&path)) {
+            continue;
+        }
+        if codex_home {
+            codex.push(path.clone());
+        }
+        if claude_home {
+            claude.push(path);
+        }
+    }
     let limit = if raw_limited {
         Some((SIGNATURE_MAX_RAW_ENTRIES, raw_seen))
-    } else if total > SIGNATURE_MAX_CHILDREN {
-        Some((SIGNATURE_MAX_CHILDREN, total))
+    } else if cut || (looked >= SIGNATURE_MAX_CHILDREN && candidates > looked) {
+        Some((looked, candidates))
     } else {
         None
     };
-    for (looked, (_, path)) in dirs.into_iter().take(SIGNATURE_MAX_CHILDREN).enumerate() {
-        if crate::clock::now() >= deadline {
-            return (codex, claude, Some((looked, total)));
-        }
-        match signature_of(&path) {
-            Ok((codex_home, claude_home)) => {
-                if codex_home {
-                    codex.push(path.clone());
-                }
-                if claude_home {
-                    claude.push(path);
-                }
-            }
-            Err(error) => failures.push((path, fsx::error_cause(&error))),
-        }
-    }
     (codex, claude, limit)
+}
+
+fn enterable(path: &Path, home: &Path) -> bool {
+    if fsx::is_link(path) {
+        return link_inside(path, home).is_some() && fsx::metadata(path).is_ok_and(|meta| meta.is_dir());
+    }
+    fsx::metadata(path).is_ok_and(|meta| meta.is_dir())
 }
 
 pub fn log_dirs(kind: &str, homes: &[PathBuf]) -> Vec<PathBuf> {

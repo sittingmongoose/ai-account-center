@@ -1,4 +1,4 @@
-use aac_usage::{discover, fsx};
+use aac_usage::{discover, fsx, protocol};
 use serde_json::json;
 use std::fs;
 use std::path::Path;
@@ -39,8 +39,28 @@ fn names(paths: &[std::path::PathBuf]) -> Vec<String> {
         .collect()
 }
 
+fn scan_codex(home: &Path) -> serde_json::Value {
+    let request = protocol::parse_request(
+        json!({"kinds": ["codex"], "minDateMs": 1_790_000_000_000u64, "deadlineMs": 60_000})
+            .to_string()
+            .as_bytes(),
+    )
+    .unwrap();
+    protocol::scan(&request, home, &aac_usage::discover::Env::new())
+}
+
+fn codex_events(answer: &serde_json::Value) -> u64 {
+    answer["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|row| row["k"] == "codex")
+        .map(|row| row["n"].as_u64().unwrap())
+        .sum()
+}
+
 #[test]
-fn the_signature_search_lists_only_the_home_it_searches() {
+fn the_signature_search_lists_each_folder_it_holds_once() {
     let home = tempfile::tempdir().unwrap();
     for name in ["alpha", "beta", "gamma", "delta", "epsilon"] {
         write(&home.path().join(name).join("notes.txt"), "unrelated\n");
@@ -50,7 +70,7 @@ fn the_signature_search_lists_only_the_home_it_searches() {
     let (codex, claude, limit) = discover::signature_homes(home.path());
     let listed = fsx::listings();
     assert_eq!((codex.len(), claude.len(), limit), (0, 0, None));
-    assert_eq!(listed, 1, "the search opened {listed} folders");
+    assert_eq!(listed, 1 + 6, "the search opened {listed} folders");
 }
 
 #[test]
@@ -67,6 +87,135 @@ fn a_sessions_folder_with_a_state_ledger_is_still_a_codex_home() {
     assert_eq!(names(&codex), vec!["codex-ledger"]);
     assert!(claude.is_empty(), "{claude:?}");
     assert_eq!(limit, None);
+}
+
+#[test]
+fn a_codex_home_one_folder_deeper_is_found_by_what_it_holds() {
+    let home = tempfile::tempdir().unwrap();
+    let h = home.path();
+    write(&h.join(".codex-lean/first/config.toml"), "");
+    write(
+        &h.join(".codex-lean/first/sessions/rollout-2026-10-01T15-00-00-aaaaaaaa-0000-0000-0000-000000000001.jsonl"),
+        &rollout("deep-1", 400),
+    );
+    write(&h.join(".codex-lean/second/auth.json"), "{}");
+    write(
+        &h.join(
+            ".codex-lean/second/archived_sessions/rollout-2026-10-01T15-00-00-aaaaaaaa-0000-0000-0000-000000000002.jsonl",
+        ),
+        &rollout("deep-2", 500),
+    );
+    let (codex, claude, limit) = discover::signature_homes(h);
+    assert_eq!(limit, None);
+    assert_eq!(names(&codex), vec!["first", "second"]);
+    assert!(claude.is_empty(), "{claude:?}");
+    assert_eq!(codex_events(&scan_codex(h)), 2);
+}
+
+#[test]
+fn a_home_of_forty_folders_costs_one_folder_open_each() {
+    let home = tempfile::tempdir().unwrap();
+    let h = home.path();
+    for folder in 0..40u32 {
+        write(&h.join(format!("work-{folder:02}/notes.txt")), "unrelated\n");
+    }
+    write(&h.join("work-07/.codex/config.toml"), "");
+    write(
+        &h.join("work-07/.codex/sessions/rollout-2026-10-01T15-00-00-eeeeeeee-0000-0000-0000-000000000001.jsonl"),
+        &rollout("cost-1", 90),
+    );
+    fsx::reset_listings();
+    let (codex, claude, limit) = discover::signature_homes(h);
+    let opened = fsx::listings();
+    assert_eq!(limit, None);
+    assert_eq!(codex, vec![h.join("work-07/.codex")]);
+    assert!(claude.is_empty(), "{claude:?}");
+    assert_eq!(opened, 1 + 40, "the search opened {opened} folders");
+}
+
+#[test]
+fn a_folder_holding_only_a_rollout_file_is_not_a_codex_home() {
+    let home = tempfile::tempdir().unwrap();
+    let h = home.path();
+    write(&h.join("holder/config.toml"), "");
+    write(
+        &h.join("holder/rollout-2026-10-01T15-00-00-bbbbbbbb-0000-0000-0000-000000000001.jsonl"),
+        &rollout("look-1", 50),
+    );
+    write(&h.join("kept/auth.json"), "{}");
+    write(
+        &h.join("kept/sessions/rollout-2026-10-01T15-00-00-bbbbbbbb-0000-0000-0000-000000000002.jsonl"),
+        &rollout("kept-1", 60),
+    );
+    let (codex, claude, limit) = discover::signature_homes(h);
+    assert_eq!(limit, None);
+    assert_eq!(names(&codex), vec!["kept"]);
+    assert!(claude.is_empty(), "{claude:?}");
+    assert_eq!(codex_events(&scan_codex(h)), 1);
+}
+
+#[test]
+fn a_home_two_folders_deeper_is_not_looked_for() {
+    let home = tempfile::tempdir().unwrap();
+    let h = home.path();
+    write(&h.join("work/tree/home/config.toml"), "");
+    write(
+        &h.join("work/tree/home/sessions/rollout-2026-10-01T15-00-00-dddddddd-0000-0000-0000-000000000001.jsonl"),
+        &rollout("far-1", 900),
+    );
+    let (codex, claude, limit) = discover::signature_homes(h);
+    assert_eq!(limit, None);
+    assert!(codex.is_empty(), "{codex:?}");
+    assert!(claude.is_empty(), "{claude:?}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_to_a_home_one_folder_deeper_is_counted_once() {
+    let home = tempfile::tempdir().unwrap();
+    let h = home.path();
+    write(&h.join("kept/codex/config.toml"), "");
+    write(
+        &h.join("kept/codex/sessions/rollout-2026-10-01T15-00-00-cccccccc-0000-0000-0000-000000000001.jsonl"),
+        &rollout("once-1", 700),
+    );
+    std::os::unix::fs::symlink(h.join("kept/codex"), h.join("linked")).unwrap();
+    let (codex, claude, limit) = discover::signature_homes(h);
+    assert_eq!(limit, None);
+    assert_eq!(codex.len(), 1, "{codex:?}");
+    assert_eq!(
+        fs::canonicalize(&codex[0]).unwrap(),
+        fs::canonicalize(h.join("kept/codex")).unwrap(),
+        "{codex:?}"
+    );
+    assert!(claude.is_empty(), "{claude:?}");
+    assert_eq!(codex_events(&scan_codex(h)), 1);
+}
+
+#[ignore = "100,000 entries: one lane, before and after"]
+#[test]
+fn the_search_on_a_hundred_thousand_entries_stays_inside_its_limits() {
+    let home = tempfile::tempdir().unwrap();
+    let h = home.path();
+    for entry in 0..100_000u32 {
+        write(&h.join(format!("plain-{entry:06}.txt")), "");
+    }
+    fsx::reset_listings();
+    let started = std::time::Instant::now();
+    let (codex, claude, limit) = discover::signature_homes(h);
+    let spent = started.elapsed();
+    let opened = fsx::listings();
+    println!("RESULT 100k-entries {spent:?} opened {opened} limit {limit:?}");
+    assert!(codex.is_empty(), "{codex:?}");
+    assert!(claude.is_empty(), "{claude:?}");
+    assert_eq!(
+        limit,
+        Some((
+            discover::SIGNATURE_MAX_RAW_ENTRIES,
+            discover::SIGNATURE_MAX_RAW_ENTRIES + 1
+        ))
+    );
+    assert_eq!(opened, 1, "the search opened {opened} folders");
 }
 
 #[cfg(unix)]
