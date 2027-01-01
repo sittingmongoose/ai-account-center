@@ -2294,6 +2294,8 @@ def _has_linked_ancestor(path, root):
 
 
 def _error_text(error):
+    if getattr(error, "winerror", None):
+        return "[WinError %d] %s" % (error.winerror, error.strerror)
     if isinstance(error, OSError) and error.errno and os.name != "nt":
         return "%s (os error %d)" % (os.strerror(error.errno), error.errno)
     return str(error)
@@ -2301,26 +2303,6 @@ def _error_text(error):
 
 ROUTED_NOTE = " (migrated home without a managed block; run t3-rules-sync or restore the original)"
 SLOT = "aac-usage rules"
-
-
-WINDOWS_LISTED_FORMS = (
-    ("\\.claude\\CLAUDE.md", "\\.claude/CLAUDE.md"),
-    ("\\.codex\\AGENTS.md", "\\.codex/AGENTS.md"),
-    ("\\.omp\\agent\\AGENTS.md", "\\.omp/agent/AGENTS.md"),
-    ("\\.gemini\\GEMINI.md", "\\.gemini/GEMINI.md"),
-    ("\\.claude-t3\\CLAUDE.md", "\\.claude-t3/CLAUDE.md"),
-    ("\\.codex-t3\\AGENTS.override.md", "\\.codex-t3/AGENTS.override.md"),
-)
-
-
-def _listed_text(path):
-    text = str(path)
-    if os.name != "nt":
-        return text
-    for source, replacement in WINDOWS_LISTED_FORMS:
-        if text.endswith(source):
-            return text[:-len(source)] + replacement
-    return text
 
 
 RULE_DEAD_LINK = "(a link that leads nowhere)"
@@ -2360,14 +2342,16 @@ def rule_name_matches(pattern, name):
                                         for at in range(len(head), len(name) + 1))
 
 
-def rule_place_kind(path, troubles):
+def rule_place_kind(path, last, troubles):
     try:
         return stat.S_IFMT(os.stat(path).st_mode)
-    except PermissionError as error:
-        if not _is_link_path(path):
-            troubles.setdefault(path.parent, "(cannot be read: %s)" % _error_text(error))
-    except OSError:
-        pass
+    except OSError as error:
+        link = _is_link_path(path)
+        gone = isinstance(error, (FileNotFoundError, NotADirectoryError))
+        if isinstance(error, PermissionError) or not (link or gone):
+            troubles.setdefault(path if link else path.parent, "(cannot be read: %s)" % _error_text(error))
+        elif link and (last or not gone):
+            troubles.setdefault(path, RULE_DEAD_LINK)
     return None
 
 
@@ -2382,14 +2366,11 @@ def rule_places_under(folder, place, troubles):
             return
     for name in names:
         path = folder / name
-        kind = rule_place_kind(path, troubles)
-        if tail:
-            if kind == stat.S_IFDIR:
-                yield from rule_places_under(path, tail, troubles)
-        elif kind == stat.S_IFREG:
+        kind = rule_place_kind(path, not tail, troubles)
+        if tail and kind == stat.S_IFDIR:
+            yield from rule_places_under(path, tail, troubles)
+        elif not tail and kind == stat.S_IFREG:
             yield path
-        elif kind is None and _is_link_path(path):
-            troubles.setdefault(path, RULE_DEAD_LINK)
 
 
 def rules_targets(home):
@@ -2487,7 +2468,7 @@ def _install_phase(home, explicit, may_write):
             continue
         if not direct:
             _keep_out(group, "%s is a link; edit by hand or paste `aac-usage rules`"
-                      % _listed_text(group["members"][0]["listed"]))
+                      % group["members"][0]["listed"])
             continue
         try:
             group["old"] = None if group["data"] is None else rule_utf8(group["data"])
@@ -2525,6 +2506,16 @@ def _install_phase(home, explicit, may_write):
     return {"enrolled": enrolled, "report": report, "groups": merged, "fingerprint": fingerprint}
 
 
+def _need_to_be_writable(rows):
+    rule_decode_record(rule_payload("install", rows))
+    for paths, pin, *_ in rule_classify(rows):
+        if pin is not None:
+            try:
+                paths[0].open("r+b").close()
+            except OSError:
+                raise ValueError("Profile is not writable at %s" % paths[0]) from None
+
+
 def _install_rows(plan, history):
     rows = []
     for group in plan["groups"]:
@@ -2538,11 +2529,19 @@ def _install_rows(plan, history):
             outputs = {rule_edit(old or "", {SLOT: group["body"]}, history.prior(name)) for name in group["direct_names"]}
             rule_require(len(outputs) == 1, "Account history disagrees at %s" % group["names"][0])
             group["new"] = outputs.pop()
-            if group["new"] != (old or ""):
-                rows.extend([str(name), old, group["new"]] for name in group["direct_names"])
         except (OSError, ValueError) as error:
             group["status"] = "error"
             group["error"] = _error_text(error)
+            continue
+        if group["new"] == (old or ""):
+            continue
+        own = [[str(name), old, group["new"]] for name in group["direct_names"]]
+        try:
+            _need_to_be_writable(own)
+        except (OSError, ValueError) as error:
+            _keep_out(group, _error_text(error))
+            continue
+        rows.extend(own)
     return rows
 
 
@@ -2551,26 +2550,26 @@ def _print_install(plan, applied, blocked_note):
     seen_direct = set()
     for kind, item, extra in plan["report"]:
         if kind == "skip":
-            lines.append("%-9s %s %s" % ("skip", _listed_text(item), extra))
+            lines.append("%-9s %s %s" % ("skip", item, extra))
             continue
         group = item["group"]
         status = group["status"]
         if status in ("managed", "routed"):
-            lines.append("%-9s %s%s" % (status, _listed_text(item["listed"]), group["note"]))
+            lines.append("%-9s %s%s" % (status, item["listed"], group["note"]))
         elif status in ("skip", "error"):
-            lines.append("%-9s %s (%s)" % (status, _listed_text(item["listed"]), group["error"]))
+            lines.append("%-9s %s (%s)" % (status, item["listed"], group["error"]))
         else:
             primary = not item["linked"] and id(group) not in seen_direct
             if primary:
                 seen_direct.add(id(group))
             if not primary:
-                lines.append("%-9s %s" % ("linked", _listed_text(item["listed"])))
+                lines.append("%-9s %s" % ("linked", item["listed"]))
             elif group["new"] is not None and group["new"] == (group["old"] or ""):
-                lines.append("%-9s %s" % ("unchanged", _listed_text(item["listed"])))
+                lines.append("%-9s %s" % ("unchanged", item["listed"]))
             elif applied:
-                lines.append("%-9s %s" % ("updated", _listed_text(item["listed"])))
+                lines.append("%-9s %s" % ("updated", item["listed"]))
             else:
-                lines.append("error     %s (%s)" % (_listed_text(item["listed"]), blocked_note))
+                lines.append("error     %s (%s)" % (item["listed"], blocked_note))
     return lines
 
 

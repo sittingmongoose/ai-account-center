@@ -3865,23 +3865,29 @@ fn add_trouble(troubles: &mut Vec<RuleTrouble>, path: &Path, extra: String) {
     }
 }
 
-fn rule_place_kind(path: &Path, troubles: &mut Vec<RuleTrouble>) -> Option<std::fs::FileType> {
-    match std::fs::metadata(path) {
-        Ok(meta) => Some(meta.file_type()),
-        Err(error) => {
-            if error.kind() == std::io::ErrorKind::PermissionDenied
-                && !is_link_path(path)
-                && let Some(folder) = path.parent()
-            {
-                add_trouble(
-                    troubles,
-                    folder,
-                    format!("(cannot be read: {})", io_string(error)),
-                );
-            }
-            None
-        }
+fn rule_place_kind(
+    path: &Path,
+    last: bool,
+    troubles: &mut Vec<RuleTrouble>,
+) -> Option<std::fs::FileType> {
+    use std::io::ErrorKind::{NotADirectory, NotFound, PermissionDenied};
+    let error = match std::fs::metadata(path) {
+        Ok(meta) => return Some(meta.file_type()),
+        Err(error) => error,
+    };
+    let link = is_link_path(path);
+    let gone = matches!(error.kind(), NotFound | NotADirectory);
+    if error.kind() == PermissionDenied || !(link || gone) {
+        let unread = if link { Some(path) } else { path.parent() };
+        add_trouble(
+            troubles,
+            unread.unwrap_or(path),
+            format!("(cannot be read: {})", io_string(error)),
+        );
+    } else if link && (last || !gone) {
+        add_trouble(troubles, path, RULE_DEAD_LINK.to_string());
     }
+    None
 }
 
 fn rule_places_under(
@@ -3910,15 +3916,13 @@ fn rule_places_under(
         vec![folder.join(head)]
     };
     for path in paths {
-        let kind = rule_place_kind(&path, troubles);
-        if !tail.is_empty() {
-            if kind.is_some_and(|kind| kind.is_dir()) {
-                rule_places_under(&path, tail, found, troubles);
-            }
-        } else if kind.is_some_and(|kind| kind.is_file()) {
+        let Some(kind) = rule_place_kind(&path, tail.is_empty(), troubles) else {
+            continue;
+        };
+        if !tail.is_empty() && kind.is_dir() {
+            rule_places_under(&path, tail, found, troubles);
+        } else if tail.is_empty() && kind.is_file() {
             found.push(path);
-        } else if kind.is_none() && is_link_path(&path) {
-            add_trouble(troubles, &path, RULE_DEAD_LINK.to_string());
         }
     }
 }
@@ -3932,7 +3936,11 @@ fn rules_targets(home: &Path) -> (Vec<RuleTarget>, Vec<RuleTrouble>) {
         if how == "there" {
             rule_places_under(home, place, &mut paths, &mut troubles);
         } else {
-            paths.push(home.join(place));
+            paths.push(
+                place
+                    .split('/')
+                    .fold(home.to_path_buf(), |path, part| path.join(part)),
+            );
         }
         for path in paths {
             let text = path_text(&path);
@@ -4251,6 +4259,20 @@ fn install_phase(
     })
 }
 
+fn need_to_be_writable(rows: &[Row]) -> Result<(), String> {
+    decode_record(&record_payload("install", rows)?)?;
+    for group in classify(rows, false)? {
+        if let (Some(_), Some(path)) = (group.pin, group.paths.first()) {
+            std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(path)
+                .map_err(|_| format!("Profile is not writable at {}", path_text(path)))?;
+        }
+    }
+    Ok(())
+}
+
 fn install_rows(plan: &mut Plan, history: &History) -> Vec<Row> {
     let mut rows = Vec::new();
     for target in plan.groups.iter_mut() {
@@ -4291,22 +4313,28 @@ fn install_rows(plan: &mut Plan, history: &History) -> Vec<Row> {
                 format!("Account history disagrees at {first_name}"),
             )?;
             target.new = outputs.into_iter().next();
-            if target.new.as_deref() != Some(old.as_deref().unwrap_or(""))
-                && let Some(new_text) = target.new.clone()
-            {
-                for name in &target.direct_names {
-                    rows.push(Row {
-                        name: path_points(name),
-                        before: old.clone(),
-                        after: Some(new_text.clone()),
-                    });
-                }
-            }
             Ok(())
         })();
         if let Err(error) = outcome {
             target.status = "error".to_string();
             target.error = Some(error);
+            continue;
+        }
+        if target.new.as_deref() == Some(target.old.as_deref().unwrap_or("")) {
+            continue;
+        }
+        let own: Vec<Row> = target
+            .direct_names
+            .iter()
+            .map(|name| Row {
+                name: path_points(name),
+                before: target.old.clone(),
+                after: target.new.clone(),
+            })
+            .collect();
+        match need_to_be_writable(&own) {
+            Ok(()) => rows.extend(own),
+            Err(error) => target.keep_out(error),
         }
     }
     rows

@@ -13,6 +13,12 @@ import tempfile
 import time
 
 REPO = "sittingmongoose/ai-account-center"
+USER = r"[\w.%+~-]+"
+OWN_ADDRESS = re.compile(
+    rf"(?:(?:{USER}@)?github\.com:/?"
+    rf"|ssh://(?:{USER}@)?(?:github\.com(?::22)?|ssh\.github\.com:443)/"
+    rf"|https://(?:{USER}(?::[\w.%+~-]*)?@)?github\.com(?::443)?/)"
+    rf"{re.escape(REPO)}(?:\.git)?/?", re.ASCII | re.IGNORECASE)
 POLL_SECONDS = int(os.environ.get("GH_TEST_POLL_SECONDS", 150))
 START_SECONDS = min(15, POLL_SECONDS)
 RUNNERS = {"linux": "ubuntu-latest", "windows": "windows-latest", "mac": "macos-latest"}
@@ -117,13 +123,28 @@ def gh(*words):
     return told(["gh", *words])
 
 
-def need_the_repository_at_origin():
-    code, out, _ = told(["git", "-c", "safe.directory=*", "remote", "get-url", "--push", "--all", "origin"])
-    addresses = out.splitlines() if code == 0 else []
-    ours = rf"(?:git@github\.com:|ssh://git@github\.com/|https://(?:[^/@]+@)?github\.com/){re.escape(REPO)}(?:\.git)?/?"
-    foreign = [re.sub(r"//[^/@]*@", "//", address) for address in addresses if not re.fullmatch(ours, address)]
+def need_own(addresses):
+    foreign = [re.sub(r"//[^/@]*@", "//...@", address) for address in addresses if not OWN_ADDRESS.fullmatch(address)]
     if foreign or not addresses:
         refuse(f"this checkout pushes to another place than {REPO} on GitHub: {', '.join(foreign) or 'it has no origin'}")
+
+
+def own_remote():
+    code, out, _ = told(["git", "-c", "safe.directory=*", "remote", "get-url", "--push", "--all", "origin"])
+    addresses = out.splitlines() if code == 0 else []
+    need_own(addresses)
+    name = f"gh-test-{secrets.token_hex(8)}"
+    held = int(os.environ.get("GIT_CONFIG_COUNT") or 0)
+    settings = {"GIT_CONFIG_COUNT": str(held + 2),
+                f"GIT_CONFIG_KEY_{held}": f"remote.{name}.url", f"GIT_CONFIG_VALUE_{held}": addresses[0],
+                f"GIT_CONFIG_KEY_{held + 1}": f"remote.{name}.pushurl", f"GIT_CONFIG_VALUE_{held + 1}": addresses[0]}
+    need_own(git("ls-remote", "--get-url", name, extra=settings).splitlines())
+    return name, settings
+
+
+def push(*words):
+    name, settings = own_remote()
+    git("push", "--no-verify", name, *words, extra=settings)
 
 
 def computers_of(job):
@@ -201,7 +222,7 @@ def push_lane(branch, head, files):
             git("update-index", "--add", "--cacheinfo", f"100644,{blob},{path}", extra=index)
         tree = git("write-tree", extra=index)
     commit = git("commit-tree", tree, "-p", head, "-m", f"test lane {branch} for {head}")
-    git("push", "--force", "--no-verify", "origin", f"{commit}:refs/heads/{branch}")
+    push(f"+{commit}:refs/heads/{branch}")
     return commit
 
 
@@ -269,7 +290,6 @@ def main():
         refuse("--keep takes a folder inside the checkout, together with a script")
     runners = [RUNNERS[word] for word in args.on.split(",")]
     script = None if args.push_ci else pathlib.Path(args.script).read_text(encoding="utf-8")
-    need_the_repository_at_origin()
     if git("status", "--porcelain", "--untracked-files=no"):
         refuse("commit first: the run tests HEAD, and this checkout has uncommitted changes")
     head = git("rev-parse", "HEAD")
@@ -331,7 +351,7 @@ def main():
             failed = [line.split("\t")[-1] for line in out.splitlines()
                       if re.search(r"FAILED|panicked at|error(\[|:)|##\[error\]", line)]
             print("\n".join("  " + line[:300] for line in failed[:60]))
-    git("push", "--no-verify", "origin", f":refs/heads/{branch}")
+    push(f":refs/heads/{branch}")
     if len(verdicts) < expected:
         print(f"RESULT NOT CARRIED OUT: GitHub reported {len(verdicts)} of {expected} jobs")
     if len(verdicts) < expected or "NOT CARRIED OUT" in verdicts:

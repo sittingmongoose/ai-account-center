@@ -618,7 +618,7 @@ class TestRulePlaces(CliCase):
                                        str(claude)]}), encoding="utf-8")
         out = self.cli()
         self.assertEqual(kept.read_bytes(), b"# Keep\n")
-        self.assertIn("skip      %s (listed in skip_files)" % LIB["_listed_text"](claude), out)
+        self.assertIn("skip      %s (listed in skip_files)" % claude, out)
 
     def test_a_second_run_changes_nothing(self):
         self.every_place()
@@ -646,16 +646,22 @@ class TestRulePlaces(CliCase):
         out = self.cli()
         for rel in spec["places"]:
             self.assertEqual((self.home / rel).read_bytes(), b"# Mine\n", rel)
-            self.assertIn("%-9s %s" % ("routed", LIB["_listed_text"](self.home / rel)), out)
+            self.assertIn("%-9s %s" % ("routed", self.home / rel), out)
         self.assertFalse((self.home / HISTORY).exists())
 
     def test_a_link_that_leads_nowhere_is_a_line_not_an_error(self):
         loop = self.home / ".claude-t3-other/CLAUDE.md"
         loop.parent.mkdir(parents=True)
         loop.symlink_to(loop)
+        folder_loop = self.home / ".codex-t3-other"
+        folder_loop.symlink_to(folder_loop)
+        dead = self.home / ".codex-t3/AGENTS.override.md"
+        dead.parent.mkdir()
+        dead.symlink_to(self.home / "nowhere")
         other = self.write(".gemini-t3-other/GEMINI.md", b"# Mine\n")
         out = self.cli()
-        self.assertIn("%-9s %s (a link that leads nowhere)" % ("skip", LIB["_listed_text"](loop)), out)
+        for path in (loop, folder_loop, dead):
+            self.assertIn("%-9s %s (a link that leads nowhere)" % ("skip", path), out)
         self.assertTrue(other.read_bytes().decode().startswith(OPENING))
 
     def assert_a_line_and_the_others_written(self, out, line):
@@ -679,7 +685,7 @@ class TestRulePlaces(CliCase):
         self.write(".gemini-t3-other/GEMINI.md", b"# Mine\n")
 
     def skip_line(self, path, reason):
-        return "%-9s %s (%s" % ("skip", LIB["_listed_text"](path), reason)
+        return "%-9s %s (%s" % ("skip", path, reason)
 
     @unittest.skipUnless(os.name == "posix" and os.geteuid() != 0, "an unreadable folder is a POSIX permission check")
     def test_an_unreadable_folder_is_a_line_not_an_error(self):
@@ -705,6 +711,27 @@ class TestRulePlaces(CliCase):
                     self.assert_a_line_and_the_others_written(out, self.skip_line(folder, "cannot be read:"))
                     self.assertEqual(out.count("cannot be read:"), 1, out)
                     self.assertEqual(kept.read_bytes(), b"# Keep\n")
+
+    @unittest.skipUnless(os.name == "posix" and os.geteuid() != 0, "a closed folder is a POSIX permission check")
+    def test_a_link_into_a_closed_folder_is_a_line(self):
+        for link, rel in ((".codex-t3/one", "AGENTS.md"), (".claude-t3-x", "CLAUDE.md"),
+                          (".codex-t3/one/AGENTS.md", "")):
+            for mode, reason in ((0, "cannot be read:"), (0o700, "")):
+                with self.subTest(link=link, mode=oct(mode)), self.a_home_of_its_own():
+                    self.others()
+                    theirs = self.write("closed/profile/" + (rel or "AGENTS.md"), b"# Theirs\n")
+                    path = self.home / link
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.symlink_to(theirs.parent if rel else theirs)
+                    os.chmod(self.home / "closed", mode)
+                    try:
+                        out = self.cli()
+                    finally:
+                        os.chmod(self.home / "closed", 0o700)
+                    place = path if reason or not rel else path / rel
+                    self.assert_a_line_and_the_others_written(out, self.skip_line(place, reason or "%s is a link;" % place))
+                    self.assertEqual(out.count("cannot be read:"), 1 if reason else 0, out)
+                    self.assertEqual(theirs.read_bytes(), b"# Theirs\n")
 
     def test_a_found_place_aac_cannot_write_stops_no_other_place(self):
         def linked_folder(home):
@@ -734,17 +761,40 @@ class TestRulePlaces(CliCase):
             os.chmod(theirs, 0)
             return theirs, theirs, ""
 
-        cases = [linked_folder, folder_that_leads_up, second_name, no_text]
+        def read_only_file(home):
+            theirs = self.write(".codex-t3/one/AGENTS.md", b"# Theirs\n")
+            os.chmod(theirs, 0o444)
+            return theirs, theirs, "Profile is not writable at %s)"
+
+        def locked_file(home):
+            theirs = self.write(".codex-t3/one/AGENTS.md", b"# Theirs\n")
+            words = ["chflags", "uchg", str(theirs)] if sys.platform == "darwin" else ["icacls", str(theirs), "/deny",
+                                                                                      "*S-1-1-0:(WD)"]
+            subprocess.run(words, check=True, capture_output=True)
+            return theirs, theirs, "Profile is not writable at %s)"
+
+        def folder_without_a_text_name(home):
+            folder = os.fsencode(home / ".codex-t3") + b"/\xff"
+            os.makedirs(folder)
+            theirs = Path(os.fsdecode(folder)) / "AGENTS.md"
+            theirs.write_bytes(b"# Theirs\n")
+            return theirs, Path(str(theirs).replace("\udcff", "\\udcff")), "'utf-8' codec can't encode"
+
+        cases = [linked_folder, folder_that_leads_up, second_name, no_text, read_only_file]
         if os.name == "posix" and os.geteuid() != 0:
             cases.append(unreadable_file)
+        cases.append(folder_without_a_text_name if sys.platform == "linux" else locked_file)
         for case in cases:
             with self.subTest(case=case.__name__), self.a_home_of_its_own():
                 self.others()
                 theirs, place, reason = case(self.home)
                 kept = theirs.lstat()
                 out = self.cli()
+                if case is locked_file:
+                    subprocess.run(["chflags", "nouchg", str(theirs)] if sys.platform == "darwin" else
+                                   ["icacls", str(theirs), "/reset"], check=True, capture_output=True)
                 if "%s" in reason:
-                    reason %= LIB["_listed_text"](place)
+                    reason %= place
                 self.assert_a_line_and_the_others_written(out, self.skip_line(place, reason))
                 seen = theirs.lstat()
                 self.assertEqual((seen.st_ino, seen.st_size, seen.st_mtime_ns),
@@ -761,13 +811,45 @@ class TestRulePlaces(CliCase):
         self.assert_a_line_and_the_others_written(out, "updated")
         self.assertNotIn(".codex-t3/one/", out)
 
+    def test_a_found_place_that_is_current_needs_no_right_to_write(self):
+        self.others()
+        found = self.write(".codex-t3/one/AGENTS.md", b"# Theirs\n")
+        self.cli()
+        kept = found.read_bytes()
+        self.assertTrue(kept.decode().startswith(OPENING))
+        os.chmod(found, 0o444)
+        try:
+            out = self.cli()
+        finally:
+            os.chmod(found, 0o600)
+        self.assertIn("unchanged %s\n" % found, out)
+        self.assertNotIn("skip      %s" % found, out)
+        self.assertEqual(found.read_bytes(), kept)
+
+    def test_a_place_aac_names_that_is_read_only_still_stops_everything(self):
+        mine = self.write(".claude/CLAUDE.md", b"# Mine\n")
+        named = self.write(".codex/AGENTS.md", b"# Theirs\n")
+        os.chmod(named, 0o444)
+        try:
+            out = self.cli(refuse=True)
+        finally:
+            os.chmod(named, 0o600)
+        self.assertIn("error     %s (Profile is not writable at %s)" % (named, named), out)
+        self.assertEqual((mine.read_bytes(), named.read_bytes()), (b"# Mine\n", b"# Theirs\n"))
+
+    def test_a_place_that_is_named_and_found_is_one_line(self):
+        self.others()
+        named = self.write(".codex-t3/AGENTS.override.md", b"# Mine\n")
+        out = self.cli()
+        self.assertEqual([line for line in out.splitlines() if "AGENTS.override.md" in line], ["updated   %s" % named])
+
     def test_a_place_aac_names_that_is_a_link_still_stops_everything(self):
         theirs = self.write("elsewhere/AGENTS.md", b"# Theirs\n")
         mine = self.write(".claude/CLAUDE.md", b"# Mine\n")
         (self.home / ".codex").mkdir()
         (self.home / ".codex/AGENTS.md").symlink_to(theirs)
         out = self.cli(refuse=True)
-        self.assertIn("error     %s (" % LIB["_listed_text"](self.home / ".codex/AGENTS.md"), out)
+        self.assertIn("error     %s (" % (self.home / ".codex/AGENTS.md"), out)
         self.assertEqual((mine.read_bytes(), theirs.read_bytes()), (b"# Mine\n", b"# Theirs\n"))
 
     def test_a_place_aac_names_that_links_to_itself_is_an_error_line(self):
@@ -776,7 +858,7 @@ class TestRulePlaces(CliCase):
         loop = self.home / ".codex/AGENTS.md"
         loop.symlink_to(loop)
         out = self.cli(refuse=True)
-        self.assertIn("error     %s (" % LIB["_listed_text"](loop), out)
+        self.assertIn("error     %s (" % loop, out)
         self.assertEqual(mine.read_bytes(), b"# Mine\n")
 
     def test_an_old_section_in_each_new_place_is_named(self):
@@ -787,7 +869,7 @@ class TestRulePlaces(CliCase):
         self.write(".claude/CLAUDE.md", b"# Mine\n")
         out = self.cli(refuse=True)
         for rel in places:
-            self.assertIn("error     %s" % LIB["_listed_text"](self.home / rel), out)
+            self.assertIn("error     %s" % (self.home / rel), out)
 
 
 class TestWindows(CliCase):
@@ -1289,7 +1371,7 @@ class TestSkipList(unittest.TestCase):
                                   env=env, capture_output=True, timeout=60)
             out = proc.stdout.decode()
             self.assertEqual(proc.returncode, 0, out + proc.stderr.decode())
-            self.assertIn("skip      %s (listed in skip_files)" % LIB["_listed_text"](claude), out)
+            self.assertIn("skip      %s (listed in skip_files)" % claude, out)
             self.assertEqual(claude.read_bytes(), b"# Mine\n")
             self.assertTrue(gemini.read_bytes().decode().startswith(OPENING))
 
@@ -1313,7 +1395,7 @@ class TestSkipList(unittest.TestCase):
                                   env=env, capture_output=True, timeout=60)
             out = proc.stdout.decode()
             self.assertEqual(proc.returncode, 0, out + proc.stderr.decode())
-            self.assertIn("skip      %s (listed in skip_files)" % LIB["_listed_text"](claude), out)
+            self.assertIn("skip      %s (listed in skip_files)" % claude, out)
             self.assertEqual(claude.read_bytes(), b"# Mine\n")
             self.assertTrue(gemini.read_bytes().decode().startswith(OPENING))
             (config / "machine.json").write_text(json.dumps({"skip_files": [".claude/CLAUDE.md"]}),

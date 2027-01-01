@@ -594,7 +594,6 @@ fn native_rules_text(snapshot_dir: &std::path::Path) -> String {
         .text
 }
 
-#[cfg(unix)]
 fn portable_reader() -> std::path::PathBuf {
     std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/agent-usage/aac-usage")
 }
@@ -646,13 +645,11 @@ fn status_word_for(output: &str, marker_path: &std::path::Path) -> String {
         .unwrap_or_default()
 }
 
-#[cfg(unix)]
 struct CliRun {
     out: String,
     code: i32,
 }
 
-#[cfg(unix)]
 fn run_native_cli(home: &std::path::Path, snapshot_dir: &std::path::Path) -> CliRun {
     let output = std::process::Command::new(env!("CARGO_BIN_EXE_aac-usage"))
         .arg("install-rules")
@@ -669,7 +666,6 @@ fn run_native_cli(home: &std::path::Path, snapshot_dir: &std::path::Path) -> Cli
     }
 }
 
-#[cfg(unix)]
 fn run_portable_cli(home: &std::path::Path, snapshot_dir: &std::path::Path) -> CliRun {
     let python = if cfg!(windows) { "python" } else { "python3" };
     let output = std::process::Command::new(python)
@@ -692,7 +688,6 @@ fn run_portable_cli(home: &std::path::Path, snapshot_dir: &std::path::Path) -> C
     }
 }
 
-#[cfg(unix)]
 fn normalized(out: &str, home: &std::path::Path) -> String {
     let out = &out
         .lines()
@@ -789,7 +784,6 @@ fn cli_pair(
     cli_pair_with(setups, &|_| {})
 }
 
-#[cfg(unix)]
 fn cli_pair_with(
     setups: &[(&str, &[u8])],
     prepare: &dyn Fn(&std::path::Path),
@@ -894,7 +888,6 @@ fn at_every_place(places: &[String], ignored: &[String], data: &[u8]) -> Vec<(St
         .collect()
 }
 
-#[cfg(unix)]
 fn reported(out: &str) -> Vec<(String, String)> {
     let mut found = Vec::new();
     for line in out.replace('\\', "/").lines() {
@@ -913,7 +906,6 @@ fn reported(out: &str) -> Vec<(String, String)> {
     found
 }
 
-#[cfg(unix)]
 fn names_place(out: &str, word: &str, rel: &str) -> bool {
     let wanted = format!("/{rel}");
     reported(out)
@@ -1016,6 +1008,8 @@ fn install_rules_link_that_leads_nowhere_is_a_line_in_both_writers() {
             let loop_path = home.join(".claude-t3-other/CLAUDE.md");
             std::fs::remove_file(&loop_path).expect("place file");
             std::os::unix::fs::symlink(&loop_path, &loop_path).expect("link loop");
+            let folder = home.join(".codex-t3-other");
+            std::os::unix::fs::symlink(&folder, &folder).expect("link loop");
         },
     );
     assert_eq!(native.code, 0, "{}", native.out);
@@ -1031,7 +1025,13 @@ fn install_rules_link_that_leads_nowhere_is_a_line_in_both_writers() {
             run.out
         );
         assert!(
-            run.out.contains("(a link that leads nowhere)"),
+            names_place(&run.out, "skip", ".codex-t3-other"),
+            "{}",
+            run.out
+        );
+        assert_eq!(
+            run.out.matches("(a link that leads nowhere)").count(),
+            2,
             "{}",
             run.out
         );
@@ -1047,7 +1047,6 @@ fn set_mode(path: &std::path::Path, mode: u32) {
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).expect("mode");
 }
 
-#[cfg(unix)]
 fn both_writers_keep_out_of(
     theirs: &str,
     prepare: &dyn Fn(&std::path::Path),
@@ -1119,6 +1118,142 @@ fn install_rules_unreadable_folder_is_a_line_in_both_writers() {
             assert!(names_place(&said, "skip", closed), "{closed}: {said}");
             assert_eq!(said.matches("(cannot be read:").count(), 1, "{said}");
         }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn install_rules_link_into_a_closed_folder_is_a_line_in_both_writers() {
+    use std::os::unix::fs::symlink;
+    for (theirs, target, link) in [
+        (
+            "closed/profile/AGENTS.md",
+            "../closed/profile",
+            ".codex-t3/one",
+        ),
+        ("closed/profile/CLAUDE.md", "closed/profile", ".claude-t3-x"),
+        (
+            "closed/AGENTS.md",
+            "../../closed/AGENTS.md",
+            ".codex-t3/one/AGENTS.md",
+        ),
+    ] {
+        for (mode, unread) in [(0o000, 1), (0o700, 0)] {
+            let said = both_writers_keep_out_of(
+                theirs,
+                &|home| {
+                    let link = home.join(link);
+                    std::fs::create_dir_all(link.parent().expect("folder")).expect("folder");
+                    symlink(target, link).expect("link");
+                    set_mode(&home.join("closed"), mode);
+                },
+                &|home| set_mode(&home.join("closed"), 0o700),
+            );
+            assert_eq!(said.matches("(cannot be read:").count(), unread, "{said}");
+            assert_eq!(said.matches("is a link;").count(), 1 - unread, "{said}");
+            assert!(
+                unread == 0 || names_place(&said, "skip", link),
+                "{link}: {said}"
+            );
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn install_rules_folder_without_a_text_name_stops_no_other_place() {
+    use std::os::unix::ffi::OsStrExt;
+    let said = both_writers_keep_out_of(
+        "elsewhere/AGENTS.md",
+        &|home| {
+            let folder = home
+                .join(".codex-t3")
+                .join(std::ffi::OsStr::from_bytes(b"\xff"));
+            std::fs::create_dir_all(&folder).expect("folder");
+            std::fs::write(folder.join("AGENTS.md"), b"# Theirs\n").expect("file");
+        },
+        &|_| {},
+    );
+    assert!(said.contains("codec can't encode"), "{said}");
+}
+
+#[test]
+fn install_rules_read_only_found_file_stops_no_other_place_in_either_writer() {
+    let theirs = ".codex-t3/one/AGENTS.md";
+    let asked = |program: &str, before: &[&str], path: &std::path::Path, after: &[&str]| {
+        let done = std::process::Command::new(program)
+            .args(before)
+            .arg(path)
+            .args(after)
+            .output()
+            .expect("the system's own tool runs");
+        assert!(done.status.success(), "{done:?}");
+    };
+    let read_only = |home: &std::path::Path| {
+        let path = home.join(theirs);
+        let mut rights = std::fs::metadata(&path).expect("file").permissions();
+        rights.set_readonly(true);
+        std::fs::set_permissions(&path, rights).expect("read-only");
+    };
+    let locked = |home: &std::path::Path| {
+        if cfg!(windows) {
+            asked(
+                "icacls",
+                &[],
+                &home.join(theirs),
+                &["/deny", "*S-1-1-0:(WD)"],
+            );
+        } else if cfg!(target_os = "macos") {
+            asked("chflags", &["uchg"], &home.join(theirs), &[]);
+        } else {
+            read_only(home);
+        }
+    };
+    let unlocked = |home: &std::path::Path| {
+        if cfg!(windows) {
+            asked("icacls", &[], &home.join(theirs), &["/reset"]);
+        } else if cfg!(target_os = "macos") {
+            asked("chflags", &["nouchg"], &home.join(theirs), &[]);
+        }
+    };
+    for (prepare, restore) in [
+        (
+            &read_only as &dyn Fn(&std::path::Path),
+            &(|_: &std::path::Path| {}) as &dyn Fn(&std::path::Path),
+        ),
+        (&locked, &unlocked),
+    ] {
+        let said = both_writers_keep_out_of(theirs, prepare, restore);
+        assert!(names_place(&said, "skip", theirs), "{said}");
+        assert_eq!(
+            said.matches("(Profile is not writable at ").count(),
+            1,
+            "{said}"
+        );
+    }
+}
+
+#[test]
+fn install_rules_place_that_is_named_and_found_is_one_line_in_both_writers() {
+    let named = ".codex-t3/AGENTS.override.md";
+    for dead in [false, true] {
+        let (native, portable, native_home, portable_home, _snapshot) =
+            cli_pair_with(&[(named, b"# Mine\n")], &|home| {
+                if dead {
+                    let path = home.join(named);
+                    std::fs::remove_file(&path).expect("place file");
+                    #[cfg(unix)]
+                    std::os::unix::fs::symlink("nowhere.md", &path).expect("link");
+                    #[cfg(windows)]
+                    std::os::windows::fs::symlink_file("nowhere.md", &path).expect("link");
+                }
+            });
+        let said = normalized(&native.out, &native_home);
+        assert_eq!(said, normalized(&portable.out, &portable_home));
+        assert_eq!((native.code, portable.code), (0, 0), "{said}");
+        assert_eq!(said.matches("AGENTS.override.md").count(), 1, "{said}");
+        let word = if dead { "skip" } else { "updated" };
+        assert!(names_place(&said, word, named), "{said}");
     }
 }
 
