@@ -389,8 +389,8 @@ pub(crate) fn browser_fleet_path() -> std::path::PathBuf {
     );
     share.join("Tools/t3sp-ops-fleet.json")
 }
-pub(crate) fn read_browser_fleet() -> Result<Json, String> {
-    read_json(&browser_fleet_path(), "browser-check fleet")
+pub(crate) fn read_browser_fleet_at(path: &std::path::Path) -> Result<Json, String> {
+    read_json(path, "browser-check fleet")
 }
 
 pub(crate) fn fallback_browser_fleet() -> Json {

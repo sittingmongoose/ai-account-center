@@ -653,6 +653,13 @@ fn an_unreachable_computer_is_a_gap_not_zero() {
 fn not_whole(computer: &str, at: u64) -> Json {
     let mut row = report(computer, at, "cached", false, None, vec![]);
     row["cause"] = json!("source_limit");
+    row["computerAnswered"] = json!(true);
+    row
+}
+
+fn unanswered(computer: &str, at: u64) -> Json {
+    let mut row = report(computer, at, "unreadable", false, None, vec![]);
+    row["computerAnswered"] = json!(false);
     row
 }
 
@@ -670,35 +677,46 @@ fn a_source_past_six_hours_is_noted_once_a_gap_and_once_again_when_whole() {
         )],
     );
     assert_eq!(first["late"], json!([]), "a whole read says nothing: {first}");
-    let short = ingest(&engine, vec![not_whole("mac", whole + 5 * H + 59 * 60_000)]);
-    assert_eq!(short["late"], json!([]), "5 h 59 min is not more than 6 hours: {short}");
-    let said = ingest(&engine, vec![not_whole("mac", whole + 6 * H + 60_000)]);
+    let first_cut = whole + 5 * H + 59 * 60_000;
+    let started = ingest(&engine, vec![not_whole("mac", first_cut)]);
+    assert_eq!(
+        started["late"],
+        json!([]),
+        "the first answered cut only starts the clock: {started}"
+    );
+    let short = ingest(&engine, vec![not_whole("mac", first_cut + 6 * H - 60_000)]);
+    assert_eq!(
+        short["late"],
+        json!([]),
+        "5 h 59 min of cutting is not more than 6 hours: {short}"
+    );
+    let said = ingest(&engine, vec![not_whole("mac", first_cut + 6 * H)]);
     assert_eq!(
         said["late"],
-        json!([{"computer": "mac", "source": "codex", "at": whole + 6 * H + 60_000, "since": whole,
+        json!([{"computer": "mac", "source": "codex", "at": first_cut + 6 * H, "since": whole,
             "state": "cached", "cause": "source_limit", "whole": false}]),
         "{said}"
     );
     for more in [7 * H, 8 * H, 9 * H] {
-        let again = ingest(&engine, vec![not_whole("mac", whole + more)]);
+        let again = ingest(&engine, vec![not_whole("mac", first_cut + more)]);
         assert_eq!(again["late"], json!([]), "pass {more} says it twice: {again}");
     }
     engine.close().unwrap();
     drop(engine);
     let engine = open(&dir);
-    let restarted = ingest(&engine, vec![not_whole("mac", whole + 9 * H + 30 * 60_000)]);
+    let restarted = ingest(&engine, vec![not_whole("mac", first_cut + 10 * H)]);
     assert_eq!(restarted["late"], json!([]), "a restart says it twice: {restarted}");
     let back = ingest(
         &engine,
         vec![complete(
             "mac",
-            whole + 10 * H,
-            vec![cell(whole + 9 * H, Some(SESSION_A), "gpt-6", 7)],
+            first_cut + 11 * H,
+            vec![cell(whole + 16 * H, Some(SESSION_A), "gpt-6", 7)],
         )],
     );
     assert_eq!(
         back["late"],
-        json!([{"computer": "mac", "source": "codex", "at": whole + 10 * H, "since": whole,
+        json!([{"computer": "mac", "source": "codex", "at": first_cut + 11 * H, "since": whole,
             "state": "ok", "cause": null, "whole": true}]),
         "{back}"
     );
@@ -706,11 +724,77 @@ fn a_source_past_six_hours_is_noted_once_a_gap_and_once_again_when_whole() {
         &engine,
         vec![complete(
             "mac",
-            whole + 11 * H,
-            vec![cell(whole + 10 * H, Some(SESSION_A), "gpt-6", 9)],
+            first_cut + 12 * H,
+            vec![cell(whole + 17 * H, Some(SESSION_A), "gpt-6", 9)],
         )],
     );
     assert_eq!(after["late"], json!([]), "a second whole read says it again: {after}");
+}
+
+#[test]
+fn a_computer_that_is_only_off_says_nothing_and_a_cut_is_timed_from_the_read_that_answers() {
+    let dir = temp_dir("act-late-off");
+    let engine = open(&dir);
+    let whole = T0 + 3 * D;
+    ingest(
+        &engine,
+        vec![complete(
+            "mac",
+            whole,
+            vec![cell(whole - H, Some(SESSION_A), "gpt-6", 5)],
+        )],
+    );
+    for hour in 1..=10 {
+        let quiet = ingest(&engine, vec![unanswered("mac", whole + hour * H)]);
+        assert_eq!(quiet["late"], json!([]), "{hour} h off speaks: {quiet}");
+    }
+    let back = ingest(
+        &engine,
+        vec![complete(
+            "mac",
+            whole + 10 * H,
+            vec![cell(whole + 9 * H, Some(SESSION_A), "gpt-6", 6)],
+        )],
+    );
+    assert_eq!(
+        back["late"],
+        json!([]),
+        "a computer that comes back whole has nothing to say: {back}"
+    );
+    let first_cut = whole + 10 * H;
+    let started = ingest(&engine, vec![not_whole("mac", first_cut)]);
+    assert_eq!(started["late"], json!([]), "{started}");
+    let said = ingest(&engine, vec![not_whole("mac", first_cut + 6 * H)]);
+    let late = said["late"].as_array().expect("one note");
+    assert_eq!(late.len(), 1, "{said}");
+    assert_eq!(late[0]["since"], json!(whole + 10 * H));
+    assert_eq!(late[0]["at"], json!(first_cut + 6 * H));
+}
+
+#[test]
+fn a_timeout_between_two_answered_cuts_neither_starts_nor_stops_the_clock() {
+    let dir = temp_dir("act-late-timeout");
+    let engine = open(&dir);
+    let whole = T0 + 3 * D;
+    ingest(
+        &engine,
+        vec![complete(
+            "mac",
+            whole,
+            vec![cell(whole - H, Some(SESSION_A), "gpt-6", 5)],
+        )],
+    );
+    let first_cut = whole + H;
+    assert_eq!(ingest(&engine, vec![not_whole("mac", first_cut)])["late"], json!([]));
+    for hour in 2..=6 {
+        let quiet = ingest(&engine, vec![unanswered("mac", whole + hour * H)]);
+        assert_eq!(quiet["late"], json!([]), "{hour} h off speaks: {quiet}");
+    }
+    let said = ingest(&engine, vec![not_whole("mac", whole + 7 * H)]);
+    let late = said["late"].as_array().expect("one note");
+    assert_eq!(late.len(), 1, "{said}");
+    assert_eq!(late[0]["since"], json!(whole));
+    assert_eq!(late[0]["at"], json!(whole + 7 * H));
 }
 
 #[test]
@@ -726,25 +810,19 @@ fn a_computer_that_does_not_answer_says_nothing() {
             vec![cell(whole - H, Some(SESSION_A), "gpt-6", 5)],
         )],
     );
-    for (at, cause) in [
-        (whole + 7 * H, "ssh_unreachable"),
-        (whole + 8 * H, "ssh_auth"),
-        (whole + 9 * H, "ssh_host_key"),
-        (whole + 10 * H, "timeout"),
-        (whole + 11 * H, "bad_response"),
-        (whole + 12 * H, "helper_damaged"),
-    ] {
-        let mut row = report("mac", at, "unreadable", false, None, vec![]);
-        row["cause"] = json!(cause);
-        let quiet = ingest(&engine, vec![row]);
-        assert_eq!(quiet["late"], json!([]), "{cause} speaks: {quiet}");
+    for hour in [7, 8, 9] {
+        let quiet = ingest(&engine, vec![unanswered("mac", whole + hour * H)]);
+        assert_eq!(quiet["late"], json!([]), "{hour} h off speaks: {quiet}");
     }
     for quiet in ["not_installed", "installed_no_logs", "no_reader"] {
-        let row = report("mac", whole + 13 * H, quiet, false, None, vec![]);
+        let row = report("mac", whole + 10 * H, quiet, false, None, vec![]);
         let nothing = ingest(&engine, vec![row]);
         assert_eq!(nothing["late"], json!([]), "{quiet} speaks: {nothing}");
     }
-    let said = ingest(&engine, vec![not_whole("mac", whole + 13 * H)]);
+    let first_cut = whole + 11 * H;
+    let said = ingest(&engine, vec![not_whole("mac", first_cut)]);
+    assert_eq!(said["late"], json!([]), "{said}");
+    let said = ingest(&engine, vec![not_whole("mac", first_cut + 6 * H)]);
     let late = said["late"].as_array().expect("the notes");
     assert_eq!(late.len(), 1, "the answering computer is the one that speaks: {said}");
     assert_eq!(late[0]["since"], whole);

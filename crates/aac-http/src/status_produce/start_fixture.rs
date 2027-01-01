@@ -137,7 +137,11 @@ impl Dashboard {
             .iter()
             .map(|(name, label)| json!({"name": name, "label": label, "hostnames": [name]}))
             .collect();
-        *self.produce.browser_fleet_override.lock().unwrap() = Some(json!({"machines": machines}));
+        std::fs::write(
+            self.produce.fleet_file(),
+            serde_json::to_vec(&json!({"machines": machines})).unwrap(),
+        )
+        .unwrap();
         *self.produce.browser_state_override.lock().unwrap() = Some(reader);
     }
 

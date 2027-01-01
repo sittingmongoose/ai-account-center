@@ -190,6 +190,7 @@ impl ReadGroup {
         for &index in &group.members {
             let session = &sessions[index];
             if pass.halt(collector) {
+                pass.note_limit(collector);
                 read.missing = true;
                 break;
             }
@@ -962,6 +963,7 @@ fn include_loose(collector: &mut Collector, pass: &mut Pass, entries: &mut Vec<E
         let key = filekey(&session.usage);
         collector.read_failure(KIND, key.clone());
         let read = if pass.halt(collector) {
+            pass.note_limit(collector);
             None
         } else if let Loaded::Turns(turns, unread) = load(pass, session, None, None) {
             Some(ReadGroup {

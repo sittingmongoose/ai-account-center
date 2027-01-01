@@ -4845,6 +4845,13 @@
       ]
     },
     {
+      "file": "web-dashboard/tests/browser/checks/mistral-no-amount.check.mjs",
+      "kind": "HTTP",
+      "evidence": [
+        "HTTP"
+      ]
+    },
+    {
       "file": "web-dashboard/tests/browser/checks/offline-rail.check.mjs",
       "kind": "internal",
       "evidence": [],

@@ -916,6 +916,7 @@ fn scan_source_state(
         "host": host,
         "state": state,
         "cause": cause,
+        "computerAnswered": true,
         "lastScanAt": aac_num::ecma::to_iso_string(now).unwrap_or_default(),
     });
     if let Some(detail) = cut_words(&answer.cuts, kind) {
@@ -941,24 +942,40 @@ fn scan_source_state(
 }
 
 fn cut_words(cuts: &Value, kind: &str) -> Option<String> {
+    use aac_usage::collector::ScanLimit;
+
     let cut = cuts.get(kind)?;
-    let limit = cut["limit"].as_str()?;
+    let limit = ScanLimit::of_name(cut["limit"].as_str()?)?;
     let of = aac_num::intl::decimal0(cut["of"].as_u64()? as f64)?;
     let reached = aac_num::intl::decimal0(cut["reached"].as_u64()? as f64)?;
     Some(match limit {
-        "entries" => {
+        ScanLimit::Entries => {
             format!("The search ended at its {of}-entry limit; it had walked {reached} entries.")
         }
-        "folders" => {
+        ScanLimit::Folders => {
             format!("The search ended at its {of}-folder limit; it had visited {reached} folders.")
         }
-        "files" => {
+        ScanLimit::Files => {
             format!("The search ended at its {of}-file limit; it had {reached} files to read.")
         }
-        "minutes" => format!(
-            "The search ended at its {of}-minute time limit; it had used {reached} minutes."
-        ),
-        _ => return None,
+        ScanLimit::Bytes => {
+            format!("The search ended at its {of}-byte limit; it had read {reached} bytes.")
+        }
+        ScanLimit::Time => {
+            let used = cut["usedSeconds"]
+                .as_u64()
+                .unwrap_or(cut["reached"].as_u64()? * 60);
+            if used < 120 {
+                format!(
+                    "The search ended at its {of}-minute time limit; it had used {used} seconds."
+                )
+            } else {
+                let minutes = aac_num::intl::decimal0((used / 60) as f64)?;
+                format!(
+                    "The search ended at its {of}-minute time limit; it had used {minutes} minutes."
+                )
+            }
+        }
     })
 }
 
@@ -1211,7 +1228,12 @@ fn refused_scan_states(host: &str, kinds: &[String]) -> Vec<Value> {
         .collect()
 }
 
-fn failed_scan_states(host: &str, kinds: &[String], agent_missing: bool) -> Vec<Value> {
+fn failed_scan_states(
+    host: &str,
+    kinds: &[String],
+    agent_missing: bool,
+    answered: bool,
+) -> Vec<Value> {
     kinds
         .iter()
         .map(|kind| {
@@ -1220,6 +1242,7 @@ fn failed_scan_states(host: &str, kinds: &[String], agent_missing: bool) -> Vec<
                 "host": host,
                 "state": if host == "ubuntu" && !agent_missing { "scan_failed" } else { "unreadable" },
                 "cause": agent_missing.then_some("agent_missing"),
+                "computerAnswered": answered,
                 "detail": "scan-usage unavailable",
             })
         })
@@ -1724,9 +1747,9 @@ fn apply_calls<'h>(
                         }
                     }
                     Err(aac_core::Cause::AgentMissing) => {
-                        states.extend(failed_scan_states(host, &batch, true))
+                        states.extend(failed_scan_states(host, &batch, true, true))
                     }
-                    _ => states.extend(failed_scan_states(host, &batch, false)),
+                    _ => states.extend(failed_scan_states(host, &batch, false, false)),
                 }
             }
             Ok(((applied, claude_state), scanned))
@@ -1840,7 +1863,7 @@ async fn activity_pass(
                     code = error.code,
                     "Stored Analytics scanner state could not be loaded"
                 );
-                states.extend(failed_scan_states(host, &kinds, false));
+                states.extend(failed_scan_states(host, &kinds, false, true));
                 continue;
             }
         };
@@ -2903,7 +2926,7 @@ mod tests {
             body["sources"][0].clone()
         };
         assert_eq!(source()["state"], "ok");
-        let states = failed_scan_states("mac", &["codex".to_owned()], true);
+        let states = failed_scan_states("mac", &["codex".to_owned()], true, true);
         let reports = report::build_activity_reports(&ReportArgs {
             local: &HashMap::new(),
             remote: &[],
@@ -9385,6 +9408,42 @@ mod shaped_tests {
     }
 
     #[test]
+    fn every_limit_the_agent_can_name_is_said_by_the_dashboard() {
+        use aac_usage::collector::{Collector, ScanLimit};
+
+        let mut walked = Vec::new();
+        for limit in ScanLimit::ALL {
+            let mut collector = Collector::new(0, 60.0, Map::new());
+            match limit {
+                ScanLimit::Time => collector.note_cut_out_of_time("omp"),
+                ScanLimit::Bytes => collector.note_cut("omp", limit, 50_000_000, 50_000_000),
+                ScanLimit::Entries => collector.note_cut("omp", limit, 100_000, 100_000),
+                _ => collector.note_cut("omp", limit, 10_000, 10_000),
+            }
+            let cuts = serde_json::to_value(&collector.cuts).expect("the agent's own cuts");
+            let row = scan_source_state(
+                &answer_with_cuts(cuts.clone()),
+                "omp",
+                "ubuntu",
+                NOW,
+                "scanning",
+                None,
+            );
+            let words = row["detail"].as_str().unwrap_or_default().to_owned();
+            let wanted = match limit {
+                ScanLimit::Entries => "100,000-entry limit; it had walked 100,000 entries.",
+                ScanLimit::Folders => "10,000-folder limit; it had visited 10,000 folders.",
+                ScanLimit::Files => "10,000-file limit; it had 10,000 files to read.",
+                ScanLimit::Time => "1-minute time limit; it had used 0 seconds.",
+                ScanLimit::Bytes => "50,000,000-byte limit; it had read 50,000,000 bytes.",
+            };
+            assert!(words.contains(wanted), "{limit:?}: {words}");
+            walked.push(limit);
+        }
+        assert_eq!(walked, ScanLimit::ALL.to_vec());
+    }
+
+    #[test]
     fn a_source_without_a_whole_read_has_one_line_with_the_computer_the_source_and_the_reason() {
         let since = aac_store::contract::parse_iso("2026-12-31T22:51:00.000Z").expect("an instant");
         let late = activity::WholeReadNote {
@@ -10177,5 +10236,153 @@ mod shaped_tests {
             cursor_toolgaps(&engine, unused, now, from),
             Vec::<Value>::new()
         );
+    }
+
+    fn late_notes(engine: &aac_store::engine::Engine, states: &[Value], now: i64) -> Vec<String> {
+        let reports = report::build_activity_reports(&report::ReportArgs {
+            local: &HashMap::new(),
+            remote: &[],
+            states,
+            window_from_ms: now - DAY,
+            now,
+            local_complete: &HashSet::new(),
+            scanner_owned: &HashSet::new(),
+        });
+        let typed = report::contract_reports(&reports).expect("typed reports");
+        let late = ingest_live_reports(engine, typed).expect("ingest").late;
+        late.iter().map(whole_read_words).collect()
+    }
+
+    fn whole_read(engine: &aac_store::engine::Engine, at: i64) {
+        let report = json!({
+            "schema": report::USAGE_REPORT_SCHEMA, "computer": "mac", "tool": "omp", "state": "ok",
+            "readAt": aac_store::usage::iso(at), "complete": true,
+            "coverFrom": aac_store::usage::iso(at - DAY), "sessions": [],
+            "cells": [{"hour": aac_store::usage::iso(at - HOUR_MS), "route": "openai",
+                "modelRaw": "gpt-6.1-sol", "inputTokens": 1, "outputTokens": 1,
+                "cacheCreationTokens": 0, "cacheReadTokens": 0, "costUsd": 0.01, "events": 1}],
+            "computerAnswered": true,
+        });
+        let typed = report::contract_reports(&[report]).expect("typed reports");
+        assert!(
+            ingest_live_reports(engine, typed)
+                .expect("ingest")
+                .late
+                .is_empty(),
+            "a whole read says nothing"
+        );
+    }
+
+    fn cut_answer() -> Answer {
+        answer_with_cuts(json!({"omp": {"limit": "folders", "of": 10_000, "reached": 10_000}}))
+    }
+
+    fn cut_state(at: i64) -> Value {
+        scan_source_state(&cut_answer(), "omp", "mac", at, "scanning", None)
+    }
+
+    #[test]
+    fn a_source_whose_computer_does_not_answer_writes_no_line_and_its_cut_is_timed_from_there() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let engine = aac_store::ops::open_engine(dir.path().to_str().expect("path"), None, None)
+            .expect("open engine");
+        whole_read(&engine, NOW);
+        let off = NOW + 7 * HOUR_MS;
+        let quiet = failed_scan_states("mac", &["omp".to_owned()], false, false);
+        assert!(
+            late_notes(&engine, &quiet, off).is_empty(),
+            "the line said its computer answers"
+        );
+        let first_cut = off;
+        let back = late_notes(&engine, &[cut_state(first_cut)], first_cut);
+        assert!(
+            back.is_empty(),
+            "the first answered cut only starts the clock: {back:?}"
+        );
+        let said = late_notes(
+            &engine,
+            &[cut_state(first_cut + 6 * HOUR_MS)],
+            first_cut + 6 * HOUR_MS,
+        );
+        assert_eq!(said.len(), 1, "{said:?}");
+    }
+
+    #[test]
+    fn a_computer_that_answers_with_a_cut_for_seven_hours_writes_one_line() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let engine = aac_store::ops::open_engine(dir.path().to_str().expect("path"), None, None)
+            .expect("open engine");
+        whole_read(&engine, NOW);
+        let mut said = Vec::new();
+        for hour in 1..=7 {
+            let at = NOW + hour * HOUR_MS;
+            said.extend(late_notes(&engine, &[cut_state(at)], at));
+        }
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(
+            said[0].contains("since 2026-11-20T22:00:00.000Z"),
+            "{said:?}"
+        );
+    }
+
+    fn answer_through_the_transport(
+        engine: &aac_store::engine::Engine,
+        dir: &Path,
+        now: i64,
+        cause: aac_core::Cause,
+    ) -> Vec<Value> {
+        let mut states = Vec::new();
+        let mut checkpoint =
+            scan_state::Checkpoint::load(engine, "mac").unwrap_or_else(|e| panic!("{}", e.code));
+        let call = Call::Answered {
+            packed: HashSet::new(),
+            ledger: HashSet::new(),
+            answer: Err(cause),
+        };
+        apply_calls(
+            &mut checkpoint,
+            engine,
+            "mac",
+            (now, now - 31 * DAY),
+            vec![(vec!["omp".to_owned()], call)],
+            &|_| (false, false),
+            &ResolverPricing::new(dir),
+            &mut states,
+        )
+        .unwrap_or_else(|e| panic!("{}", e.code));
+        states
+    }
+
+    #[test]
+    fn each_transport_failure_writes_no_line_and_does_not_hide_the_gap_that_follows() {
+        for cause in [
+            aac_core::Cause::SshUnreachable,
+            aac_core::Cause::Timeout,
+            aac_core::Cause::HostKeyMismatch,
+            aac_core::Cause::AgentMismatch,
+            aac_core::Cause::OutputTooLarge,
+        ] {
+            let dir = tempfile::tempdir().expect("temp dir");
+            let engine =
+                aac_store::ops::open_engine(dir.path().to_str().expect("path"), None, None)
+                    .expect("open engine");
+            whole_read(&engine, NOW);
+            let off = NOW + 7 * HOUR_MS;
+            let states = answer_through_the_transport(&engine, dir.path(), off, cause);
+            let said = late_notes(&engine, &states, off);
+            assert!(
+                said.is_empty(),
+                "{cause:?} said its computer answers: {said:?}"
+            );
+            let back_at = off + HOUR_MS;
+            let waiting = late_notes(&engine, &[cut_state(back_at)], back_at);
+            assert!(
+                waiting.is_empty(),
+                "{cause:?} hid the cut that followed: {waiting:?}"
+            );
+            let later_at = back_at + 6 * HOUR_MS;
+            let late = late_notes(&engine, &[cut_state(later_at)], later_at);
+            assert_eq!(late.len(), 1, "{cause:?}: {late:?}");
+        }
     }
 }

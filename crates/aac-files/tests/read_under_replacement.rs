@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 const READS: usize = 50_000;
 const SAVES: usize = 100;
+const REFUSALS: usize = 10_000;
 const WINDOWS_RENAME: &str = "no such name while Windows was still renaming";
 const FIRST: &[u8] = b"{\"version\":2,\"accounts\":[\"first\"]}";
 const SECOND: &[u8] = b"{\"version\":2,\"accounts\":[\"second\",\"third\"]}";
@@ -36,6 +37,41 @@ fn during_a_replacement(_error: &std::io::Error) -> bool {
     false
 }
 
+fn keep_saving(
+    save: &dyn Fn(&[u8]) -> std::io::Result<()>,
+    retry: &dyn Fn(&std::io::Error) -> bool,
+    stop: &AtomicBool,
+    saved: &AtomicUsize,
+) -> std::io::Result<usize> {
+    let mut saves = 0_usize;
+    let mut refusals = 0_usize;
+    let outcome = loop {
+        if stop.load(Ordering::Relaxed) {
+            break Ok(());
+        }
+        let bytes = if saves.is_multiple_of(2) {
+            SECOND
+        } else {
+            FIRST
+        };
+        match save(bytes) {
+            Ok(()) => {
+                saves += 1;
+                refusals = 0;
+                saved.store(saves, Ordering::SeqCst);
+            }
+            Err(error) if retry(&error) => {
+                refusals += 1;
+                if refusals >= REFUSALS {
+                    break Err(error);
+                }
+            }
+            Err(error) => break Err(error),
+        }
+    };
+    outcome.map(|()| saves)
+}
+
 fn outcomes_while_saving(take: impl Fn(&Path, &Path) -> Read) -> (BTreeMap<String, usize>, usize) {
     let dir = tempfile::tempdir().expect("folder");
     let root = dir.path().canonicalize().expect("canonical folder");
@@ -49,27 +85,14 @@ fn outcomes_while_saving(take: impl Fn(&Path, &Path) -> Read) -> (BTreeMap<Strin
     let mut seen = BTreeMap::new();
     let saves = std::thread::scope(|scope| {
         let writer = scope.spawn(|| {
-            let mut saves = 0_usize;
-            let outcome = loop {
-                if stop.load(Ordering::Relaxed) {
-                    break Ok(());
-                }
-                let bytes = if saves.is_multiple_of(2) {
-                    SECOND
-                } else {
-                    FIRST
-                };
-                match save(&file, bytes, &renames) {
-                    Ok(()) => {
-                        saves += 1;
-                        saved.store(saves, Ordering::SeqCst);
-                    }
-                    Err(error) if during_a_replacement(&error) => {}
-                    Err(error) => break Err(error),
-                }
-            };
+            let outcome = keep_saving(
+                &|bytes| save(&file, bytes, &renames),
+                &during_a_replacement,
+                &stop,
+                &saved,
+            );
             ended.store(true, Ordering::SeqCst);
-            outcome.map(|()| saves)
+            outcome
         });
         while reads < READS || saved.load(Ordering::SeqCst) <= SAVES {
             if ended.load(Ordering::SeqCst) {
@@ -103,6 +126,26 @@ fn never_unreadable(take: impl Fn(&Path, &Path) -> Read) {
         seen,
         BTreeMap::from([("whole".to_owned(), reads - inside_a_rename)])
     );
+}
+
+#[test]
+fn a_writer_refused_ten_thousand_times_without_a_save_ends_with_its_reason() {
+    let stop = AtomicBool::new(false);
+    let saved = AtomicUsize::new(0);
+    let attempted = AtomicUsize::new(0);
+    let outcome = keep_saving(
+        &|_| {
+            attempted.fetch_add(1, Ordering::SeqCst);
+            Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied))
+        },
+        &|error| error.kind() == std::io::ErrorKind::PermissionDenied,
+        &stop,
+        &saved,
+    );
+    let error = outcome.expect_err("a writer that is always refused must end");
+    assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied);
+    assert_eq!(attempted.load(Ordering::SeqCst), REFUSALS);
+    assert_eq!(saved.load(Ordering::SeqCst), 0);
 }
 
 #[test]

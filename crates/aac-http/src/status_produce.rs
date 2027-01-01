@@ -167,6 +167,7 @@ struct MachineReadings {
     samples: BTreeMap<String, Collected<Sample>>,
     graphics: BTreeMap<String, GraphicsReading>,
     fleet: BTreeMap<String, FleetHeld>,
+    fleet_problems: Vec<String>,
 }
 
 #[derive(Debug)]
@@ -175,6 +176,26 @@ struct FleetRow {
     label: String,
     ssh: Option<String>,
     problems: Vec<String>,
+}
+
+struct FleetReading(Arc<std::sync::atomic::AtomicBool>);
+
+impl Drop for FleetReading {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
+struct FleetRead {
+    rows: Vec<FleetRow>,
+    problems: Vec<String>,
+}
+
+fn fleet_file_path(ccs_dir: &Path) -> std::path::PathBuf {
+    if cfg!(test) {
+        return ccs_dir.join("ops-fleet.test.json");
+    }
+    status_tools::browser_fleet_path()
 }
 
 #[derive(Clone)]
@@ -544,6 +565,9 @@ pub(crate) struct Produce {
     last_owned_pins_hash: Mutex<Option<[u8; 32]>>,
     machine_share_queue: Mutex<MachineShareQueue>,
     fleet: Mutex<BTreeMap<String, FleetHeld>>,
+    fleet_file: Mutex<std::path::PathBuf>,
+    fleet_reading: Arc<std::sync::atomic::AtomicBool>,
+    fleet_problems: Mutex<Vec<String>>,
     publish_turns: publish_turns::PublishTurns,
     zone_checked_day: AtomicU64,
     #[cfg(test)]
@@ -576,8 +600,6 @@ pub(crate) struct Produce {
     background_collects: AtomicU64,
     #[cfg(test)]
     machine_probe_override: Mutex<Option<MachineProbeOverride>>,
-    #[cfg(test)]
-    browser_fleet_override: Mutex<Option<Json>>,
     #[cfg(test)]
     browser_state_override: Mutex<Option<BrowserStateReader>>,
     #[cfg(test)]
@@ -619,6 +641,7 @@ impl Produce {
         agents: Option<Arc<crate::agent_transport::Agents>>,
     ) -> Arc<Self> {
         let default_zone = default_request_zone(&ccs_dir, now_ms());
+        let fleet_file = fleet_file_path(&ccs_dir);
         let (published_tx, published_rx) = tokio::sync::watch::channel(0u64);
         let produce = Arc::new(Self {
             feeds,
@@ -650,6 +673,9 @@ impl Produce {
                 pending: false,
             }),
             fleet: Mutex::new(BTreeMap::new()),
+            fleet_file: Mutex::new(fleet_file),
+            fleet_reading: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            fleet_problems: Mutex::new(Vec::new()),
             publish_turns: publish_turns::PublishTurns::default(),
             #[cfg(test)]
             publish_delay_ms: AtomicU64::new(0),
@@ -682,8 +708,6 @@ impl Produce {
             background_collects: AtomicU64::new(0),
             #[cfg(test)]
             machine_probe_override: Mutex::new(None),
-            #[cfg(test)]
-            browser_fleet_override: Mutex::new(None),
             #[cfg(test)]
             browser_state_override: Mutex::new(None),
             #[cfg(test)]
@@ -806,6 +830,11 @@ impl Produce {
                 samples: state.machines.clone(),
                 graphics: graphics_readings(state.browsers.data.as_deref().unwrap_or_default()),
                 fleet: (*self.fleet_lock()).clone(),
+                fleet_problems: self
+                    .fleet_problems
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .clone(),
             },
             clamp_i64(self.jobs_clock()),
         ))
@@ -1289,16 +1318,35 @@ impl Produce {
         self.fleet.lock().unwrap_or_else(|p| p.into_inner())
     }
 
-    fn fleet_rows(&self) -> Vec<FleetRow> {
-        #[cfg(test)]
-        let fleet = self
-            .browser_fleet_override
+    fn fleet_file(&self) -> std::path::PathBuf {
+        self.fleet_file
             .lock()
             .unwrap_or_else(|p| p.into_inner())
-            .clone();
-        #[cfg(not(test))]
-        let fleet: Option<Json> = status_tools::read_browser_fleet().ok();
-        fleet.map_or_else(Vec::new, |fleet| fleet_extra_rows(&fleet))
+            .clone()
+    }
+
+    #[cfg(test)]
+    fn set_fleet_file(&self, path: std::path::PathBuf) {
+        *self.fleet_file.lock().unwrap_or_else(|p| p.into_inner()) = path;
+    }
+
+    fn set_fleet_problems(&self, problems: Vec<String>) {
+        *self
+            .fleet_problems
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = problems;
+    }
+
+    fn start_fleet_read(self: &Arc<Self>) -> Option<tokio::task::JoinHandle<Result<Json, String>>> {
+        if self.fleet_reading.swap(true, Ordering::AcqRel) {
+            return None;
+        }
+        let path = self.fleet_file();
+        let reading = Arc::clone(&self.fleet_reading);
+        Some(tokio::task::spawn_blocking(move || {
+            let _done = FleetReading(reading);
+            status_tools::read_browser_fleet_at(&path)
+        }))
     }
 
     fn replace_fleet(&self, rows: &[FleetRow]) {
@@ -1462,9 +1510,7 @@ impl Produce {
         #[cfg(test)]
         self.machine_collects.fetch_add(1, Ordering::SeqCst);
         let rows = computers_rows();
-        let fleet = self.fleet_rows();
-        self.replace_fleet(&fleet);
-        let fleet_ids: HashSet<String> = fleet.iter().map(|row| row.id.clone()).collect();
+        let fleet_task = self.start_fleet_read();
         let local = local_machine();
         let now = self.jobs_clock();
         let mut reads = Vec::new();
@@ -1475,11 +1521,6 @@ impl Produce {
                 alias.clone(),
                 *machine == local,
             ));
-        }
-        for row in &fleet {
-            if let Some(ssh) = &row.ssh {
-                reads.push((row.id.clone(), None, Some(ssh.clone()), false));
-            }
         }
         let machine_ids: Vec<String> = rows.iter().map(|(machine, _, _)| machine.clone()).collect();
         #[cfg(test)]
@@ -1497,13 +1538,13 @@ impl Produce {
         #[cfg(not(test))]
         let concurrency = MACHINE_PROBE_CONCURRENCY;
         let now_i64 = clamp_i64(now);
+        let pass_deadline = tokio::time::Instant::now() + Duration::from_millis(deadline_ms);
         let owner = Arc::clone(self);
-        let finished = self
-            .read_machine_results_with(reads, deadline_ms, concurrency, move |machine, result| {
-                if fleet_ids.contains(&machine) {
-                    owner.hold_fleet_result(&machine, result, now_i64);
-                    return;
-                }
+        let seven = self.read_machine_results_with(
+            reads,
+            deadline_ms,
+            concurrency,
+            move |machine, result| {
                 let mut state = owner.state();
                 let before = state
                     .machines
@@ -1520,9 +1561,65 @@ impl Produce {
                 if first_answer {
                     owner.trigger_publish();
                 }
+            },
+        );
+        let fleet_beside = async {
+            match fleet_task {
+                Some(task) => match tokio::time::timeout_at(pass_deadline, task).await {
+                    Ok(Ok(read)) => Some(read),
+                    _ => None,
+                },
+                None => None,
+            }
+        };
+        let (finished, fleet_read) = tokio::join!(seven, fleet_beside);
+        let mut fleet_problems = Vec::new();
+        let fleet: Vec<FleetRow> = match fleet_read {
+            Some(Ok(fleet)) => {
+                let read = fleet_extra_rows(&fleet);
+                fleet_problems = read.problems;
+                read.rows
+            }
+            Some(Err(_)) => Vec::new(),
+            None => {
+                fleet_problems.push(
+                    "The fleet file was not read in time; the computers it lists are not listed this time."
+                        .to_owned(),
+                );
+                Vec::new()
+            }
+        };
+        self.replace_fleet(&fleet);
+        self.set_fleet_problems(fleet_problems);
+        let fleet_reads: Vec<MachineRead> = fleet
+            .iter()
+            .filter_map(|row| {
+                row.ssh
+                    .as_ref()
+                    .map(|ssh| (row.id.clone(), None, Some(ssh.clone()), false))
             })
-            .await;
-        let mut finished_ids: std::collections::HashSet<String> =
+            .collect();
+        let mut fleet_finished: HashSet<String> = HashSet::new();
+        if !fleet_reads.is_empty() {
+            let left = pass_deadline
+                .saturating_duration_since(tokio::time::Instant::now())
+                .as_millis() as u64;
+            if left > 0 {
+                let owner = Arc::clone(self);
+                let read = self
+                    .read_machine_results_with(
+                        fleet_reads,
+                        left,
+                        concurrency,
+                        move |machine, result| {
+                            owner.hold_fleet_result(&machine, result, now_i64);
+                        },
+                    )
+                    .await;
+                fleet_finished = read.into_iter().map(|(machine, _)| machine).collect();
+            }
+        }
+        let mut finished_ids: HashSet<String> =
             finished.into_iter().map(|(machine, _)| machine).collect();
         {
             let mut state = self.state();
@@ -1543,7 +1640,7 @@ impl Produce {
             state.sources_dirty = true;
             state.sources_gen = state.sources_gen.wrapping_add(1);
         }
-        self.finish_fleet(&fleet, &finished_ids, now_i64);
+        self.finish_fleet(&fleet, &fleet_finished, now_i64);
         self.request_machines_share_write();
         drop(guard);
         self.trigger_publish();
@@ -2580,6 +2677,17 @@ fn machines_files(readings: &MachineReadings, now: i64) -> (String, String) {
         ),
         String::new(),
     ];
+    let problems: Vec<String> = readings
+        .fleet_problems
+        .iter()
+        .map(|problem| ascii_text(problem))
+        .collect();
+    for problem in &problems {
+        lines.push(format!("- {problem}"));
+    }
+    if !problems.is_empty() {
+        lines.push(String::new());
+    }
     let mut rows = Vec::new();
     for id in &ids {
         let label = ascii_text(labels.get(id).map_or(id.as_str(), String::as_str));
@@ -2714,6 +2822,7 @@ fn machines_files(readings: &MachineReadings, now: i64) -> (String, String) {
         "generatedAt": stamp,
         "readEverySeconds": COLLECT_EVERY_MS / 1000,
         "staleAfterSeconds": MACHINES_STALE_AFTER_MS / 1000,
+        "problems": problems,
         "machines": rows,
     });
     let json_text = serde_json::to_string_pretty(&document).unwrap_or_default() + "\n";
@@ -2747,26 +2856,71 @@ fn plain_fleet_route(value: &str) -> bool {
     }
 }
 
-fn fleet_extra_rows(fleet: &Json) -> Vec<FleetRow> {
+fn fleet_slug(value: &str) -> String {
+    let mut id = String::new();
+    for c in value.chars() {
+        let c = c.to_ascii_lowercase();
+        if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') {
+            id.push(c);
+        } else if !id.is_empty() && !id.ends_with('-') {
+            id.push('-');
+        }
+    }
+    while id.ends_with('-') {
+        id.pop();
+    }
+    let id: String = id.chars().take(255).collect();
+    id.trim_end_matches('-').to_owned()
+}
+
+fn fleet_extra_rows(fleet: &Json) -> FleetRead {
     let mut rows: Vec<FleetRow> = Vec::new();
-    for machine in fleet["machines"].as_array().into_iter().flatten() {
+    let mut problems: Vec<String> = Vec::new();
+    for (place, machine) in fleet["machines"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .enumerate()
+    {
+        let place = place + 1;
         if status_tools::fleet_computer(machine).is_some() {
             continue;
         }
         let name = machine["name"].as_str().map(str::trim).unwrap_or_default();
-        let mut problems = Vec::new();
-        let id = match machine["aacId"].as_str().map(str::trim) {
-            Some(aac_id) if plain_fleet_name(aac_id) => aac_id.to_owned(),
+        let mut row_problems = Vec::new();
+        let named = match machine["aacId"].as_str().map(str::trim) {
+            Some(aac_id) if plain_fleet_name(aac_id) => aac_id,
             Some(_) => {
-                problems.push(
+                row_problems.push(
                     "The fleet entry's aacId is not a plain name; its name is used.".to_owned(),
                 );
-                name.to_owned()
+                name
             }
-            None => name.to_owned(),
+            None => name,
         };
-        if !plain_fleet_name(&id) || aac_status::computers::exact_computer(&id).is_some() {
+        let (id, renamed) = if plain_fleet_name(named) {
+            (named.to_owned(), false)
+        } else {
+            (fleet_slug(named), true)
+        };
+        if id.is_empty() {
+            problems.push(format!(
+                "Entry {place} of the fleet file has no usable name; it is not listed."
+            ));
             continue;
+        }
+        if aac_status::computers::exact_computer(&id).is_some()
+            || rows.iter().any(|row| row.id.eq_ignore_ascii_case(&id))
+        {
+            problems.push(format!(
+                "Entry {place} of the fleet file names a computer that is already listed; it is not listed twice."
+            ));
+            continue;
+        }
+        if renamed {
+            row_problems.push(format!(
+                "The fleet entry's name is not a plain name; it is listed as {id}."
+            ));
         }
         let label = machine["label"]
             .as_str()
@@ -2777,31 +2931,25 @@ fn fleet_extra_rows(fleet: &Json) -> Vec<FleetRow> {
         let ssh = match machine["ssh"].as_str().map(str::trim) {
             Some(ssh) if plain_fleet_route(ssh) => Some(ssh.to_owned()),
             Some(_) => {
-                problems.push(
+                row_problems.push(
                     "The fleet entry's ssh is not a plain name or user@host; it was not used."
                         .to_owned(),
                 );
                 None
             }
             None => {
-                problems.push("The fleet entry gives no ssh route.".to_owned());
+                row_problems.push("The fleet entry gives no ssh route.".to_owned());
                 None
             }
         };
-        if let Some(already) = rows.iter_mut().find(|row| row.id == id) {
-            already
-                .problems
-                .push("Another entry of the fleet file names this computer.".to_owned());
-            continue;
-        }
         rows.push(FleetRow {
             id,
             label,
             ssh,
-            problems,
+            problems: row_problems,
         });
     }
-    rows
+    FleetRead { rows, problems }
 }
 
 fn computers_rows() -> Vec<(String, String, Option<String>)> {
@@ -3250,20 +3398,9 @@ async fn read_browsers_streaming(
     simlock: Option<&Json>,
     now_i64: i64,
 ) -> StreamedBrowserResult {
-    #[cfg(test)]
-    let overridden_fleet = produce
-        .browser_fleet_override
-        .lock()
-        .unwrap_or_else(|p| p.into_inner())
-        .clone();
-    #[cfg(not(test))]
-    let overridden_fleet: Option<Json> = None;
-    let (fleet, fleet_error) = match overridden_fleet {
-        Some(fleet) => (fleet, None),
-        None => match status_tools::read_browser_fleet() {
-            Ok(fleet) => (fleet, None),
-            Err(reason) => (status_tools::fallback_browser_fleet(), Some(reason)),
-        },
+    let (fleet, fleet_error) = match status_tools::read_browser_fleet_at(&produce.fleet_file()) {
+        Ok(fleet) => (fleet, None),
+        Err(reason) => (status_tools::fallback_browser_fleet(), Some(reason)),
     };
     let now_secs = now_ms() as f64 / 1000.0;
     let machines = fleet["machines"].as_array().cloned().unwrap_or_default();
@@ -5063,10 +5200,7 @@ mod machine_deadline_tests {
     }
 
     fn set_browser_side_reads(produce: &Arc<Produce>, state: status_tools::BrowserState) {
-        *produce
-            .browser_fleet_override
-            .lock()
-            .unwrap_or_else(|p| p.into_inner()) = Some(browser_fleet_for_vm());
+        set_fleet(produce, browser_fleet_for_vm());
         let state = Arc::new(Mutex::new(Some(state)));
         *produce
             .browser_state_override
@@ -5371,19 +5505,22 @@ mod machine_deadline_tests {
         let doc = machines_now(&produce);
         let dash = machine_row(&doc, "dash");
         assert!(
-            !dash["problems"].as_array().unwrap().is_empty(),
+            !dash["problems"].as_array().expect("problems").is_empty(),
             "an ssh that starts with a dash was not refused: {dash}"
         );
         let space = machine_row(&doc, "space-host");
         assert!(
-            !space["problems"].as_array().unwrap().is_empty(),
+            !space["problems"].as_array().expect("problems").is_empty(),
             "an ssh with a space was not refused: {space}"
         );
         let control = machine_row(&doc, "hj");
         assert!(
-            control["problems"].as_array().unwrap().contains(&json!(
-                "The fleet entry's aacId is not a plain name; its name is used."
-            )),
+            control["problems"]
+                .as_array()
+                .expect("problems")
+                .contains(&json!(
+                    "The fleet entry's aacId is not a plain name; its name is used."
+                )),
             "an aacId with a control character was not refused: {control}"
         );
         assert_eq!(
@@ -5427,7 +5564,8 @@ mod machine_deadline_tests {
             {"name": "vm", "hostnames": ["vm"]},
             {"name": "studio", "label": "Mac Studio", "aacId": "studio-mac", "ssh": "ops@studio"},
             {"name": "plain-box", "ssh": "plain-box"}
-        ]}));
+        ]}))
+        .rows;
         let ids: Vec<&str> = rows.iter().map(|row| row.id.as_str()).collect();
         assert_eq!(ids, vec!["studio-mac", "plain-box"]);
         assert_eq!(rows[0].label, "Mac Studio");
@@ -5447,9 +5585,232 @@ mod machine_deadline_tests {
             machines.push(json!({"name": alias}));
         }
         machines.push(json!({"name": "renamed", "aacId": machine, "ssh": "renamed"}));
-        let rows = fleet_extra_rows(&json!({"machines": machines}));
+        let rows = fleet_extra_rows(&json!({"machines": machines})).rows;
         let ids: Vec<&str> = rows.iter().map(|row| row.id.as_str()).collect();
         assert!(ids.is_empty(), "{ids:?}");
+    }
+
+    #[test]
+    fn a_name_that_is_not_plain_becomes_an_id_and_keeps_its_row_and_its_problem() {
+        let read = fleet_extra_rows(&json!({"machines": [
+            {"name": "Mac Studio", "label": "Mac Studio", "ssh": "ops@studio"}
+        ]}));
+        assert_eq!(read.rows.len(), 1, "{:?}", read.rows);
+        assert_eq!(read.rows[0].id, "mac-studio");
+        assert_eq!(read.rows[0].label, "Mac Studio");
+        assert_eq!(read.rows[0].ssh.as_deref(), Some("ops@studio"));
+        assert_eq!(
+            read.rows[0].problems,
+            vec![
+                "The fleet entry's name is not a plain name; it is listed as mac-studio."
+                    .to_owned()
+            ]
+        );
+        assert!(read.problems.is_empty(), "{:?}", read.problems);
+    }
+
+    #[test]
+    fn a_refused_aac_id_has_its_problem_line_also_when_the_name_is_not_plain() {
+        let read = fleet_extra_rows(&json!({"machines": [
+            {"name": "lab box", "label": "Lab", "aacId": "-lab", "ssh": "ops@lab"}
+        ]}));
+        assert_eq!(read.rows.len(), 1, "{:?}", read.rows);
+        assert_eq!(read.rows[0].id, "lab-box");
+        assert!(
+            read.rows[0]
+                .problems
+                .iter()
+                .any(|problem| problem.contains("aacId is not a plain name")),
+            "{:?}",
+            read.rows[0].problems
+        );
+    }
+
+    #[test]
+    fn a_plain_name_is_listed_with_no_problem_at_all() {
+        let read = fleet_extra_rows(&json!({"machines": [
+            {"name": "mac-studio", "label": "Mac Studio", "ssh": "ops@studio"}
+        ]}));
+        assert_eq!(read.rows.len(), 1);
+        assert!(
+            read.rows[0].problems.is_empty(),
+            "{:?}",
+            read.rows[0].problems
+        );
+        assert!(read.problems.is_empty(), "{:?}", read.problems);
+    }
+
+    #[test]
+    fn an_entry_with_nothing_usable_is_named_by_its_place_in_the_file() {
+        let read = fleet_extra_rows(&json!({"machines": [
+            {"name": "ok-box", "ssh": "ok-box"},
+            {"name": "  ", "label": "nameless"}
+        ]}));
+        assert_eq!(read.rows.len(), 1, "{:?}", read.rows);
+        assert_eq!(
+            read.problems,
+            vec!["Entry 2 of the fleet file has no usable name; it is not listed.".to_owned()]
+        );
+    }
+
+    #[test]
+    fn an_id_that_is_taken_is_named_by_its_place_and_never_listed_twice() {
+        let seven = aac_status::computers::machine_ids();
+        let spelled = vec![
+            json!({"name": "first-box", "ssh": "first-box"}),
+            json!({"name": "twin", "ssh": "twin"}),
+            json!({"name": "Twin", "ssh": "twin-two"}),
+            json!({"name": "other", "aacId": seven[0].to_uppercase(), "ssh": "other"}),
+        ];
+        let read = fleet_extra_rows(&json!({"machines": spelled}));
+        let ids: Vec<&str> = read.rows.iter().map(|row| row.id.as_str()).collect();
+        assert_eq!(ids, vec!["first-box", "twin"], "{ids:?}");
+        assert_eq!(read.problems.len(), 2, "{:?}", read.problems);
+        assert_eq!(
+            read.problems[0],
+            "Entry 3 of the fleet file names a computer that is already listed; it is not listed twice."
+        );
+        assert_eq!(
+            read.problems[1],
+            "Entry 4 of the fleet file names a computer that is already listed; it is not listed twice."
+        );
+    }
+
+    #[test]
+    fn no_route_or_id_reaches_ssh_that_is_not_plain() {
+        for bad in [
+            "-l",
+            "ops@-oProxyCommand=x",
+            "-x@studio",
+            "a b",
+            "a\u{0}b",
+            "a\u{7f}b",
+            "a\u{a0}b",
+            "stüdio",
+            "a@b@c",
+            "ssh://studio",
+            "studio;id",
+            "$(id)",
+            "studio%h",
+            "a/b",
+            "a\\b",
+            "'a'",
+            "[::1]",
+            "a\u{202e}b",
+        ] {
+            assert!(!plain_fleet_route(bad), "{bad:?}");
+            assert!(!plain_fleet_name(bad), "{bad:?}");
+        }
+        for id in aac_status::computers::machine_ids() {
+            for spelled in [id.to_owned(), id.to_uppercase(), format!(" {id} ")] {
+                let read = fleet_extra_rows(&json!({"machines": [
+                    {"name": "other-box", "aacId": spelled, "ssh": "other-box"}
+                ]}));
+                assert!(read.rows.is_empty(), "{spelled:?}: {:?}", read.rows);
+                assert_eq!(read.problems.len(), 1, "{spelled:?}: {:?}", read.problems);
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn the_seven_are_read_whatever_the_fleet_file_does() {
+        let (_scratch, root, produce) = produce_in_scratch();
+        configure_share(&produce, &root);
+        set_probe(&produce, fast_probe());
+        produce
+            .machine_pass_deadline_ms
+            .store(500, Ordering::SeqCst);
+        let fifo = root.join("slow-fleet.json");
+        let made = std::process::Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .expect("mkfifo");
+        assert!(made.success(), "mkfifo ended {made:?}");
+        produce.set_fleet_file(fifo.clone());
+        let started = std::time::Instant::now();
+        produce.collect_machines_running().await;
+        let took = started.elapsed();
+        assert!(
+            took < Duration::from_secs(5),
+            "the pass stood still in the fleet file for {took:?}"
+        );
+        let seven = produce
+            .state()
+            .machines
+            .values()
+            .filter(|machine| machine.data.is_some())
+            .count();
+        assert_eq!(seven, aac_status::computers::machine_ids().len());
+        let doc = machines_now(&produce);
+        assert_eq!(
+            doc["problems"].as_array().map(Vec::len),
+            Some(1),
+            "the document does not say the file was not read: {doc}"
+        );
+        assert!(
+            doc["problems"][0]
+                .as_str()
+                .is_some_and(|line| line.contains("not read in time")),
+            "{doc}"
+        );
+        let started = std::time::Instant::now();
+        produce.collect_machines_running().await;
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "a pass that finds the last read still hanging waited for a second"
+        );
+        let doc = machines_now(&produce);
+        assert_eq!(doc["problems"].as_array().map(Vec::len), Some(1), "{doc}");
+        assert_eq!(machine_rows_of(&doc).len(), 7, "{doc}");
+        use std::os::unix::fs::OpenOptionsExt;
+        drop(
+            std::fs::OpenOptions::new()
+                .write(true)
+                .custom_flags(0o4000)
+                .open(&fifo),
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_fleet_file_that_answers_in_time_lists_its_computers_beside_the_seven() {
+        let (_scratch, root, produce) = produce_in_scratch();
+        configure_share(&produce, &root);
+        set_probe(&produce, fast_probe());
+        produce
+            .machine_pass_deadline_ms
+            .store(3_000, Ordering::SeqCst);
+        set_fleet(
+            &produce,
+            fleet_of(json!([
+                {"name": "studio", "label": "Mac Studio", "ssh": "studio"},
+                {"name": "Mac Studio", "label": "Second Studio", "ssh": "studio-two"}
+            ])),
+        );
+        produce.collect_machines_running().await;
+        let doc = machines_now(&produce);
+        let ids: Vec<String> = machine_rows_of(&doc)
+            .iter()
+            .filter_map(|row| row["id"].as_str())
+            .map(str::to_owned)
+            .collect();
+        assert!(ids.iter().any(|id| id == "studio"), "{ids:?}");
+        assert!(ids.iter().any(|id| id == "mac-studio"), "{ids:?}");
+        assert_eq!(ids.len(), 9, "{ids:?}");
+        assert_eq!(doc["problems"].as_array().map(Vec::len), Some(0), "{doc}");
+        let row = machine_row(&doc, "mac-studio");
+        assert!(row["readAt"].as_str().is_some(), "{row}");
+        assert!(
+            row["problems"]
+                .as_array()
+                .expect("row problems")
+                .iter()
+                .any(|problem| problem
+                    .as_str()
+                    .is_some_and(|problem| problem.contains("mac-studio"))),
+            "{row}"
+        );
     }
 
     #[test]
@@ -5457,7 +5818,8 @@ mod machine_deadline_tests {
         let rows = fleet_extra_rows(&json!({"machines": [
             {"name": "no-route", "label": "No route"},
             {"name": "dash-route", "ssh": "-oProxyCommand=x"}
-        ]}));
+        ]}))
+        .rows;
         assert_eq!(rows.len(), 2, "{rows:?}");
         assert_eq!(rows[0].ssh, None);
         assert_eq!(
@@ -5627,10 +5989,11 @@ mod machine_deadline_tests {
     }
 
     fn set_fleet(produce: &Arc<Produce>, fleet: Json) {
-        *produce
-            .browser_fleet_override
-            .lock()
-            .unwrap_or_else(|p| p.into_inner()) = Some(fleet);
+        std::fs::write(
+            produce.fleet_file(),
+            serde_json::to_vec(&fleet).expect("an invented fleet file"),
+        )
+        .expect("write the invented fleet file");
     }
 
     fn fleet_of(machines: Json) -> Json {
@@ -5638,10 +6001,7 @@ mod machine_deadline_tests {
     }
 
     fn unpublish_fleet(produce: &Arc<Produce>) {
-        *produce
-            .browser_fleet_override
-            .lock()
-            .unwrap_or_else(|p| p.into_inner()) = None;
+        let _ = std::fs::remove_file(produce.fleet_file());
     }
 
     fn machines_text_now(produce: &Arc<Produce>) -> String {
@@ -6164,10 +6524,7 @@ mod machine_deadline_tests {
         let entered = Arc::new(tokio::sync::Notify::new());
         let release = Arc::new(tokio::sync::Notify::new());
         let state = Arc::new(Mutex::new(Some(browser_state_with_graphics())));
-        *produce
-            .browser_fleet_override
-            .lock()
-            .unwrap_or_else(|p| p.into_inner()) = Some(browser_fleet_for_vm());
+        set_fleet(&produce, browser_fleet_for_vm());
         let entered_closure = Arc::clone(&entered);
         let release_closure = Arc::clone(&release);
         *produce
@@ -6241,13 +6598,13 @@ mod machine_deadline_tests {
             .pins_reader_override
             .lock()
             .unwrap_or_else(|p| p.into_inner()) = Some(Arc::new(unanswered_pins));
-        *produce
-            .browser_fleet_override
-            .lock()
-            .unwrap_or_else(|p| p.into_inner()) = Some(json!({"machines": [
-            {"name": "vm", "label": "Ubuntu VM", "hostnames": ["vm"]},
-            {"name": "mac", "label": "Mac", "hostnames": ["mac"]}
-        ]}));
+        set_fleet(
+            &produce,
+            json!({"machines": [
+                {"name": "vm", "label": "Ubuntu VM", "hostnames": ["vm"]},
+                {"name": "mac", "label": "Mac", "hostnames": ["mac"]}
+            ]}),
+        );
         let (vm_tx, vm_rx) = tokio::sync::oneshot::channel();
         let (mac_tx, mac_rx) = tokio::sync::oneshot::channel();
         let receivers = Arc::new(Mutex::new(HashMap::from([
@@ -7359,6 +7716,7 @@ mod pins_tests {
             samples,
             graphics: BTreeMap::new(),
             fleet: BTreeMap::new(),
+            fleet_problems: Vec::new(),
         }
     }
 
@@ -7375,6 +7733,7 @@ mod pins_tests {
         let readings = MachineReadings {
             samples: BTreeMap::new(),
             fleet: BTreeMap::new(),
+            fleet_problems: Vec::new(),
             graphics: BTreeMap::from([
                 (
                     "windows".to_owned(),

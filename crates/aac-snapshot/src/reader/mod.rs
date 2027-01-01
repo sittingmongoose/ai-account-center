@@ -139,13 +139,29 @@ fn named_ends(v: &mut Value, snapshot: &Value) {
         return;
     };
     for row in list {
-        let Some(found) = named(snapshot, s(row, "host"), s(row, "profile")).cloned() else {
+        let found = named(snapshot, s(row, "host"), s(row, "profile")).cloned();
+        let read_as_token = js::truthy(&row["usesSettingsToken"]);
+        if found.is_none() && !read_as_token {
             continue;
-        };
-        row["usesSettingsToken"] = true.into();
-        if time(&found, "loggedOutAt").is_some() {
-            row["signInEndsAt"] = found["loggedOutAt"].clone();
         }
+        let token_end = found
+            .as_ref()
+            .filter(|found| time(found, "loggedOutAt").is_some())
+            .map(|found| found["loggedOutAt"].clone());
+        if read_as_token {
+            if time(row, "signInEndsAt").is_none()
+                && let Some(end) = token_end
+            {
+                row["signInEndsAt"] = end;
+            }
+            continue;
+        }
+        let doc_end = row["signInEndsAt"].clone();
+        if crate::js::date_parse(&doc_end).is_some() && time(row, "savedLoginEndsAt").is_none() {
+            row["savedLoginEndsAt"] = doc_end;
+        }
+        row["signInEndsAt"] = token_end.unwrap_or(Value::Null);
+        row["usesSettingsToken"] = true.into();
     }
 }
 /// Filter a snapshot and remove paces invalid at read time.

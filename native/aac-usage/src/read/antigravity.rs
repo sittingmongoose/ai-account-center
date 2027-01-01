@@ -1,4 +1,4 @@
-use crate::collector::{Collector, MAX_MESSAGES};
+use crate::collector::{Collector, MAX_MESSAGES, ScanLimit};
 use crate::discover::{AGY_DIRS, Env};
 use crate::evidence::{Clock, Record};
 use crate::fsx::{self, is_link, link_inside, same_or_inside};
@@ -756,6 +756,12 @@ fn walk(collector: &mut Collector, directory: &Path, start: &Path, depth: usize,
             return Walked::Expired;
         }
         if state.dirs.len() > crate::fsx::WALK_MAX_DIRS {
+            collector.note_cut(
+                "antigravity",
+                ScanLimit::Folders,
+                crate::fsx::WALK_MAX_DIRS as u64,
+                state.dirs.len() as u64,
+            );
             collector.search_limit("antigravity", state.files.len(), None);
             collector.truncated = true;
             return Walked::Limited;
@@ -794,6 +800,12 @@ fn walk(collector: &mut Collector, directory: &Path, start: &Path, depth: usize,
                 continue;
             }
             if state.files.len() >= AGY_MAX_LISTED {
+                collector.note_cut(
+                    "antigravity",
+                    ScanLimit::Files,
+                    AGY_MAX_LISTED as u64,
+                    state.files.len() as u64,
+                );
                 collector.search_limit("antigravity", AGY_MAX_LISTED, None);
                 collector.truncated = true;
                 return Walked::Limited;

@@ -66,5 +66,20 @@ stale['generatedAt']='2026-12-01T00:00:00Z'
 case(base,('signins',),signins=token_row_on_ubuntu,snapshot=stale)
 case(base,('signins',),signins=token_row_on_ubuntu,snapshot=dashboard(token_row('windows','default','2027-12-01T00:00:00Z'),token_row('mac','work','2027-12-01T00:00:00Z')))
 case(base,('signins',),signins=sign_in_doc({'host':'odroid','profile':'gmail','email':'test@example.invalid','state':'ok','signInEndsAt':'2027-01-16T08:00:00Z'}),snapshot=dashboard({'provider':'claude','platform':'odroid','name':'gmail','loggedOutAt':'2027-02-01T00:00:00Z','state':'ok'}))
+review=sign_in_doc(
+    {'host':'ubuntu','profile':'r1-dated','state':'ok','signInEndsAt':'2027-01-20T00:00:00Z'},
+    {'host':'mac','profile':'r2-undated','state':'ok','signInEndsAt':'2027-01-20T00:00:00Z'},
+    {'host':'nas1','profile':'r3-saved-only','state':'ok','signInEndsAt':'2027-01-20T00:00:00Z'},
+    {'host':'odroid','profile':'r4-flag-no-row','state':'no_end_date','signInEndsAt':None,'usesSettingsToken':True,'savedLoginEndsAt':'2027-01-14T00:00:00Z'},
+    {'host':'windows','profile':'r5-old-doc','state':'no_end_date','signInEndsAt':None},
+)
+review_snapshot=dashboard(
+    {'provider':'claude','platform':'ubuntu','name':'r1-dated','staticToken':TOKEN,'loggedOutAt':'2027-11-29T00:00:00Z','state':'ok','account':'work'},
+    {'provider':'claude','platform':'mac','name':'r2-undated','staticToken':TOKEN,'loggedOutAt':None,'state':'ok','account':'work'},
+    {'provider':'claude','platform':'nas1','name':'r3-saved-only','loggedOutAt':'2027-01-20T00:00:00Z','state':'ok','account':'work'},
+    {'provider':'claude','platform':'windows','name':'r5-old-doc','staticToken':TOKEN,'loggedOutAt':None,'state':'ok','account':'work'},
+)
+for args in [('signins',),('signins','--json')]:
+    case(base,args,signins=review,snapshot=review_snapshot)
 open(ROOT/'crates/aac-snapshot/tests/fixtures/reader-corpus.json','w').write(json.dumps(cases,indent=2)+'\n')
 print(len(cases),'oracle cases')

@@ -288,6 +288,8 @@ pub struct Report {
     #[serde(default)]
     pub cause: Option<String>,
     #[serde(default)]
+    pub computer_answered: Option<bool>,
+    #[serde(default)]
     pub counts: Option<Counts>,
     #[serde(default)]
     pub roots: Vec<Root>,

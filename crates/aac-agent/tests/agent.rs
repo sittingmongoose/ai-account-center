@@ -178,6 +178,59 @@ fn write_owner_only(path: &std::path::Path, text: &str) {
     }
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn a_settings_file_nobody_can_read_is_not_a_sign_out() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let home = tempfile::tempdir().unwrap();
+    let settings =
+        json!({"env": {"CLAUDE_CODE_OAUTH_TOKEN": "sk-ant-oat01-FIXTURESTATICTOKEN"}}).to_string();
+    for (name, mode) in [("closed", 0o000), ("loose", 0o644), ("private", 0o600)] {
+        let dir = home.path().join(".claude-t3").join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        write_owner_only(
+            &dir.join(".credentials.json"),
+            r#"{"claudeAiOauth":{"accessToken":"","refreshToken":""}}"#,
+        );
+        write_owner_only(&dir.join("settings.json"), &settings);
+        std::fs::set_permissions(
+            dir.join("settings.json"),
+            std::fs::Permissions::from_mode(mode),
+        )
+        .unwrap();
+    }
+    let payload = json!({"protocol":1,"verb":"signin-expiry","id":"review","deadlineMs":5000,
+        "args":{"home":home.path(),"nowMs":1800000000123_i64}})
+    .to_string()
+        + "\n";
+    let mut output = Vec::new();
+    aac_agent::run(tokio::io::BufReader::new(payload.as_bytes()), &mut output)
+        .await
+        .unwrap();
+    let event: serde_json::Value = serde_json::from_slice(&output).unwrap();
+    let row = |name: &str| {
+        event["value"]["profiles"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["name"] == name)
+            .unwrap()
+            .clone()
+    };
+    assert_eq!(row("loose")["state"], "unavailable");
+    assert_eq!(row("private")["state"], "ok");
+    assert_ne!(row("closed")["state"], "logged_out");
+    assert_eq!(row("closed")["state"], "unavailable");
+    assert!(
+        row("closed")["error"]
+            .as_str()
+            .is_some_and(|error| error.contains("not readable")),
+        "{}",
+        row("closed")["error"]
+    );
+}
+
 #[tokio::test]
 async fn signin_reports_a_static_token_fingerprint_and_never_the_token() {
     let home = tempfile::tempdir().unwrap();
