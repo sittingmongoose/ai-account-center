@@ -166,6 +166,24 @@ type StreamedBrowserResult = Result<
 struct MachineReadings {
     samples: BTreeMap<String, Collected<Sample>>,
     graphics: BTreeMap<String, GraphicsReading>,
+    fleet: BTreeMap<String, FleetHeld>,
+}
+
+#[derive(Debug)]
+struct FleetRow {
+    id: String,
+    label: String,
+    ssh: Option<String>,
+    problems: Vec<String>,
+}
+
+#[derive(Clone)]
+struct FleetHeld {
+    label: String,
+    ssh: Option<String>,
+    problems: Vec<String>,
+    system: Option<HostOs>,
+    collected: Collected<Sample>,
 }
 
 struct GraphicsReading {
@@ -525,6 +543,7 @@ pub(crate) struct Produce {
     saved_pins: Mutex<Option<SavedPinsFile>>,
     last_owned_pins_hash: Mutex<Option<[u8; 32]>>,
     machine_share_queue: Mutex<MachineShareQueue>,
+    fleet: Mutex<BTreeMap<String, FleetHeld>>,
     publish_turns: publish_turns::PublishTurns,
     zone_checked_day: AtomicU64,
     #[cfg(test)]
@@ -630,6 +649,7 @@ impl Produce {
                 generation: 0,
                 pending: false,
             }),
+            fleet: Mutex::new(BTreeMap::new()),
             publish_turns: publish_turns::PublishTurns::default(),
             #[cfg(test)]
             publish_delay_ms: AtomicU64::new(0),
@@ -785,6 +805,7 @@ impl Produce {
             MachineReadings {
                 samples: state.machines.clone(),
                 graphics: graphics_readings(state.browsers.data.as_deref().unwrap_or_default()),
+                fleet: (*self.fleet_lock()).clone(),
             },
             clamp_i64(self.jobs_clock()),
         ))
@@ -1259,8 +1280,100 @@ impl Produce {
         }
         match (host, alias) {
             (Some(host), Some(alias)) => read_remote(host, &alias, cancel).await,
+            (None, Some(ssh)) => self.read_fleet_machine(&_machine, &ssh, cancel).await,
             _ => Err("No ssh host is configured for this machine.".to_owned()),
         }
+    }
+
+    fn fleet_lock(&self) -> std::sync::MutexGuard<'_, BTreeMap<String, FleetHeld>> {
+        self.fleet.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    fn fleet_rows(&self) -> Vec<FleetRow> {
+        #[cfg(test)]
+        let fleet = self
+            .browser_fleet_override
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        #[cfg(not(test))]
+        let fleet: Option<Json> = status_tools::read_browser_fleet().ok();
+        fleet.map_or_else(Vec::new, |fleet| fleet_extra_rows(&fleet))
+    }
+
+    fn replace_fleet(&self, rows: &[FleetRow]) {
+        let mut held = self.fleet_lock();
+        let prior = std::mem::take(&mut *held);
+        *held = rows
+            .iter()
+            .map(|row| {
+                let before = prior.get(&row.id);
+                (
+                    row.id.clone(),
+                    FleetHeld {
+                        label: row.label.clone(),
+                        ssh: row.ssh.clone(),
+                        problems: row.problems.clone(),
+                        system: before.and_then(|before| before.system),
+                        collected: before
+                            .map(|before| before.collected.clone())
+                            .unwrap_or_else(Collected::empty),
+                    },
+                )
+            })
+            .collect();
+    }
+
+    fn fleet_system(&self, id: &str) -> Option<HostOs> {
+        self.fleet_lock().get(id).and_then(|held| held.system)
+    }
+
+    fn remember_fleet_system(&self, id: &str, system: HostOs) {
+        let mut held = self.fleet_lock();
+        if let Some(entry) = held.get_mut(id) {
+            entry.system = Some(system);
+        }
+    }
+
+    fn hold_fleet_result(&self, id: &str, result: &Result<Sample, String>, now: i64) {
+        let mut held = self.fleet_lock();
+        if let Some(entry) = held.get_mut(id) {
+            entry.collected = apply_machine(entry.collected.clone(), result.clone(), now);
+        }
+    }
+
+    fn finish_fleet(&self, rows: &[FleetRow], finished: &HashSet<String>, now: i64) {
+        let mut held = self.fleet_lock();
+        for row in rows {
+            if row.ssh.is_none() || finished.contains(&row.id) {
+                continue;
+            }
+            if let Some(entry) = held.get_mut(&row.id) {
+                entry.collected = apply_machine(
+                    entry.collected.clone(),
+                    Err("The machine did not answer in time.".to_owned()),
+                    now,
+                );
+            }
+        }
+    }
+
+    async fn read_fleet_machine(
+        &self,
+        machine: &str,
+        ssh: &str,
+        cancel: RunCancel,
+    ) -> Result<Sample, String> {
+        let (result, system) = fleet_sample_with(
+            self.fleet_system(machine),
+            |host| read_remote(host, ssh, cancel.clone()),
+            &mut || Box::pin(ask_remote_system(ssh.to_owned(), cancel.clone())),
+        )
+        .await;
+        if let Some(system) = system {
+            self.remember_fleet_system(machine, system);
+        }
+        result
     }
 
     async fn read_machine_results_with(
@@ -1349,6 +1462,9 @@ impl Produce {
         #[cfg(test)]
         self.machine_collects.fetch_add(1, Ordering::SeqCst);
         let rows = computers_rows();
+        let fleet = self.fleet_rows();
+        self.replace_fleet(&fleet);
+        let fleet_ids: HashSet<String> = fleet.iter().map(|row| row.id.clone()).collect();
         let local = local_machine();
         let now = self.jobs_clock();
         let mut reads = Vec::new();
@@ -1360,10 +1476,12 @@ impl Produce {
                 *machine == local,
             ));
         }
-        let machine_ids: Vec<String> = reads
-            .iter()
-            .map(|(machine, _, _, _)| machine.clone())
-            .collect();
+        for row in &fleet {
+            if let Some(ssh) = &row.ssh {
+                reads.push((row.id.clone(), None, Some(ssh.clone()), false));
+            }
+        }
+        let machine_ids: Vec<String> = rows.iter().map(|(machine, _, _)| machine.clone()).collect();
         #[cfg(test)]
         let deadline_ms = match self.machine_pass_deadline_ms.load(Ordering::SeqCst) {
             0 => MACHINE_PASS_DEADLINE_MS,
@@ -1382,6 +1500,10 @@ impl Produce {
         let owner = Arc::clone(self);
         let finished = self
             .read_machine_results_with(reads, deadline_ms, concurrency, move |machine, result| {
+                if fleet_ids.contains(&machine) {
+                    owner.hold_fleet_result(&machine, result, now_i64);
+                    return;
+                }
                 let mut state = owner.state();
                 let before = state
                     .machines
@@ -1421,6 +1543,7 @@ impl Produce {
             state.sources_dirty = true;
             state.sources_gen = state.sources_gen.wrapping_add(1);
         }
+        self.finish_fleet(&fleet, &finished_ids, now_i64);
         self.request_machines_share_write();
         drop(guard);
         self.trigger_publish();
@@ -2425,8 +2548,10 @@ fn age_words(ms: i64) -> String {
 
 fn machines_files(readings: &MachineReadings, now: i64) -> (String, String) {
     let machines = &readings.samples;
-    let labels: BTreeMap<&str, &str> = aac_status::computers::machine_labels()
+    let fleet = &readings.fleet;
+    let mut labels: BTreeMap<String, String> = aac_status::computers::machine_labels()
         .into_iter()
+        .map(|(id, label)| (id.to_owned(), label.to_owned()))
         .collect();
     let mut ids: Vec<String> = aac_status::computers::machine_ids()
         .into_iter()
@@ -2436,6 +2561,12 @@ fn machines_files(readings: &MachineReadings, now: i64) -> (String, String) {
         if !ids.contains(id) {
             ids.push(id.clone());
         }
+    }
+    for (id, held) in fleet {
+        if !ids.contains(id) {
+            ids.push(id.clone());
+        }
+        labels.insert(id.clone(), held.label.clone());
     }
     let stamp = iso_at(now);
     let mut lines = vec![
@@ -2451,14 +2582,23 @@ fn machines_files(readings: &MachineReadings, now: i64) -> (String, String) {
     ];
     let mut rows = Vec::new();
     for id in &ids {
-        let label = ascii_text(labels.get(id.as_str()).copied().unwrap_or(id.as_str()));
-        let held = machines.get(id);
+        let label = ascii_text(labels.get(id).map_or(id.as_str(), String::as_str));
+        let listed = fleet.get(id);
+        let held = machines
+            .get(id)
+            .or_else(|| listed.map(|listed| &listed.collected));
         let graphics = readings.graphics.get(id);
         let id = ascii_text(id);
         let sample = held.and_then(|collected| collected.data.as_ref());
         let read_at = held.and_then(|collected| collected.as_of);
         let stale = read_at.is_none_or(|at| past_the_stale_limit(at, now));
         let mut problems: Vec<String> = Vec::new();
+        for problem in listed
+            .map(|listed| listed.problems.as_slice())
+            .unwrap_or_default()
+        {
+            problems.push(ascii_text(problem));
+        }
         if let Some(error) = held.and_then(|collected| collected.error.as_ref()) {
             problems.push(ascii_text(&error.reason));
         }
@@ -2478,7 +2618,7 @@ fn machines_files(readings: &MachineReadings, now: i64) -> (String, String) {
             now,
         );
         let disk_age = metric_age(read_at, sample.and_then(|sample| sample.disk_read_at), now);
-        rows.push(json!({
+        let mut row = json!({
             "id": id,
             "label": label,
             "readAt": read_at.map(iso_at),
@@ -2506,7 +2646,11 @@ fn machines_files(readings: &MachineReadings, now: i64) -> (String, String) {
             })),
             "gpus": graphics.map(|reading| graphics_json(reading, now)),
             "problems": problems,
-        }));
+        });
+        if let Some(ssh) = listed.and_then(|listed| listed.ssh.as_deref()) {
+            row["ssh"] = json!(ascii_text(ssh));
+        }
+        rows.push(row);
         let mut parts = Vec::new();
         if let Some(sample) = sample {
             let cores = sample
@@ -2574,6 +2718,90 @@ fn machines_files(readings: &MachineReadings, now: i64) -> (String, String) {
     });
     let json_text = serde_json::to_string_pretty(&document).unwrap_or_default() + "\n";
     (json_text, lines.join("\n") + "\n")
+}
+
+fn plain_fleet_host(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 255
+        && !value.starts_with('-')
+        && value
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | ':'))
+}
+
+fn plain_fleet_name(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 255
+        && !value.starts_with('-')
+        && value
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+}
+
+fn plain_fleet_route(value: &str) -> bool {
+    let mut parts = value.split('@');
+    match (parts.next(), parts.next(), parts.next()) {
+        (Some(host), None, _) => plain_fleet_host(host),
+        (Some(user), Some(host), None) => plain_fleet_name(user) && plain_fleet_host(host),
+        _ => false,
+    }
+}
+
+fn fleet_extra_rows(fleet: &Json) -> Vec<FleetRow> {
+    let mut rows: Vec<FleetRow> = Vec::new();
+    for machine in fleet["machines"].as_array().into_iter().flatten() {
+        if status_tools::fleet_computer(machine).is_some() {
+            continue;
+        }
+        let name = machine["name"].as_str().map(str::trim).unwrap_or_default();
+        let mut problems = Vec::new();
+        let id = match machine["aacId"].as_str().map(str::trim) {
+            Some(aac_id) if plain_fleet_name(aac_id) => aac_id.to_owned(),
+            Some(_) => {
+                problems.push(
+                    "The fleet entry's aacId is not a plain name; its name is used.".to_owned(),
+                );
+                name.to_owned()
+            }
+            None => name.to_owned(),
+        };
+        if !plain_fleet_name(&id) || aac_status::computers::exact_computer(&id).is_some() {
+            continue;
+        }
+        let label = machine["label"]
+            .as_str()
+            .map(str::trim)
+            .filter(|label| !label.is_empty())
+            .unwrap_or(&id)
+            .to_owned();
+        let ssh = match machine["ssh"].as_str().map(str::trim) {
+            Some(ssh) if plain_fleet_route(ssh) => Some(ssh.to_owned()),
+            Some(_) => {
+                problems.push(
+                    "The fleet entry's ssh is not a plain name or user@host; it was not used."
+                        .to_owned(),
+                );
+                None
+            }
+            None => {
+                problems.push("The fleet entry gives no ssh route.".to_owned());
+                None
+            }
+        };
+        if let Some(already) = rows.iter_mut().find(|row| row.id == id) {
+            already
+                .problems
+                .push("Another entry of the fleet file names this computer.".to_owned());
+            continue;
+        }
+        rows.push(FleetRow {
+            id,
+            label,
+            ssh,
+            problems,
+        });
+    }
+    rows
 }
 
 fn computers_rows() -> Vec<(String, String, Option<String>)> {
@@ -2788,6 +3016,93 @@ async fn read_remote(host: HostOs, alias: &str, cancel: RunCancel) -> Result<Sam
     }
     machines_produce::parse_probe(host, &result.stdout)
         .ok_or_else(|| "The machine answered without a reading.".to_owned())
+}
+
+type FleetAskFuture =
+    futures_util::future::BoxFuture<'static, Result<(HostOs, Option<Sample>), String>>;
+
+fn uname_system(answer: &str) -> Option<HostOs> {
+    let word = answer.lines().next()?.trim();
+    if word.eq_ignore_ascii_case("linux") {
+        Some(HostOs::Linux)
+    } else if word.eq_ignore_ascii_case("darwin") {
+        Some(HostOs::Mac)
+    } else {
+        None
+    }
+}
+
+async fn ask_remote_system(
+    ssh: String,
+    cancel: RunCancel,
+) -> Result<(HostOs, Option<Sample>), String> {
+    if cancel.is_cancelled() {
+        return Err("The machine did not answer in time.".to_owned());
+    }
+    let asked = run_machine_cancellable(
+        Path::new("ssh"),
+        &ssh_argv(&ssh, "uname -s", Some((5, 2))),
+        20_000,
+        64 * 1024,
+        cancel.clone(),
+    )
+    .await;
+    if asked.code == Some(0)
+        && let Some(host) = uname_system(&asked.stdout)
+    {
+        return Ok((host, None));
+    }
+    let answered = run_machine_cancellable(
+        Path::new("ssh"),
+        &ssh_argv(
+            &ssh,
+            &machines_produce::probe_command(HostOs::Windows),
+            Some((5, 2)),
+        ),
+        20_000,
+        64 * 1024,
+        cancel,
+    )
+    .await;
+    if answered.code == Some(0)
+        && let Some(sample) = machines_produce::parse_probe(HostOs::Windows, &answered.stdout)
+    {
+        return Ok((HostOs::Windows, Some(sample)));
+    }
+    if asked.code == Some(0) {
+        return Err("The machine answered as a system AI Account Center does not read.".to_owned());
+    }
+    Err(command_failure("ssh", &answered))
+}
+
+async fn fleet_sample_with<RF, RFut>(
+    held: Option<HostOs>,
+    mut read: RF,
+    ask: &mut (dyn FnMut() -> FleetAskFuture + Send),
+) -> (Result<Sample, String>, Option<HostOs>)
+where
+    RF: FnMut(HostOs) -> RFut,
+    RFut: std::future::Future<Output = Result<Sample, String>>,
+{
+    if let Some(known) = held {
+        match read(known).await {
+            Ok(sample) => return (Ok(sample), Some(known)),
+            Err(reason) => {
+                return match ask().await {
+                    Ok((answered, Some(sample))) => (Ok(sample), Some(answered)),
+                    Ok((answered, None)) if answered != known => {
+                        (read(answered).await, Some(answered))
+                    }
+                    _ => (Err(reason), Some(known)),
+                };
+            }
+        }
+    }
+    match ask().await {
+        Ok((answered, Some(sample))) => (Ok(sample), Some(answered)),
+        Ok((answered, None)) => (read(answered).await, Some(answered)),
+        Err(reason) => (Err(reason), None),
+    }
 }
 
 fn apply_machine(
@@ -4643,6 +4958,7 @@ mod low_tests {
 #[cfg(test)]
 mod machine_deadline_tests {
     use super::*;
+    use std::collections::VecDeque;
 
     fn fixture_sample() -> Sample {
         Sample {
@@ -4788,6 +5104,541 @@ mod machine_deadline_tests {
             assert!(tokio::time::Instant::now() < deadline, "{message}");
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn machines_json_carries_a_fleet_computer_that_aac_does_not_know() {
+        let (_scratch, root, produce) = produce_in_scratch();
+        let share = configure_share(&produce, &root);
+        set_probe(&produce, fast_probe());
+        set_fleet(
+            &produce,
+            fleet_of(json!([
+                {"name": "vm", "label": "Ubuntu VM", "hostnames": ["vm"]},
+                {"name": "studio", "label": "Mac Studio", "aacId": "studio", "ssh": "studio"}
+            ])),
+        );
+        let mut events = produce.machine_share_events.subscribe();
+        produce.collect_machines_running().await;
+        wait_watch(
+            &mut events,
+            |event| event.requests >= 1 && !event.running,
+            "the machine pass did not write machines.json",
+        )
+        .await;
+        let doc = read_machines_json(&share.join("machines.json"));
+        let row = machine_row(&doc, "studio");
+        assert_eq!(
+            row["label"], "Mac Studio",
+            "the fleet computer's label: {row}"
+        );
+        assert!(
+            row["cpu"]["busyPercent"].is_number(),
+            "the fleet computer answered without a reading: {row}"
+        );
+        assert_eq!(
+            row["problems"],
+            json!([]),
+            "the fleet computer answered with a problem: {row}"
+        );
+        assert!(
+            !produce.state().machines.contains_key("studio"),
+            "the fleet computer reached the page's machine rows"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn machines_json_keeps_a_fleet_computer_that_did_not_answer_with_its_problem() {
+        let (_scratch, _root, produce) = produce_in_scratch();
+        set_fleet(
+            &produce,
+            fleet_of(json!([
+                {"name": "vm", "hostnames": ["vm"]},
+                {"name": "studio", "label": "Mac Studio", "ssh": "studio"}
+            ])),
+        );
+        set_probe(
+            &produce,
+            Arc::new(|machine, _, _, _, _| {
+                let future: futures_util::future::BoxFuture<'static, Result<Sample, String>> =
+                    Box::pin(async move {
+                        if machine == "studio" {
+                            Err("ssh failed.".to_owned())
+                        } else {
+                            Ok(fixture_sample())
+                        }
+                    });
+                future
+            }),
+        );
+        produce.collect_machines_running().await;
+        let doc = machines_now(&produce);
+        let row = machine_row(&doc, "studio");
+        assert_eq!(
+            row["problems"],
+            json!(["ssh failed."]),
+            "the fleet computer that did not answer: {row}"
+        );
+        assert!(
+            row["readAt"].is_null(),
+            "a fleet computer that never answered got a read time: {row}"
+        );
+        assert_eq!(
+            machine_row(&doc, "vm")["problems"],
+            json!([]),
+            "the fleet computer's failure reached the VM: {doc}"
+        );
+        assert!(
+            machine_row(&doc, "vm")["cpu"]["busyPercent"].is_number(),
+            "the fleet computer's failure held the VM's reading: {doc}"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_hung_fleet_computer_holds_the_machine_pass_to_its_deadline_and_no_longer() {
+        let (_scratch, _root, produce) = produce_in_scratch();
+        produce
+            .machine_pass_deadline_ms
+            .store(120, Ordering::SeqCst);
+        produce.machine_probe_concurrency.store(3, Ordering::SeqCst);
+        produce
+            .jobs_now_override
+            .store(1_795_000_000_000, Ordering::SeqCst);
+        set_fleet(
+            &produce,
+            fleet_of(json!([
+                {"name": "studio", "label": "Mac Studio", "ssh": "studio"}
+            ])),
+        );
+        set_probe(
+            &produce,
+            Arc::new(|machine, _, _, _, cancel| {
+                let future: futures_util::future::BoxFuture<'static, Result<Sample, String>> =
+                    Box::pin(async move {
+                        if machine == "studio" {
+                            cancel.cancelled().await;
+                            std::future::pending::<Result<Sample, String>>().await
+                        } else {
+                            Ok(fixture_sample())
+                        }
+                    });
+                future
+            }),
+        );
+        let started = tokio::time::Instant::now();
+        produce.collect_machines_running().await;
+        assert_eq!(
+            started.elapsed(),
+            Duration::from_millis(120),
+            "the pass with a hung fleet computer did not stop at its deadline"
+        );
+        let doc = machines_now(&produce);
+        assert_eq!(
+            machine_row(&doc, "studio")["problems"],
+            json!(["The machine did not answer in time."]),
+            "the hung fleet computer was not listed with its problem: {doc}"
+        );
+        assert!(
+            machine_row(&doc, "vm")["cpu"]["busyPercent"].is_number(),
+            "the hung fleet computer held the seven: {doc}"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn machines_json_lists_two_fleet_entries_with_one_id_once() {
+        let (_scratch, _root, produce) = produce_in_scratch();
+        set_probe(&produce, fast_probe());
+        set_fleet(
+            &produce,
+            fleet_of(json!([
+                {"name": "studio", "label": "Mac Studio", "aacId": "studio", "ssh": "studio"},
+                {"name": "studio-two", "label": "Studio again", "aacId": "studio", "ssh": "studio-two"}
+            ])),
+        );
+        produce.collect_machines_running().await;
+        let doc = machines_now(&produce);
+        assert_eq!(
+            rows_named(&doc, "studio").len(),
+            1,
+            "two fleet entries with one id wrote more than one row: {doc}"
+        );
+        assert_eq!(
+            machine_row(&doc, "studio")["label"],
+            "Mac Studio",
+            "the first fleet entry with that id did not own the row: {doc}"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_fleet_entry_that_names_one_of_the_seven_adds_no_row() {
+        let (_scratch, _root, produce) = produce_in_scratch();
+        set_probe(&produce, fast_probe());
+        set_fleet(
+            &produce,
+            fleet_of(json!([
+                {"name": "vm", "label": "Ubuntu VM", "hostnames": ["vm"]},
+                {"name": "nas-one", "label": "NAS by hostname", "hostnames": ["nas1"]},
+                {"name": "another-box", "label": "NAS by aacId", "aacId": "nas1", "ssh": "another-box"}
+            ])),
+        );
+        produce.collect_machines_running().await;
+        let doc = machines_now(&produce);
+        assert_eq!(
+            machine_rows_of(&doc).len(),
+            aac_status::computers::machine_ids().len(),
+            "a fleet entry that names one of the seven added a second row: {doc}"
+        );
+        assert_eq!(rows_named(&doc, "nas1").len(), 1, "the NAS rows: {doc}");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_missing_or_broken_fleet_file_leaves_the_seven_as_they_were() {
+        let (_scratch, _root, produce) = produce_in_scratch();
+        set_probe(&produce, fast_probe());
+        produce
+            .jobs_now_override
+            .store(1_795_000_000_000, Ordering::SeqCst);
+        unpublish_fleet(&produce);
+        produce.collect_machines_running().await;
+        let missing = machines_text_now(&produce);
+        set_fleet(&produce, json!({"machines": "not a list"}));
+        produce.collect_machines_running().await;
+        let broken = machines_text_now(&produce);
+        assert_eq!(missing, broken, "a broken fleet file changed machines.json");
+        let doc: Json = serde_json::from_str(&missing).expect("parse machines.json");
+        assert_eq!(
+            machine_rows_of(&doc).len(),
+            aac_status::computers::machine_ids().len(),
+            "a missing fleet file did not leave the seven: {missing}"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn machine_rows_of_a_fleet_entry_refuse_a_route_or_id_that_is_not_plain() {
+        let (_scratch, _root, produce) = produce_in_scratch();
+        let probed = Arc::new(AtomicBool::new(false));
+        let reached = Arc::clone(&probed);
+        set_probe(
+            &produce,
+            Arc::new(move |_, _, ssh, _, _| {
+                if ssh.is_some_and(|ssh| ssh.contains("ProxyCommand") || ssh.contains(' ')) {
+                    reached.store(true, Ordering::SeqCst);
+                }
+                let future: futures_util::future::BoxFuture<'static, Result<Sample, String>> =
+                    Box::pin(async { Ok::<Sample, String>(fixture_sample()) });
+                future
+            }),
+        );
+        set_fleet(
+            &produce,
+            fleet_of(json!([
+                {"name": "dash", "label": "Dash host", "aacId": "dash", "ssh": "-oProxyCommand=x"},
+                {"name": "space host", "label": "Space host", "aacId": "space-host", "ssh": "space host"},
+                {"name": "hj", "label": "Control host", "aacId": "hj\u{0007}name", "ssh": "hj-host"}
+            ])),
+        );
+        produce.collect_machines_running().await;
+        let doc = machines_now(&produce);
+        let dash = machine_row(&doc, "dash");
+        assert!(
+            !dash["problems"].as_array().unwrap().is_empty(),
+            "an ssh that starts with a dash was not refused: {dash}"
+        );
+        let space = machine_row(&doc, "space-host");
+        assert!(
+            !space["problems"].as_array().unwrap().is_empty(),
+            "an ssh with a space was not refused: {space}"
+        );
+        let control = machine_row(&doc, "hj");
+        assert!(
+            control["problems"].as_array().unwrap().contains(&json!(
+                "The fleet entry's aacId is not a plain name; its name is used."
+            )),
+            "an aacId with a control character was not refused: {control}"
+        );
+        assert_eq!(
+            control["ssh"], "hj-host",
+            "the refusal took its ssh: {control}"
+        );
+        assert_eq!(
+            dash["ssh"],
+            Json::Null,
+            "a refused route reached the row: {dash}"
+        );
+        assert!(
+            !probed.load(Ordering::SeqCst),
+            "a refused fleet route was given to ssh"
+        );
+    }
+
+    #[test]
+    fn a_fleet_route_is_a_plain_name_or_user_at_host() {
+        for good in ["studio", "studio.lan", "ops@studio", "a_b-c.d@10.0.0.4"] {
+            assert!(plain_fleet_route(good), "{good}");
+        }
+        for bad in [
+            "",
+            "-oProxyCommand=x",
+            "a b",
+            "a\tb",
+            "user@",
+            "@host",
+            "a@b@c",
+            "a\nb",
+            "a;b",
+        ] {
+            assert!(!plain_fleet_route(bad), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn a_fleet_entry_aac_does_not_know_gets_its_id_label_and_route() {
+        let rows = fleet_extra_rows(&json!({"machines": [
+            {"name": "vm", "hostnames": ["vm"]},
+            {"name": "studio", "label": "Mac Studio", "aacId": "studio-mac", "ssh": "ops@studio"},
+            {"name": "plain-box", "ssh": "plain-box"}
+        ]}));
+        let ids: Vec<&str> = rows.iter().map(|row| row.id.as_str()).collect();
+        assert_eq!(ids, vec!["studio-mac", "plain-box"]);
+        assert_eq!(rows[0].label, "Mac Studio");
+        assert_eq!(rows[0].ssh.as_deref(), Some("ops@studio"));
+        assert!(rows[0].problems.is_empty(), "{:?}", rows[0].problems);
+        assert_eq!(rows[1].label, "plain-box");
+        assert_eq!(rows[1].ssh.as_deref(), Some("plain-box"));
+    }
+
+    #[test]
+    fn a_fleet_entry_that_names_one_of_the_seven_is_not_an_extra_row() {
+        let seven = aac_status::computers::machine_ids();
+        let known = aac_status::computers::computer(seven[0]).expect("a computer row");
+        let machine = known["machineId"].as_str().expect("a machine id");
+        let mut machines = vec![json!({"name": machine})];
+        if let Some(alias) = known["sshAlias"].as_str() {
+            machines.push(json!({"name": alias}));
+        }
+        machines.push(json!({"name": "renamed", "aacId": machine, "ssh": "renamed"}));
+        let rows = fleet_extra_rows(&json!({"machines": machines}));
+        let ids: Vec<&str> = rows.iter().map(|row| row.id.as_str()).collect();
+        assert!(ids.is_empty(), "{ids:?}");
+    }
+
+    #[test]
+    fn a_fleet_entry_that_gives_no_plain_route_is_listed_with_its_problem() {
+        let rows = fleet_extra_rows(&json!({"machines": [
+            {"name": "no-route", "label": "No route"},
+            {"name": "dash-route", "ssh": "-oProxyCommand=x"}
+        ]}));
+        assert_eq!(rows.len(), 2, "{rows:?}");
+        assert_eq!(rows[0].ssh, None);
+        assert_eq!(
+            rows[0].problems,
+            vec!["The fleet entry gives no ssh route.".to_owned()]
+        );
+        assert_eq!(rows[1].ssh, None);
+        assert_eq!(
+            rows[1].problems,
+            vec![
+                "The fleet entry's ssh is not a plain name or user@host; it was not used."
+                    .to_owned()
+            ]
+        );
+    }
+
+    #[test]
+    fn the_answer_of_uname_names_the_system_it_was_asked_of() {
+        assert_eq!(uname_system("Linux\n"), Some(HostOs::Linux));
+        assert_eq!(uname_system("Darwin\n"), Some(HostOs::Mac));
+        assert_eq!(uname_system("Darwin"), Some(HostOs::Mac));
+        assert_eq!(uname_system("FreeBSD\n"), None);
+        assert_eq!(uname_system(""), None);
+        assert_eq!(uname_system("\n"), None);
+    }
+
+    #[tokio::test]
+    async fn a_fleet_computers_system_is_asked_once_and_kept_with_its_answer() {
+        let asked = Arc::new(AtomicU64::new(0));
+        let mut ask = {
+            let asked = Arc::clone(&asked);
+            move || -> FleetAskFuture {
+                asked.fetch_add(1, Ordering::SeqCst);
+                Box::pin(async { Ok((HostOs::Mac, None)) })
+            }
+        };
+        let read_hosts = Arc::new(Mutex::new(Vec::new()));
+        let read = {
+            let read_hosts = Arc::clone(&read_hosts);
+            move |host: HostOs| {
+                let read_hosts = Arc::clone(&read_hosts);
+                async move {
+                    read_hosts
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner())
+                        .push(host);
+                    Ok::<Sample, String>(fixture_sample())
+                }
+            }
+        };
+        let (result, system) = fleet_sample_with(None, read.clone(), &mut ask).await;
+        assert!(result.is_ok());
+        assert_eq!(system, Some(HostOs::Mac));
+        let (result, system) = fleet_sample_with(system, read, &mut ask).await;
+        assert!(result.is_ok());
+        assert_eq!(system, Some(HostOs::Mac));
+        assert_eq!(
+            asked.load(Ordering::SeqCst),
+            1,
+            "a kept system was asked again"
+        );
+        assert_eq!(
+            *read_hosts.lock().unwrap_or_else(|p| p.into_inner()),
+            vec![HostOs::Mac, HostOs::Mac]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_fleet_computers_changed_system_is_read_as_the_one_it_answers_now() {
+        let mut ask = {
+            let answers = Arc::new(Mutex::new(VecDeque::from([HostOs::Mac])));
+            move || -> FleetAskFuture {
+                let next = answers
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .pop_front();
+                Box::pin(async move { Ok((next.unwrap_or(HostOs::Linux), None)) })
+            }
+        };
+        let mut reads = VecDeque::from([
+            Err("ssh failed.".to_owned()),
+            Ok::<Sample, String>(fixture_sample()),
+        ]);
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let reading = Arc::clone(&seen);
+        let read = move |host: HostOs| {
+            reading.lock().unwrap_or_else(|p| p.into_inner()).push(host);
+            let next = reads.pop_front().expect("a scripted read");
+            async move { next }
+        };
+        let (result, system) = fleet_sample_with(Some(HostOs::Linux), read, &mut ask).await;
+        assert!(result.is_ok(), "the Mac answer was not read: {result:?}");
+        assert_eq!(system, Some(HostOs::Mac));
+        assert_eq!(
+            *seen.lock().unwrap_or_else(|p| p.into_inner()),
+            vec![HostOs::Linux, HostOs::Mac],
+            "the changed system was not read as what it answers now"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_fleet_computer_that_does_not_answer_as_its_system_keeps_it_and_its_problem() {
+        let mut ask = move || -> FleetAskFuture { Box::pin(async { Ok((HostOs::Linux, None)) }) };
+        let reads = Arc::new(AtomicU64::new(0));
+        let read = {
+            let reads = Arc::clone(&reads);
+            move |_: HostOs| {
+                reads.fetch_add(1, Ordering::SeqCst);
+                async { Err("ssh failed.".to_owned()) }
+            }
+        };
+        let (result, system) = fleet_sample_with(Some(HostOs::Linux), read, &mut ask).await;
+        assert_eq!(result, Err("ssh failed.".to_owned()));
+        assert_eq!(system, Some(HostOs::Linux));
+        assert_eq!(reads.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn a_windows_fleet_computer_answers_with_its_reading_in_the_same_trip() {
+        let mut ask = move || -> FleetAskFuture {
+            Box::pin(async { Ok((HostOs::Windows, Some(fixture_sample()))) })
+        };
+        let read = |_: HostOs| async { Err("the reading was asked for twice".to_owned()) };
+        let (result, system) = fleet_sample_with(None, read, &mut ask).await;
+        assert!(
+            result.is_ok(),
+            "the Windows reading was thrown away: {result:?}"
+        );
+        assert_eq!(system, Some(HostOs::Windows));
+    }
+
+    #[tokio::test]
+    async fn a_fleet_computer_that_never_names_its_system_holds_no_system() {
+        let mut ask =
+            move || -> FleetAskFuture { Box::pin(async { Err("ssh failed.".to_owned()) }) };
+        let read = |_: HostOs| async { Err::<Sample, String>("ssh failed.".to_owned()) };
+        let (result, system) = fleet_sample_with(None, read, &mut ask).await;
+        assert_eq!(result, Err("ssh failed.".to_owned()));
+        assert_eq!(system, None);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_machine_pass_with_eight_computers_is_as_prompt_as_with_seven() {
+        let (_scratch, _root, produce) = produce_in_scratch();
+        set_probe(&produce, fast_probe());
+        unpublish_fleet(&produce);
+        let started = std::time::Instant::now();
+        produce.collect_machines_running().await;
+        let seven = started.elapsed();
+        set_fleet(
+            &produce,
+            fleet_of(json!([{"name": "studio", "label": "Mac Studio", "ssh": "studio"}])),
+        );
+        let started = std::time::Instant::now();
+        produce.collect_machines_running().await;
+        let eight = started.elapsed();
+        println!("machine pass: seven {seven:?}, eight {eight:?}");
+        assert_eq!(
+            machine_rows_of(&machines_now(&produce)).len(),
+            8,
+            "the eighth computer is not in machines.json"
+        );
+        assert!(
+            eight < seven + Duration::from_secs(1),
+            "the eighth computer made the pass {eight:?} against {seven:?} for seven"
+        );
+    }
+
+    fn set_fleet(produce: &Arc<Produce>, fleet: Json) {
+        *produce
+            .browser_fleet_override
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = Some(fleet);
+    }
+
+    fn fleet_of(machines: Json) -> Json {
+        json!({"machines": machines})
+    }
+
+    fn unpublish_fleet(produce: &Arc<Produce>) {
+        *produce
+            .browser_fleet_override
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = None;
+    }
+
+    fn machines_text_now(produce: &Arc<Produce>) -> String {
+        let (readings, now) = produce
+            .machine_share_snapshot()
+            .expect("a machine reading to write machines.json from");
+        machines_files(&readings, now).0
+    }
+
+    fn machines_now(produce: &Arc<Produce>) -> Json {
+        serde_json::from_str(&machines_text_now(produce)).expect("parse machines.json")
+    }
+
+    fn machine_rows_of(doc: &Json) -> Vec<Json> {
+        doc["machines"]
+            .as_array()
+            .expect("machines.json machine rows")
+            .clone()
+    }
+
+    fn rows_named<'a>(doc: &'a Json, id: &str) -> Vec<&'a Json> {
+        doc["machines"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|row| row["id"] == id)
+            .collect()
     }
 
     async fn wait_watch<T: Copy>(
@@ -6477,6 +7328,7 @@ mod pins_tests {
         MachineReadings {
             samples,
             graphics: BTreeMap::new(),
+            fleet: BTreeMap::new(),
         }
     }
 
@@ -6492,6 +7344,7 @@ mod pins_tests {
         let now = 1_796_700_000_000_i64;
         let readings = MachineReadings {
             samples: BTreeMap::new(),
+            fleet: BTreeMap::new(),
             graphics: BTreeMap::from([
                 (
                     "windows".to_owned(),
