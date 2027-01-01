@@ -23,6 +23,13 @@ fn stamp(ms: i64) -> String {
         .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
 }
 
+fn real_now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64
+}
+
 fn jwt(claims: Value) -> String {
     use base64::Engine;
     format!(
@@ -821,8 +828,9 @@ fn the_verb_is_answered_without_a_secret_in_every_shape() {
 #[test]
 fn the_installed_binary_answers_the_verb_through_the_framed_dispatch() {
     let fixture = Fixture::new();
-    fixture.write_login(ACCOUNT, NOW + 4 * DAY_MS, NOW - DAY_MS, "chatgpt");
-    fixture.install("renew", NOW + 10 * DAY_MS, &stamp(NOW));
+    let now = real_now_ms();
+    fixture.write_login(ACCOUNT, now + 4 * DAY_MS, now - DAY_MS, "chatgpt");
+    fixture.install("renew", now + 10 * DAY_MS, &stamp(now));
     let mut child = Command::new(env!("CARGO_BIN_EXE_aac-agent"))
         .env_clear()
         .env("PATH", "/usr/bin:/bin")
