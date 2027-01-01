@@ -251,7 +251,7 @@ impl LocalRead {
                 email: None,
                 ends_at: None,
                 settings_token: true,
-                saved_login_ends_at: saved_login_end(&dir, now),
+                saved_login_ends_at: saved_login_end(dir, now),
             });
         }
         let creds_path = dir.join(".credentials.json");
