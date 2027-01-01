@@ -2910,7 +2910,7 @@ fn fleet_extra_rows(fleet: &Json) -> FleetRead {
             continue;
         }
         if aac_status::computers::exact_computer(&id).is_some()
-            || rows.iter().any(|row| row.id == id)
+            || rows.iter().any(|row| row.id.eq_ignore_ascii_case(&id))
         {
             problems.push(format!(
                 "Entry {place} of the fleet file names a computer that is already listed; it is not listed twice."
