@@ -3712,5 +3712,212 @@
         }
       ]
     }
+  },
+  {
+    "snapshot": {
+      "generatedAt": "2027-01-15T08:00:00Z",
+      "staleAfterSeconds": 300,
+      "accounts": [
+        {
+          "provider": "codex",
+          "providerLabel": "Codex",
+          "label": "Work",
+          "profile": "work",
+          "status": "ok",
+          "host": "ubuntu",
+          "sampledAt": "2027-01-15T07:59:00Z",
+          "windows": []
+        }
+      ],
+      "signIn": [
+        {
+          "provider": "claude",
+          "platform": "ubuntu",
+          "name": "r1-dated",
+          "staticToken": "sha256:b5d781900a1859d1",
+          "loggedOutAt": "2027-11-29T00:00:00Z",
+          "state": "ok",
+          "account": "work"
+        },
+        {
+          "provider": "claude",
+          "platform": "mac",
+          "name": "r2-undated",
+          "staticToken": "sha256:b5d781900a1859d1",
+          "loggedOutAt": null,
+          "state": "ok",
+          "account": "work"
+        },
+        {
+          "provider": "claude",
+          "platform": "nas1",
+          "name": "r3-saved-only",
+          "loggedOutAt": "2027-01-20T00:00:00Z",
+          "state": "ok",
+          "account": "work"
+        },
+        {
+          "provider": "claude",
+          "platform": "windows",
+          "name": "r5-old-doc",
+          "staticToken": "sha256:b5d781900a1859d1",
+          "loggedOutAt": null,
+          "state": "ok",
+          "account": "work"
+        }
+      ]
+    },
+    "args": [
+      "signins"
+    ],
+    "expected": "Claude sign-in renewal on ubuntu last ran 2h 0m ago: sign-ins are not being renewed.\nClaude Code sign-ins (renewal runner on ubuntu; each renews by itself 12 hours before it ends)\n  Ubuntu VM r1-dated    ?                              ok          the token in the settings file ends Nov 29 00:00 UTC (in 317d 16h); the saved login ends Jan 20 00:00 UTC (in 4d 16h), unused\n  Mac      r2-undated  ?                              ok          the token in the settings file, end not read on this computer; the saved login ends Jan 20 00:00 UTC (in 4d 16h), unused\n  Nas1     r3-saved-only ?                              ok          ends Jan 20 00:00 UTC (in 4d 16h)\n  Odroid   r4-flag-no-row ?                              no_end_date the token in the settings file, end not read on this computer; the saved login ends Jan 14 00:00 UTC (1d 8h ago), unused\n  Windows  r5-old-doc  ?                              no_end_date the token in the settings file, end not read on this computer\n",
+    "history": null,
+    "signins": {
+      "version": 1,
+      "runner": "ubuntu",
+      "generatedAt": "2027-01-15T06:00:00Z",
+      "staleAfterSeconds": 3600,
+      "renewWithinHours": 12,
+      "needsYou": [],
+      "enabled": true,
+      "signIns": [
+        {
+          "host": "ubuntu",
+          "profile": "r1-dated",
+          "state": "ok",
+          "signInEndsAt": "2027-01-20T00:00:00Z"
+        },
+        {
+          "host": "mac",
+          "profile": "r2-undated",
+          "state": "ok",
+          "signInEndsAt": "2027-01-20T00:00:00Z"
+        },
+        {
+          "host": "nas1",
+          "profile": "r3-saved-only",
+          "state": "ok",
+          "signInEndsAt": "2027-01-20T00:00:00Z"
+        },
+        {
+          "host": "odroid",
+          "profile": "r4-flag-no-row",
+          "state": "no_end_date",
+          "signInEndsAt": null,
+          "usesSettingsToken": true,
+          "savedLoginEndsAt": "2027-01-14T00:00:00Z"
+        },
+        {
+          "host": "windows",
+          "profile": "r5-old-doc",
+          "state": "no_end_date",
+          "signInEndsAt": null
+        }
+      ]
+    }
+  },
+  {
+    "snapshot": {
+      "generatedAt": "2027-01-15T08:00:00Z",
+      "staleAfterSeconds": 300,
+      "accounts": [
+        {
+          "provider": "codex",
+          "providerLabel": "Codex",
+          "label": "Work",
+          "profile": "work",
+          "status": "ok",
+          "host": "ubuntu",
+          "sampledAt": "2027-01-15T07:59:00Z",
+          "windows": []
+        }
+      ],
+      "signIn": [
+        {
+          "provider": "claude",
+          "platform": "ubuntu",
+          "name": "r1-dated",
+          "staticToken": "sha256:b5d781900a1859d1",
+          "loggedOutAt": "2027-11-29T00:00:00Z",
+          "state": "ok",
+          "account": "work"
+        },
+        {
+          "provider": "claude",
+          "platform": "mac",
+          "name": "r2-undated",
+          "staticToken": "sha256:b5d781900a1859d1",
+          "loggedOutAt": null,
+          "state": "ok",
+          "account": "work"
+        },
+        {
+          "provider": "claude",
+          "platform": "nas1",
+          "name": "r3-saved-only",
+          "loggedOutAt": "2027-01-20T00:00:00Z",
+          "state": "ok",
+          "account": "work"
+        },
+        {
+          "provider": "claude",
+          "platform": "windows",
+          "name": "r5-old-doc",
+          "staticToken": "sha256:b5d781900a1859d1",
+          "loggedOutAt": null,
+          "state": "ok",
+          "account": "work"
+        }
+      ]
+    },
+    "args": [
+      "signins",
+      "--json"
+    ],
+    "expected": "{\n  \"version\": 1,\n  \"runner\": \"ubuntu\",\n  \"generatedAt\": \"2027-01-15T06:00:00Z\",\n  \"staleAfterSeconds\": 3600,\n  \"renewWithinHours\": 12,\n  \"needsYou\": [],\n  \"enabled\": true,\n  \"signIns\": [\n    {\n      \"host\": \"ubuntu\",\n      \"profile\": \"r1-dated\",\n      \"state\": \"ok\",\n      \"signInEndsAt\": \"2027-11-29T00:00:00Z\",\n      \"savedLoginEndsAt\": \"2027-01-20T00:00:00Z\",\n      \"usesSettingsToken\": true\n    },\n    {\n      \"host\": \"mac\",\n      \"profile\": \"r2-undated\",\n      \"state\": \"ok\",\n      \"signInEndsAt\": null,\n      \"savedLoginEndsAt\": \"2027-01-20T00:00:00Z\",\n      \"usesSettingsToken\": true\n    },\n    {\n      \"host\": \"nas1\",\n      \"profile\": \"r3-saved-only\",\n      \"state\": \"ok\",\n      \"signInEndsAt\": \"2027-01-20T00:00:00Z\"\n    },\n    {\n      \"host\": \"odroid\",\n      \"profile\": \"r4-flag-no-row\",\n      \"state\": \"no_end_date\",\n      \"signInEndsAt\": null,\n      \"usesSettingsToken\": true,\n      \"savedLoginEndsAt\": \"2027-01-14T00:00:00Z\"\n    },\n    {\n      \"host\": \"windows\",\n      \"profile\": \"r5-old-doc\",\n      \"state\": \"no_end_date\",\n      \"signInEndsAt\": null,\n      \"usesSettingsToken\": true\n    }\n  ]\n}\n",
+    "history": null,
+    "signins": {
+      "version": 1,
+      "runner": "ubuntu",
+      "generatedAt": "2027-01-15T06:00:00Z",
+      "staleAfterSeconds": 3600,
+      "renewWithinHours": 12,
+      "needsYou": [],
+      "enabled": true,
+      "signIns": [
+        {
+          "host": "ubuntu",
+          "profile": "r1-dated",
+          "state": "ok",
+          "signInEndsAt": "2027-01-20T00:00:00Z"
+        },
+        {
+          "host": "mac",
+          "profile": "r2-undated",
+          "state": "ok",
+          "signInEndsAt": "2027-01-20T00:00:00Z"
+        },
+        {
+          "host": "nas1",
+          "profile": "r3-saved-only",
+          "state": "ok",
+          "signInEndsAt": "2027-01-20T00:00:00Z"
+        },
+        {
+          "host": "odroid",
+          "profile": "r4-flag-no-row",
+          "state": "no_end_date",
+          "signInEndsAt": null,
+          "usesSettingsToken": true,
+          "savedLoginEndsAt": "2027-01-14T00:00:00Z"
+        },
+        {
+          "host": "windows",
+          "profile": "r5-old-doc",
+          "state": "no_end_date",
+          "signInEndsAt": null
+        }
+      ]
+    }
   }
 ]

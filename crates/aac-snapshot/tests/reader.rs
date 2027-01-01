@@ -509,6 +509,122 @@ fn the_portable_reader_prints_the_same_login_attention_line() {
 
 #[cfg(unix)]
 #[test]
+fn both_readers_take_the_token_end_or_none_and_name_the_saved_login_as_unused() {
+    let reader = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../scripts/agent-usage/aac-usage");
+    let folder = tempfile::Builder::new()
+        .prefix("aac-reader-signins-review-")
+        .tempdir()
+        .expect("valid offline reader fixture")
+        .keep();
+    let signins = json!({
+        "version": 1, "runner": "ubuntu", "generatedAt": "2027-01-15T06:00:00Z",
+        "staleAfterSeconds": 3600, "renewWithinHours": 12, "needsYou": [], "signIns": [
+            {"host": "ubuntu", "profile": "r1-dated", "state": "ok",
+             "signInEndsAt": "2027-01-20T00:00:00Z"},
+            {"host": "mac", "profile": "r2-undated", "state": "ok",
+             "signInEndsAt": "2027-01-20T00:00:00Z"},
+            {"host": "nas1", "profile": "r3-saved-only", "state": "ok",
+             "signInEndsAt": "2027-01-20T00:00:00Z"},
+            {"host": "odroid", "profile": "r4-flag-no-row", "state": "no_end_date",
+             "signInEndsAt": null, "usesSettingsToken": true,
+             "savedLoginEndsAt": "2027-01-14T00:00:00Z"},
+            {"host": "windows", "profile": "r5-old-doc", "state": "no_end_date",
+             "signInEndsAt": null}
+        ]
+    });
+    let token = "sha256:b5d781900a1859d1";
+    let snapshot = json!({
+        "generatedAt": "2027-01-15T08:00:00Z", "staleAfterSeconds": 300, "accounts": [],
+        "signIn": [
+            {"provider": "claude", "platform": "ubuntu", "name": "r1-dated",
+             "staticToken": token, "loggedOutAt": "2027-11-29T00:00:00Z", "state": "ok"},
+            {"provider": "claude", "platform": "mac", "name": "r2-undated",
+             "staticToken": token, "loggedOutAt": null, "state": "ok"},
+            {"provider": "claude", "platform": "nas1", "name": "r3-saved-only",
+             "loggedOutAt": "2027-01-20T00:00:00Z", "state": "ok"},
+            {"provider": "claude", "platform": "windows", "name": "r5-old-doc",
+             "staticToken": token, "loggedOutAt": null, "state": "ok"}
+        ]
+    });
+    std::fs::write(
+        folder.join("claude-signins.json"),
+        serde_json::to_vec(&signins).expect("valid offline reader fixture"),
+    )
+    .expect("valid offline reader fixture");
+    std::fs::write(
+        folder.join("usage.json"),
+        serde_json::to_vec(&snapshot).expect("valid offline reader fixture"),
+    )
+    .expect("valid offline reader fixture");
+    let now = aac_snapshot::js::date_parse_str("2027-01-15T08:00:00Z").expect("an instant");
+    let options = aac_snapshot::reader::Options::parse(&[
+        "signins".to_owned(),
+        "--dir".to_owned(),
+        folder.display().to_string(),
+    ])
+    .expect("an offline reader command");
+    let native = aac_snapshot::reader::run(&options, now)
+        .expect("the native reader")
+        .text;
+    let output = std::process::Command::new("python3")
+        .arg("-I")
+        .arg(&reader)
+        .args(["signins", "--dir"])
+        .arg(&folder)
+        .env_remove("AAC_USAGE_DIR")
+        .output()
+        .expect("python3 runs the portable reader");
+    let portable = String::from_utf8_lossy(&output.stdout).into_owned();
+    println!("REVIEW native\n{native}\nREVIEW portable\n{portable}");
+    assert_eq!(native.trim(), portable.trim(), "the two readers differ");
+    let line = |name: &str| {
+        native
+            .lines()
+            .find(|line| line.contains(name))
+            .unwrap_or_else(|| panic!("{name} is not listed: {native}"))
+            .to_owned()
+    };
+    assert!(
+        line("r1-dated").contains("the token in the settings file ends Nov 29 00:00 UTC"),
+        "{}",
+        line("r1-dated")
+    );
+    assert!(
+        line("r2-undated")
+            .contains("the token in the settings file, end not read on this computer"),
+        "{}",
+        line("r2-undated")
+    );
+    assert!(
+        !line("r2-undated").contains("the token in the settings file ends Jan 20"),
+        "{}",
+        line("r2-undated")
+    );
+    assert!(
+        line("r2-undated").contains("the saved login ends Jan 20 00:00 UTC"),
+        "{}",
+        line("r2-undated")
+    );
+    assert!(
+        line("r2-undated").contains("unused"),
+        "{}",
+        line("r2-undated")
+    );
+    assert!(
+        line("r3-saved-only").contains("ends Jan 20 00:00 UTC"),
+        "{}",
+        line("r3-saved-only")
+    );
+    assert!(
+        line("r4-flag-no-row").contains("the saved login ends Jan 14 00:00 UTC"),
+        "{}",
+        line("r4-flag-no-row")
+    );
+}
+
+#[cfg(unix)]
+#[test]
 fn the_portable_reader_takes_the_token_end_from_the_snapshot() {
     let reader = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../scripts/agent-usage/aac-usage");

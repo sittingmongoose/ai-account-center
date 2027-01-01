@@ -101,6 +101,11 @@ fn copy_renewal(row: &mut Map<String, Value>, renewal: &Value) -> Result<(), Dec
 
 fn renewed(row: &Value, host: &str, now: i64, collector: Option<&Value>) -> Result<Value, Decline> {
     let end = time(&row["logoutAt"])?;
+    let token_row = collector
+        .and_then(|collector| collector["staticToken"].as_str())
+        .is_some_and(|token| !token.is_empty())
+        && row["usesSettingsToken"] != true;
+    let end = if token_row { None } else { end };
     let state = match row["state"].as_str() {
         Some("logged_out" | "no_refresh_token") => "logged_out",
         Some("ok") => match end.map(|end| end.saturating_sub(now)) {
@@ -113,7 +118,9 @@ fn renewed(row: &Value, host: &str, now: i64, collector: Option<&Value>) -> Resu
     };
     let mut profile = json!({
         "name": row["profile"], "provider": "claude", "platform": host, "machine": host,
-        "accessExpiresAt": null, "refreshExpiresAt": row["signInEndsAt"], "loggedOutAt": row["logoutAt"],
+        "accessExpiresAt": null,
+        "refreshExpiresAt": if token_row { Value::Null } else { row["signInEndsAt"].clone() },
+        "loggedOutAt": if token_row { Value::Null } else { row["logoutAt"].clone() },
         "state": state, "fixCommand": "",
     });
     copy_renewal(profile.as_object_mut().ok_or(Decline::Internal)?, row)?;
@@ -131,6 +138,9 @@ fn renewed(row: &Value, host: &str, now: i64, collector: Option<&Value>) -> Resu
         {
             profile["staticToken"] = json!(token);
         }
+    }
+    if token_row && time(&row["signInEndsAt"])?.is_some() {
+        profile["savedLoginEndsAt"] = row["signInEndsAt"].clone();
     }
     Ok(profile)
 }
@@ -234,6 +244,32 @@ mod tests {
     use super::*;
 
     const AT: i64 = 1_767_225_600_000;
+
+    #[test]
+    fn a_tokens_row_in_usage_json_carries_no_end_of_the_saved_login() {
+        let input = json!({
+            "machines": {"mac": [{
+                "name": "party", "machine": "mac", "platform": "mac", "provider": "claude",
+                "state": "ok", "fixCommand": "", "loggedOutAt": null,
+                "staticToken": "sha256:b5d781900a1859d1"
+            }]},
+            "renewal": {
+                "stale": false,
+                "hosts": [{"host": "mac", "error": null}],
+                "signIns": [{"profile": "party", "host": "mac", "state": "ok",
+                             "logoutAt": "2026-12-01T00:00:00Z",
+                             "signInEndsAt": "2026-12-01T00:00:00Z", "autoRenew": true}]
+            },
+            "now": AT
+        });
+        let answer = answer(input.to_string().as_bytes()).expect("merge");
+        let row = &answer["machines"]["mac"][0];
+        assert_eq!(row["staticToken"], "sha256:b5d781900a1859d1");
+        assert_eq!(row["loggedOutAt"], serde_json::Value::Null, "{row}");
+        assert_eq!(row["refreshExpiresAt"], serde_json::Value::Null, "{row}");
+        assert_eq!(row["savedLoginEndsAt"], "2026-12-01T00:00:00Z", "{row}");
+        assert_eq!(row["state"], "ok", "{row}");
+    }
 
     #[test]
     fn settle_downgrades_a_crossed_row_and_adds_the_missing_ubuntu_route() {

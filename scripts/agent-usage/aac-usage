@@ -2032,11 +2032,20 @@ def named_ends(doc, snapshot):
         if not isinstance(row, dict):
             continue
         named = named_sign_in(snapshot, row.get("host"), row.get("profile"))
-        if named is None:
+        read_as_token = row.get("usesSettingsToken") is True
+        if named is None and not read_as_token:
             continue
+        token_end = (named or {}).get("loggedOutAt")
+        token_end = token_end if parse_time(token_end) else None
+        if read_as_token:
+            if not parse_time(row.get("signInEndsAt")) and token_end:
+                row["signInEndsAt"] = token_end
+            continue
+        doc_end = row.get("signInEndsAt")
+        if parse_time(doc_end) and not parse_time(row.get("savedLoginEndsAt")):
+            row["savedLoginEndsAt"] = doc_end
+        row["signInEndsAt"] = token_end
         row["usesSettingsToken"] = True
-        if parse_time(named.get("loggedOutAt")):
-            row["signInEndsAt"] = named["loggedOutAt"]
 
 
 def renewal_off(doc):
