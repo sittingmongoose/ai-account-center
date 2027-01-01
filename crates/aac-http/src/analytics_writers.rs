@@ -1390,6 +1390,57 @@ fn judge_usage(
     });
 }
 
+fn whole_read_words(note: &activity::WholeReadNote) -> String {
+    let since = aac_num::ecma::to_iso_string(note.since as i64).unwrap_or_default();
+    if note.whole {
+        return format!(
+            "Analytics source {} on {} is read whole again; it had gone more than 6 hours without a whole read since {since}.",
+            note.source, note.computer
+        );
+    }
+    let reason = match note.cause.as_deref() {
+        Some(cause) => format!("{} ({cause})", note.state),
+        None => note.state.clone(),
+    };
+    format!(
+        "Analytics source {} on {} has had no whole read for more than 6 hours while its computer answers; nothing has been whole since {since}; the source says {reason}.",
+        note.source, note.computer
+    )
+}
+
+fn log_whole_read_notes(notes: &[activity::WholeReadNote]) {
+    for note in notes {
+        let message = whole_read_words(note);
+        let since = aac_num::ecma::to_iso_string(note.since as i64).unwrap_or_default();
+        if note.whole {
+            tracing::info!(
+                target: "aac_http",
+                event = "analytics.source_whole_again",
+                computer = note.computer.as_str(),
+                source = note.source.as_str(),
+                since = since.as_str(),
+                state = note.state.as_str(),
+                "{}",
+                message
+            );
+            continue;
+        }
+        let hours = (note.at.saturating_sub(note.since) / 3_600_000) as i64;
+        tracing::warn!(
+            target: "aac_http",
+            event = "analytics.source_without_a_whole_read",
+            computer = note.computer.as_str(),
+            source = note.source.as_str(),
+            since = since.as_str(),
+            hours,
+            state = note.state.as_str(),
+            cause = note.cause.as_deref(),
+            "{}",
+            message
+        );
+    }
+}
+
 #[cfg(test)]
 fn ingest_live_reports(
     engine: &aac_store::engine::Engine,
@@ -1412,6 +1463,7 @@ fn ingest_live_reports_at(
     use aac_store::contract::Report;
     const PUBLISH_WINDOW: usize = 65_536;
     let result = activity::ingest_scanner_reports(engine, &reports)?;
+    log_whole_read_notes(&result.late);
     for report in &mut reports {
         report.cells = Vec::new();
         report.sessions = Vec::new();
@@ -9329,6 +9381,43 @@ mod shaped_tests {
         assert!(
             row.get("detail").is_none(),
             "an unknown limit invented words: {row}"
+        );
+    }
+
+    #[test]
+    fn a_source_without_a_whole_read_has_one_line_with_the_computer_the_source_and_the_reason() {
+        let since = aac_store::contract::parse_iso("2026-12-31T22:51:00.000Z").expect("an instant");
+        let late = activity::WholeReadNote {
+            computer: "ubuntu".into(),
+            source: "omp".into(),
+            at: since + 23 * 3_600_000,
+            since,
+            state: "cached".into(),
+            cause: Some("source_limit".into()),
+            whole: false,
+        };
+        assert_eq!(
+            whole_read_words(&late),
+            "Analytics source omp on ubuntu has had no whole read for more than 6 hours while its computer answers; nothing has been whole since 2026-12-31T22:51:00.000Z; the source says cached (source_limit)."
+        );
+        let silent = activity::WholeReadNote {
+            cause: None,
+            ..late.clone()
+        };
+        assert_eq!(
+            whole_read_words(&silent),
+            "Analytics source omp on ubuntu has had no whole read for more than 6 hours while its computer answers; nothing has been whole since 2026-12-31T22:51:00.000Z; the source says cached."
+        );
+        let back = activity::WholeReadNote {
+            state: "ok".into(),
+            cause: None,
+            at: since + 24 * 3_600_000,
+            whole: true,
+            ..late
+        };
+        assert_eq!(
+            whole_read_words(&back),
+            "Analytics source omp on ubuntu is read whole again; it had gone more than 6 hours without a whole read since 2026-12-31T22:51:00.000Z."
         );
     }
 

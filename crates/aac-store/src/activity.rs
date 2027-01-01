@@ -22,6 +22,7 @@ const CELLS_PER_EVENT: usize = 2000;
 const MSGS_PER_EVENT: usize = 2000;
 const SESSIONS_PER_EVENT: usize = 1000;
 const READ_LOG_EVERY_MS: u64 = HOUR_MS;
+const WHOLE_READ_GAP_MS: u64 = 6 * HOUR_MS;
 const PRUNE_BATCH: usize = 10_000;
 const DEFAULT_SAMPLE: usize = 200;
 const MAX_SAMPLE: usize = 2000;
@@ -845,6 +846,8 @@ struct SourceRow {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     last_complete: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    late_since: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     complete_coverage: Option<CompleteCoverage>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     read: Option<ReadRow>,
@@ -1346,6 +1349,74 @@ fn merge_session(txn: &WriteTransaction, t: u32, s: &SessEv) -> Result<()> {
     put_bytes(txn, ACT_SESSION, session_key(t, &key).as_slice(), &db::pack(&merged)?)
 }
 
+fn tells_a_gap(read: &ReadRow) -> bool {
+    matches!(
+        read.state.as_str(),
+        "partial" | "cached" | "scanning" | "unreadable" | "scan_failed"
+    )
+}
+
+fn computer_answered(read: &ReadRow) -> bool {
+    !matches!(
+        read.cause.as_deref(),
+        Some("ssh_unreachable" | "ssh_auth" | "ssh_host_key" | "timeout" | "bad_response" | "helper_damaged")
+    )
+}
+
+fn first_read_at(txn: &WriteTransaction, c: u32, t: u32) -> Result<Option<u64>> {
+    let prefix = Key::new().u32(c).u32(t);
+    let lo = prefix.clone().u64(0);
+    let hi = prefix.u64(u64::MAX);
+    for item in txn.open_table(ACT_SCAN)?.range(lo.as_slice()..=hi.as_slice())? {
+        let (_, row) = item?;
+        let read: ReadRow = db::unpack(row.value())?;
+        if read.kind.is_none() {
+            return Ok(Some(read.at));
+        }
+    }
+    Ok(None)
+}
+
+fn whole_read_note(
+    txn: &WriteTransaction,
+    c: u32,
+    t: u32,
+    src: &mut SourceRow,
+    entry: &ReadEvEntry,
+) -> Result<Option<WholeReadNote>> {
+    let read = &entry.read;
+    let note = |since: u64, whole: bool| WholeReadNote {
+        computer: entry.c.clone(),
+        source: entry.t.clone(),
+        at: read.at,
+        since,
+        state: read.state.clone(),
+        cause: read.cause.clone(),
+        whole,
+    };
+    if read.complete {
+        let Some(since) = src.late_since.take() else {
+            return Ok(None);
+        };
+        return Ok(Some(note(since, true)));
+    }
+    if src.late_since.is_some() || !tells_a_gap(read) || !computer_answered(read) {
+        return Ok(None);
+    }
+    let since = match src.last_complete {
+        Some(since) => since,
+        None => match first_read_at(txn, c, t)? {
+            Some(first) => first,
+            None => return Ok(None),
+        },
+    };
+    if read.at <= since + WHOLE_READ_GAP_MS {
+        return Ok(None);
+    }
+    src.late_since = Some(since);
+    Ok(Some(note(since, false)))
+}
+
 fn project_read(txn: &WriteTransaction, entry: &ReadEvEntry) -> Result<()> {
     let c = intern(txn, K_COMPUTER, &entry.c)?;
     let t = intern(txn, K_TOOL, &entry.t)?;
@@ -1566,6 +1637,18 @@ pub struct IngestResult {
     pub messages: usize,
     pub events: usize,
     pub reads_logged: usize,
+    pub late: Vec<WholeReadNote>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct WholeReadNote {
+    pub computer: String,
+    pub source: String,
+    pub at: u64,
+    pub since: u64,
+    pub state: String,
+    pub cause: Option<String>,
+    pub whole: bool,
 }
 
 impl IngestResult {
@@ -2613,19 +2696,25 @@ fn ingest_reports(engine: &Engine, reports: &[Report], verified_scanner: bool) -
                 }
                 let key = live_read_key(&entry.c, &entry.t);
                 let previous: Option<ReadRow> = live.get(key.as_slice())?.and_then(|row| db::unpack(row.value()).ok());
+                let c = intern(&txn, K_COMPUTER, &entry.c)?;
+                let t = intern(&txn, K_TOOL, &entry.t)?;
+                let mut src = read_source(&txn, c, t)?;
+                let stored = src.clone();
+                if let Some(note) = whole_read_note(&txn, c, t, &mut src, entry)? {
+                    result.late.push(note);
+                }
                 let complete_at = entry
                     .read
                     .complete
                     .then_some(entry.read.at)
                     .max(previous.as_ref().filter(|row| row.complete).map(|row| row.at));
-                if let Some(at) = complete_at {
-                    let c = intern(&txn, K_COMPUTER, &entry.c)?;
-                    let t = intern(&txn, K_TOOL, &entry.t)?;
-                    let mut src = read_source(&txn, c, t)?;
-                    if src.last_complete.is_none_or(|old| at > old) {
-                        src.last_complete = Some(at);
-                        write_source(&txn, c, t, &src)?;
-                    }
+                if let Some(at) = complete_at
+                    && src.last_complete.is_none_or(|old| at > old)
+                {
+                    src.last_complete = Some(at);
+                }
+                if src != stored {
+                    write_source(&txn, c, t, &src)?;
                 }
                 if previous.is_none_or(|row| entry.read.at >= row.at) {
                     live.insert(key.as_slice(), db::pack(&entry.read)?.as_slice())?;

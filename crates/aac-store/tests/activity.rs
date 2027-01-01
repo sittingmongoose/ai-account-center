@@ -650,6 +650,107 @@ fn an_unreachable_computer_is_a_gap_not_zero() {
     assert!(rows["rows"].as_array().unwrap().is_empty());
 }
 
+fn not_whole(computer: &str, at: u64) -> Json {
+    let mut row = report(computer, at, "cached", false, None, vec![]);
+    row["cause"] = json!("source_limit");
+    row
+}
+
+#[test]
+fn a_source_past_six_hours_is_noted_once_a_gap_and_once_again_when_whole() {
+    let dir = temp_dir("act-late-whole");
+    let engine = open(&dir);
+    let whole = T0 + 3 * D;
+    let first = ingest(
+        &engine,
+        vec![complete(
+            "mac",
+            whole,
+            vec![cell(whole - H, Some(SESSION_A), "gpt-6", 5)],
+        )],
+    );
+    assert_eq!(first["late"], json!([]), "a whole read says nothing: {first}");
+    let short = ingest(&engine, vec![not_whole("mac", whole + 5 * H + 59 * 60_000)]);
+    assert_eq!(short["late"], json!([]), "5 h 59 min is not more than 6 hours: {short}");
+    let said = ingest(&engine, vec![not_whole("mac", whole + 6 * H + 60_000)]);
+    assert_eq!(
+        said["late"],
+        json!([{"computer": "mac", "source": "codex", "at": whole + 6 * H + 60_000, "since": whole,
+            "state": "cached", "cause": "source_limit", "whole": false}]),
+        "{said}"
+    );
+    for more in [7 * H, 8 * H, 9 * H] {
+        let again = ingest(&engine, vec![not_whole("mac", whole + more)]);
+        assert_eq!(again["late"], json!([]), "pass {more} says it twice: {again}");
+    }
+    engine.close().unwrap();
+    drop(engine);
+    let engine = open(&dir);
+    let restarted = ingest(&engine, vec![not_whole("mac", whole + 9 * H + 30 * 60_000)]);
+    assert_eq!(restarted["late"], json!([]), "a restart says it twice: {restarted}");
+    let back = ingest(
+        &engine,
+        vec![complete(
+            "mac",
+            whole + 10 * H,
+            vec![cell(whole + 9 * H, Some(SESSION_A), "gpt-6", 7)],
+        )],
+    );
+    assert_eq!(
+        back["late"],
+        json!([{"computer": "mac", "source": "codex", "at": whole + 10 * H, "since": whole,
+            "state": "ok", "cause": null, "whole": true}]),
+        "{back}"
+    );
+    let after = ingest(
+        &engine,
+        vec![complete(
+            "mac",
+            whole + 11 * H,
+            vec![cell(whole + 10 * H, Some(SESSION_A), "gpt-6", 9)],
+        )],
+    );
+    assert_eq!(after["late"], json!([]), "a second whole read says it again: {after}");
+}
+
+#[test]
+fn a_computer_that_does_not_answer_says_nothing() {
+    let dir = temp_dir("act-late-silent");
+    let engine = open(&dir);
+    let whole = T0 + 3 * D;
+    ingest(
+        &engine,
+        vec![complete(
+            "mac",
+            whole,
+            vec![cell(whole - H, Some(SESSION_A), "gpt-6", 5)],
+        )],
+    );
+    for (at, cause) in [
+        (whole + 7 * H, "ssh_unreachable"),
+        (whole + 8 * H, "ssh_auth"),
+        (whole + 9 * H, "ssh_host_key"),
+        (whole + 10 * H, "timeout"),
+        (whole + 11 * H, "bad_response"),
+        (whole + 12 * H, "helper_damaged"),
+    ] {
+        let mut row = report("mac", at, "unreadable", false, None, vec![]);
+        row["cause"] = json!(cause);
+        let quiet = ingest(&engine, vec![row]);
+        assert_eq!(quiet["late"], json!([]), "{cause} speaks: {quiet}");
+    }
+    for quiet in ["not_installed", "installed_no_logs", "no_reader"] {
+        let row = report("mac", whole + 13 * H, quiet, false, None, vec![]);
+        let nothing = ingest(&engine, vec![row]);
+        assert_eq!(nothing["late"], json!([]), "{quiet} speaks: {nothing}");
+    }
+    let said = ingest(&engine, vec![not_whole("mac", whole + 13 * H)]);
+    let late = said["late"].as_array().expect("the notes");
+    assert_eq!(late.len(), 1, "the answering computer is the one that speaks: {said}");
+    assert_eq!(late[0]["since"], whole);
+    assert_eq!(late[0]["state"], "cached");
+}
+
 #[test]
 fn retention_is_opt_in() {
     for (days, kept) in [(None, true), (Some(90), false)] {
