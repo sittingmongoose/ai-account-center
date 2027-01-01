@@ -5800,7 +5800,7 @@ mod machine_deadline_tests {
         assert_eq!(ids.len(), 9, "{ids:?}");
         assert_eq!(doc["problems"].as_array().map(Vec::len), Some(0), "{doc}");
         let row = machine_row(&doc, "mac-studio");
-        assert_eq!(row["readAt"].as_str().is_some(), true, "{row}");
+        assert!(row["readAt"].as_str().is_some(), "{row}");
         assert!(
             row["problems"]
                 .as_array()
