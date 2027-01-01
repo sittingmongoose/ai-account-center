@@ -53,6 +53,7 @@ function makeLab(pushCi = pushCiSource): Lab {
   fs.writeFileSync(path.join(lab.checkout, '.github/workflows/push-ci.yml'), pushCi);
   git(root, 'init', '--quiet', '--bare', lab.remote);
   git(lab.checkout, 'init', '--quiet');
+  git(lab.checkout, 'remote', 'add', 'origin', 'git@github.com:sittingmongoose/ai-account-center.git');
   git(lab.checkout, 'config', 'user.name', 'lab');
   git(lab.checkout, 'config', 'user.email', 'lab@example.test');
   git(lab.checkout, 'add', '.');
@@ -89,7 +90,8 @@ async function runTool(
       STAND_IN_PLAN: JSON.stringify(plan),
       GIT_CONFIG_COUNT: '1',
       GIT_CONFIG_KEY_0: `url.${lab.remote}.insteadOf`,
-      GIT_CONFIG_VALUE_0: 'git@github.com:sittingmongoose/ai-account-center.git',
+      GIT_CONFIG_VALUE_0: git(lab.checkout, 'config', '--get', 'remote.origin.url'),
+      GIT_ALLOW_PROTOCOL: 'file',
       ...env,
     },
   });
@@ -106,7 +108,38 @@ async function runTool(
   };
 }
 
+const pushesTo = (lab: Lab, address: string) => git(lab.checkout, 'remote', 'set-url', 'origin', address);
 const branchesOf = (lab: Lab) => git(lab.remote, 'for-each-ref', '--format=%(refname)');
+
+describe('the computer the tool runs on', () => {
+  test('a computer whose own text encoding is not UTF-8 reads and keeps the log as it is', async () => {
+    const lab = makeLab();
+    const narrow = { LC_ALL: 'C', PYTHONUTF8: '0', PYTHONCOERCECLOCALE: '0' };
+    const done = await runTool(lab, { script: 'echo "error: \u2713 \u00fcber"\nexit 3' }, {}, narrow);
+    expect(done.results, done.stderr).toEqual(['RESULT ubuntu-latest: FAILED (exit 3)']);
+    expect(done.stdout).toContain('error: \u2713 \u00fcber');
+    const [log] = fs.readdirSync(lab.logs);
+    expect(fs.readFileSync(path.join(lab.logs, log), 'utf8')).toContain('error: \u2713 \u00fcber');
+  });
+
+  test('the lane goes where the checkout itself pushes, also when that is https', async () => {
+    const lab = makeLab();
+    pushesTo(lab, 'https://github.com/sittingmongoose/ai-account-center.git');
+    const done = await runTool(lab, { script: 'true' });
+    expect(done.results, done.stderr).toEqual(['RESULT ubuntu-latest: PASSED']);
+    expect(branchesOf(lab)).toBe('');
+  });
+
+  test('a checkout of another repository is refused before anything is pushed', async () => {
+    const lab = makeLab();
+    pushesTo(lab, 'https://notgithub.com/sittingmongoose/ai-account-center.git');
+    const done = await runTool(lab, { script: 'true' });
+    expect(done.status).toBe(2);
+    expect(done.stderr).toContain("this checkout's origin is not sittingmongoose/ai-account-center on GitHub");
+    expect(done.run).toBeUndefined();
+    expect(branchesOf(lab)).toBe('');
+  });
+});
 
 describe('a script on GitHub', () => {
   test('passes on every computer: green run, exit 0, and the lane branch is gone afterwards', async () => {

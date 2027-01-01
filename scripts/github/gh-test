@@ -100,17 +100,27 @@ def refuse(reason):
     sys.exit(2)
 
 
+def told(words, stdin=None, extra=None):
+    done = subprocess.run(words, input=None if stdin is None else stdin.encode("utf-8"), capture_output=True,
+                          env={**os.environ, **(extra or {})})
+    return done.returncode, done.stdout.decode("utf-8", "replace"), done.stderr.decode("utf-8", "replace")
+
+
 def git(*words, extra=None, stdin=None):
-    done = subprocess.run(["git", "-c", "safe.directory=*", *words], capture_output=True, text=True,
-                          input=stdin, env={**os.environ, **(extra or {})})
-    if done.returncode:
-        refuse(f"git {' '.join(words)} ended {done.returncode}: {done.stderr.strip()}")
-    return done.stdout.strip()
+    code, out, err = told(["git", "-c", "safe.directory=*", *words], stdin, extra)
+    if code:
+        refuse(f"git {' '.join(words)} ended {code}: {err.strip()}")
+    return out.strip()
 
 
 def gh(*words):
-    done = subprocess.run(["gh", *words], capture_output=True, text=True)
-    return done.returncode, done.stdout, done.stderr
+    return told(["gh", *words])
+
+
+def need_the_repository_at_origin():
+    _, address, _ = told(["git", "-c", "safe.directory=*", "config", "--get", "remote.origin.url"])
+    if not re.search(rf"(^|[/@])github\.com[:/]{re.escape(REPO)}(\.git)?/?$", address.strip()):
+        refuse(f"this checkout's origin is not {REPO} on GitHub: {address.strip() or 'it has none'}")
 
 
 def computers_of(job):
@@ -188,7 +198,7 @@ def push_lane(branch, head, files):
             git("update-index", "--add", "--cacheinfo", f"100644,{blob},{path}", extra=index)
         tree = git("write-tree", extra=index)
     commit = git("commit-tree", tree, "-p", head, "-m", f"test lane {branch} for {head}")
-    git("push", "--force", "--no-verify", f"git@github.com:{REPO}.git", f"{commit}:refs/heads/{branch}")
+    git("push", "--force", "--no-verify", "origin", f"{commit}:refs/heads/{branch}")
     return commit
 
 
@@ -228,6 +238,8 @@ def bring_back(run, artifact, target):
 
 
 def main():
+    for stream in (sys.stdout, sys.stderr):
+        stream.reconfigure(encoding="utf-8")
     parser = argparse.ArgumentParser(
         epilog=NEVER_CANCEL,
         description="Run a bash script on GitHub's free computers against the committed HEAD of this checkout. "
@@ -253,7 +265,8 @@ def main():
     if args.keep and (args.push_ci or not re.fullmatch(r"(?!/)(?!.*\.\.)[\w./-]+", args.keep)):
         refuse("--keep takes a folder inside the checkout, together with a script")
     runners = [RUNNERS[word] for word in args.on.split(",")]
-    script = None if args.push_ci else pathlib.Path(args.script).read_text()
+    script = None if args.push_ci else pathlib.Path(args.script).read_text(encoding="utf-8")
+    need_the_repository_at_origin()
     if git("status", "--porcelain", "--untracked-files=no"):
         refuse("commit first: the run tests HEAD, and this checkout has uncommitted changes")
     head = git("rev-parse", "HEAD")
@@ -266,7 +279,7 @@ def main():
         workflow, expected = WORKFLOW.format(branch=branch, runners=", ".join(runners), head=head, ticket=ticket,
                                              minutes=LANE_MINUTES, limit=int(LANE_MINUTES) + SETUP_MINUTES), len(runners)
         workflow += KEEP_STEP.format(folder=args.keep, name=f"kept-{ticket}") if args.keep else ""
-        files = {".github/lane.sh": script, ".github/lane-runner.py": LANE_RUNNER.read_text(),
+        files = {".github/lane.sh": script, ".github/lane-runner.py": LANE_RUNNER.read_text(encoding="utf-8"),
                  workflow_path(branch): workflow}
     commit = push_lane(branch, head, files)
     run = find_run(branch, commit)
@@ -279,7 +292,7 @@ def main():
         code, out, err = gh("run", "view", "-R", REPO, "--job", str(job["databaseId"]), "--log")
         label = re.sub(r"[^\w.-]+", "-", job["name"])
         target = logs / f"{args.name}-{run}-{label}.log"
-        target.write_text(out if code == 0 else err)
+        target.write_bytes((out if code == 0 else err).encode("utf-8"))
         close = None
         if args.push_ci:
             if job["conclusion"] == "success":
@@ -315,7 +328,7 @@ def main():
             failed = [line.split("\t")[-1] for line in out.splitlines()
                       if re.search(r"FAILED|panicked at|error(\[|:)|##\[error\]", line)]
             print("\n".join("  " + line[:300] for line in failed[:60]))
-    git("push", "--no-verify", f"git@github.com:{REPO}.git", f":refs/heads/{branch}")
+    git("push", "--no-verify", "origin", f":refs/heads/{branch}")
     if len(verdicts) < expected:
         print(f"RESULT NOT CARRIED OUT: GitHub reported {len(verdicts)} of {expected} jobs")
     if len(verdicts) < expected or "NOT CARRIED OUT" in verdicts:
