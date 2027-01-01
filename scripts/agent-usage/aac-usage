@@ -2446,7 +2446,7 @@ def _install_phase(home, explicit, may_write):
         if how != "create" and not os.path.isfile(path):
             continue
         linked = _is_link_path(path) or _has_linked_ancestor(path, home)
-        entries.append({"listed": path, "kind": kind, "linked": linked, "dest": path.resolve(),
+        entries.append({"listed": path, "kind": kind, "linked": linked, "dest": Path(os.path.realpath(path)),
                         "found": how == "there"})
         report.append(("target", entries[-1], ""))
     by_dest = {}
@@ -2460,7 +2460,7 @@ def _install_phase(home, explicit, may_write):
         dest = group["names"][0]
         try:
             group["meta"], group["data"] = rule_snapshot(dest)
-        except (OSError, ValueError) as error:
+        except (OSError, ValueError, RuntimeError) as error:
             group["error"] = _error_text(error)
     merged = []
     by_inode = {}

@@ -770,6 +770,15 @@ class TestRulePlaces(CliCase):
         self.assertIn("error     %s (" % LIB["_listed_text"](self.home / ".codex/AGENTS.md"), out)
         self.assertEqual((mine.read_bytes(), theirs.read_bytes()), (b"# Mine\n", b"# Theirs\n"))
 
+    def test_a_place_aac_names_that_links_to_itself_is_an_error_line(self):
+        mine = self.write(".claude/CLAUDE.md", b"# Mine\n")
+        (self.home / ".codex").mkdir()
+        loop = self.home / ".codex/AGENTS.md"
+        loop.symlink_to(loop)
+        out = self.cli(refuse=True)
+        self.assertIn("error     %s (" % LIB["_listed_text"](loop), out)
+        self.assertEqual(mine.read_bytes(), b"# Mine\n")
+
     def test_an_old_section_in_each_new_place_is_named(self):
         places = (".codex/AGENTS.override.md", ".gemini/config/GEMINI.md", ".codex-t3/work/AGENTS.override.md",
                   ".t3/userdata/providers/antigravity/one/config/GEMINI.md")
