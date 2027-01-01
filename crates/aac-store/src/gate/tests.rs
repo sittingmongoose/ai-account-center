@@ -778,10 +778,18 @@ enum Seen {
 
 fn close_at_ask(writer: &Writer, nth: usize) -> bool {
     let (root, engine) = prepared(writer);
-    let already: Vec<Json> = engine.status().unwrap()["findings"]
-        .as_array()
-        .cloned()
-        .unwrap_or_default();
+    drop(engine);
+    let already: Vec<Json> = {
+        let looked = open(root.path());
+        let findings = looked.status().unwrap()["findings"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        drop(looked);
+        findings
+    };
+    drop(root);
+    let (root, engine) = prepared(writer);
     let (saw, seen) = mpsc::channel();
     let (go_on, wait) = mpsc::channel();
     let asked = saw.clone();
