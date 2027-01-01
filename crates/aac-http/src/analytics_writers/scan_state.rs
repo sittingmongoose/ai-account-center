@@ -1469,7 +1469,7 @@ impl Checkpoint {
         })
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "linux"))]
     pub fn note_settled(&mut self, settled: &HashMap<String, u64>) {
         merge_settled_before(&mut self.settled_before, settled);
     }

@@ -96,7 +96,7 @@ pub(super) struct SignIn {
 }
 
 impl SignIn {
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "linux"))]
     pub(super) fn on_this_computer(name: &str, ccs: &Path) -> Self {
         Self {
             name: name.to_owned(),

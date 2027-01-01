@@ -226,7 +226,7 @@ fn signature_homes_checked(
         dirs.push((name, path));
     }
     dirs.sort_by(|a, b| a.0.cmp(&b.0));
-    let mut candidates = dirs.len();
+    let candidates = dirs.len();
     let mut looked = 0usize;
     let mut found: Vec<(PathBuf, bool, bool)> = Vec::new();
     let mut cut = false;
@@ -285,7 +285,6 @@ fn signature_homes_checked(
                 if fsx::is_avoided_entry(&child) || !enterable(&child, home) {
                     continue;
                 }
-                candidates += 1;
                 looked += 1;
                 match signature_of(&child) {
                     Ok((codex_home, claude_home)) => found.push((child, codex_home, claude_home)),

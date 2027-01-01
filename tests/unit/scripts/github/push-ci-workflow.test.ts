@@ -1335,6 +1335,8 @@ describe('push ci workflow coverage', () => {
       'cargo test --locked -p aac-http --lib --no-fail-fast -- lifecycle_jobs signin_callbacks',
       ...appUpdates,
       'cargo test --locked --manifest-path native/aac-usage/Cargo.toml --no-fail-fast',
+      'cargo clippy --locked -p aac-http --all-targets -- -D warnings',
+      'cargo clippy --locked --manifest-path native/aac-usage/Cargo.toml --all-targets -- -D warnings',
     ]);
   });
 
@@ -1744,6 +1746,8 @@ describe('the commands each job runs', () => {
       'cargo test --locked -p aac-http --lib --no-fail-fast -- lifecycle_jobs signin_callbacks',
       ...appUpdates,
       `${scanner} --no-fail-fast`,
+      'cargo clippy --locked -p aac-http --all-targets -- -D warnings',
+      `cargo clippy --locked --manifest-path native/aac-usage/Cargo.toml --all-targets -- -D warnings`,
     ],
   };
 
