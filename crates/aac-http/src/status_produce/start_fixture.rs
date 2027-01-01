@@ -97,11 +97,7 @@ impl Dashboard {
     }
 
     pub(crate) async fn publishes_settle(&self) {
-        wait_until(|| {
-            !self.produce.publish_running.load(Ordering::Acquire)
-                && !self.produce.publish_requested.load(Ordering::Acquire)
-        })
-        .await;
+        wait_until(|| self.produce.publish_turns.idle()).await;
     }
 
     pub(crate) fn publishes(&self) -> u64 {
