@@ -658,20 +658,117 @@ class TestRulePlaces(CliCase):
         self.assertIn("%-9s %s (a link that leads nowhere)" % ("skip", LIB["_listed_text"](loop)), out)
         self.assertTrue(other.read_bytes().decode().startswith(OPENING))
 
+    def assert_a_line_and_the_others_written(self, out, line):
+        self.assertIn(line, out)
+        self.assertTrue((self.home / ".claude/CLAUDE.md").read_bytes().decode().startswith(OPENING), out)
+        self.assertTrue((self.home / ".gemini-t3-other/GEMINI.md").read_bytes().decode().startswith(OPENING), out)
+
+    @contextlib.contextmanager
+    def a_home_of_its_own(self):
+        kept_home, kept_env = self.home, self.env
+        with tempfile.TemporaryDirectory() as folder:
+            self.home = Path(folder).resolve()
+            self.env = {**kept_env, "HOME": str(self.home), "USERPROFILE": str(self.home)}
+            try:
+                yield
+            finally:
+                self.home, self.env = kept_home, kept_env
+
+    def others(self):
+        self.write(".claude/CLAUDE.md", b"# Mine\n")
+        self.write(".gemini-t3-other/GEMINI.md", b"# Mine\n")
+
+    def skip_line(self, path, reason):
+        return "%-9s %s (%s" % ("skip", LIB["_listed_text"](path), reason)
+
     @unittest.skipUnless(os.name == "posix" and os.geteuid() != 0, "an unreadable folder is a POSIX permission check")
     def test_an_unreadable_folder_is_a_line_not_an_error(self):
-        folder = self.home / ".gemini-t3/work"
-        (folder / "deep").mkdir(parents=True)
-        (folder / "deep/GEMINI.md").write_bytes(b"# Mine\n")
-        os.chmod(folder, 0)
-        try:
-            other = self.write(".claude-t3-other/CLAUDE.md", b"# Mine\n")
-            out = self.cli()
-        finally:
-            os.chmod(folder, 0o700)
-        self.assertIn("%-9s %s (cannot be read:" % ("skip", LIB["_listed_text"](folder)), out)
-        self.assertEqual((folder / "deep/GEMINI.md").read_bytes(), b"# Mine\n")
-        self.assertTrue(other.read_bytes().decode().startswith(OPENING))
+        cases = {
+            ".gemini-t3/work/deep/GEMINI.md": ".gemini-t3/work",
+            ".codex-t3/work/deep/AGENTS.md": ".codex-t3/work/deep",
+            ".codex-t3/AGENTS.override.md": ".codex-t3",
+            ".t3/userdata/providers/antigravity/one/config/GEMINI.md": ".t3/userdata/providers/antigravity/one/config",
+            ".t3/userdata/providers/antigravity/two/config/GEMINI.md": ".t3/userdata",
+            ".gemini/config/GEMINI.md": ".gemini/config",
+        }
+        for rel, closed in cases.items():
+            for mode in (0, 0o400):
+                with self.subTest(closed=closed, mode=oct(mode)), self.a_home_of_its_own():
+                    self.others()
+                    kept = self.write(rel, b"# Keep\n")
+                    folder = self.home / closed
+                    os.chmod(folder, mode)
+                    try:
+                        out = self.cli()
+                    finally:
+                        os.chmod(folder, 0o700)
+                    self.assert_a_line_and_the_others_written(out, self.skip_line(folder, "cannot be read:"))
+                    self.assertEqual(out.count("cannot be read:"), 1, out)
+                    self.assertEqual(kept.read_bytes(), b"# Keep\n")
+
+    def test_a_found_place_aac_cannot_write_stops_no_other_place(self):
+        def linked_folder(home):
+            theirs = self.write("elsewhere/skills/AGENTS.md", b"# Theirs\n")
+            (home / ".codex-t3/one").mkdir(parents=True)
+            (home / ".codex-t3/one/skills").symlink_to(theirs.parent, target_is_directory=True)
+            return theirs, home / ".codex-t3/one/skills/AGENTS.md", "%s is a link;"
+
+        def folder_that_leads_up(home):
+            theirs = self.write("project/CLAUDE.md", b"# Theirs\n")
+            (home / ".claude-t3").mkdir()
+            (home / ".claude-t3/up").symlink_to(home, target_is_directory=True)
+            return theirs, home / ".claude-t3/up/project/CLAUDE.md", "%s is a link;"
+
+        def second_name(home):
+            theirs = self.write("elsewhere/AGENTS.md", b"# Theirs\n")
+            (home / ".codex-t3/one").mkdir(parents=True)
+            os.link(theirs, home / ".codex-t3/one/AGENTS.md")
+            return theirs, home / ".codex-t3/one/AGENTS.md", "%s has an unaccounted hard link;"
+
+        def no_text(home):
+            theirs = self.write(".codex-t3/one/AGENTS.md", b"\xff\xfe# Theirs\n")
+            return theirs, theirs, ""
+
+        def unreadable_file(home):
+            theirs = self.write(".codex-t3/one/AGENTS.md", b"# Theirs\n")
+            os.chmod(theirs, 0)
+            return theirs, theirs, ""
+
+        cases = [linked_folder, folder_that_leads_up, second_name, no_text]
+        if os.name == "posix" and os.geteuid() != 0:
+            cases.append(unreadable_file)
+        for case in cases:
+            with self.subTest(case=case.__name__), self.a_home_of_its_own():
+                self.others()
+                theirs, place, reason = case(self.home)
+                kept = theirs.lstat()
+                out = self.cli()
+                if "%s" in reason:
+                    reason %= LIB["_listed_text"](place)
+                self.assert_a_line_and_the_others_written(out, self.skip_line(place, reason))
+                seen = theirs.lstat()
+                self.assertEqual((seen.st_ino, seen.st_size, seen.st_mtime_ns),
+                                 (kept.st_ino, kept.st_size, kept.st_mtime_ns))
+
+    def test_a_linked_folder_without_a_rule_file_is_no_line(self):
+        self.others()
+        (self.home / "elsewhere/skills").mkdir(parents=True)
+        (self.home / ".codex-t3/one").mkdir(parents=True)
+        (self.home / ".codex-t3/one/skills").symlink_to(self.home / "elsewhere/skills", target_is_directory=True)
+        (self.home / ".codex-t3/one/gone").symlink_to(self.home / "nowhere")
+        (self.home / ".codex-t3/one/again").symlink_to(self.home / ".codex-t3/one", target_is_directory=True)
+        out = self.cli()
+        self.assert_a_line_and_the_others_written(out, "updated")
+        self.assertNotIn(".codex-t3/one/", out)
+
+    def test_a_place_aac_names_that_is_a_link_still_stops_everything(self):
+        theirs = self.write("elsewhere/AGENTS.md", b"# Theirs\n")
+        mine = self.write(".claude/CLAUDE.md", b"# Mine\n")
+        (self.home / ".codex").mkdir()
+        (self.home / ".codex/AGENTS.md").symlink_to(theirs)
+        out = self.cli(refuse=True)
+        self.assertIn("error     %s (" % LIB["_listed_text"](self.home / ".codex/AGENTS.md"), out)
+        self.assertEqual((mine.read_bytes(), theirs.read_bytes()), (b"# Mine\n", b"# Theirs\n"))
 
     def test_an_old_section_in_each_new_place_is_named(self):
         places = (".codex/AGENTS.override.md", ".gemini/config/GEMINI.md", ".codex-t3/work/AGENTS.override.md",

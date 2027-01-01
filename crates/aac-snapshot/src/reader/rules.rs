@@ -3259,12 +3259,14 @@ struct Entry {
     listed: PathBuf,
     kind: String,
     linked: bool,
+    found: bool,
     dest: PathBuf,
     group: usize,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 struct Target {
+    found: bool,
     names: Vec<PathBuf>,
     direct_names: Vec<PathBuf>,
     meta: Option<Pin>,
@@ -3275,6 +3277,13 @@ struct Target {
     error: Option<String>,
     body: Option<String>,
     new: Option<String>,
+}
+
+impl Target {
+    fn keep_out(&mut self, reason: String) {
+        self.status = if self.found { "skip" } else { "error" }.to_string();
+        self.error = Some(reason);
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -3791,7 +3800,7 @@ fn mail_folders_for(explicit: Option<&Path>) -> Vec<PathBuf> {
 
 const RULE_DEAD_LINK: &str = "(a link that leads nowhere)";
 
-type RuleTarget = (String, PathBuf, String, bool);
+type RuleTarget = (String, PathBuf, String, &'static str);
 type RuleTrouble = (PathBuf, String);
 
 const RULE_KIND_CLAUDE: &str = "claude";
@@ -3850,84 +3859,82 @@ fn place_name_matches(pattern: &str, name: &str) -> bool {
     }
 }
 
+fn add_trouble(troubles: &mut Vec<RuleTrouble>, path: &Path, extra: String) {
+    if !troubles.iter().any(|(held, _)| held == path) {
+        troubles.push((path.to_path_buf(), extra));
+    }
+}
+
+fn rule_place_kind(path: &Path, troubles: &mut Vec<RuleTrouble>) -> Option<std::fs::FileType> {
+    match std::fs::metadata(path) {
+        Ok(meta) => Some(meta.file_type()),
+        Err(error) => {
+            if error.kind() == std::io::ErrorKind::PermissionDenied
+                && !is_link_path(path)
+                && let Some(folder) = path.parent()
+            {
+                add_trouble(
+                    troubles,
+                    folder,
+                    format!("(cannot be read: {})", io_string(error)),
+                );
+            }
+            None
+        }
+    }
+}
+
 fn rule_places_under(
     folder: &Path,
     place: &str,
     found: &mut Vec<PathBuf>,
     troubles: &mut Vec<RuleTrouble>,
-) -> Result<(), String> {
+) {
     let (head, tail) = place.split_once('/').unwrap_or((place, ""));
-    if head.contains('*') {
-        if !folder.is_dir() {
-            return Ok(());
-        }
-        let children = match read_sorted(folder) {
-            Ok(children) => children,
+    let paths = if head.contains('*') {
+        match read_sorted(folder) {
+            Ok(children) => children
+                .into_iter()
+                .filter(|child| {
+                    child
+                        .file_name()
+                        .is_some_and(|name| place_name_matches(head, &name.to_string_lossy()))
+                })
+                .collect(),
             Err(error) => {
-                troubles.push((folder.to_path_buf(), format!("(cannot be read: {error})")));
-                return Ok(());
+                add_trouble(troubles, folder, format!("(cannot be read: {error})"));
+                return;
             }
-        };
-        for child in children {
-            let name = child
-                .file_name()
-                .map(|name| name.to_string_lossy().to_string())
-                .unwrap_or_default();
-            if !child.is_dir() || !place_name_matches(head, &name) {
-                continue;
-            }
-            if tail.is_empty() {
-                if child.is_file() {
-                    found.push(child);
-                } else if is_link_path(&child) && !child.exists() {
-                    troubles.push((child, RULE_DEAD_LINK.to_string()));
-                }
-            } else {
-                rule_places_under(&child, tail, found, troubles)?;
-            }
-        }
-        return Ok(());
-    }
-    let path = folder.join(head);
-    if tail.is_empty() {
-        if path.is_file() {
-            found.push(path);
-        } else if is_link_path(&path) && !path.exists() {
-            troubles.push((path, RULE_DEAD_LINK.to_string()));
         }
     } else {
-        rule_places_under(&path, tail, found, troubles)?;
+        vec![folder.join(head)]
+    };
+    for path in paths {
+        let kind = rule_place_kind(&path, troubles);
+        if !tail.is_empty() {
+            if kind.is_some_and(|kind| kind.is_dir()) {
+                rule_places_under(&path, tail, found, troubles);
+            }
+        } else if kind.is_some_and(|kind| kind.is_file()) {
+            found.push(path);
+        } else if kind.is_none() && is_link_path(&path) {
+            add_trouble(troubles, &path, RULE_DEAD_LINK.to_string());
+        }
     }
-    Ok(())
 }
 
-fn rule_place_paths(
-    home: &Path,
-    place: &str,
-    listed: bool,
-    troubles: &mut Vec<RuleTrouble>,
-) -> Result<Vec<PathBuf>, String> {
-    if place.contains('*') {
-        let mut found = Vec::new();
-        rule_places_under(home, place, &mut found, troubles)?;
-        return Ok(found);
-    }
-    let path = home.join(place);
-    if listed || path.is_file() {
-        return Ok(vec![path]);
-    }
-    if is_link_path(&path) && !path.exists() {
-        troubles.push((path, RULE_DEAD_LINK.to_string()));
-    }
-    Ok(Vec::new())
-}
-
-fn rules_targets(home: &Path) -> Result<(Vec<RuleTarget>, Vec<RuleTrouble>), String> {
+fn rules_targets(home: &Path) -> (Vec<RuleTarget>, Vec<RuleTrouble>) {
     let mut targets: Vec<RuleTarget> = Vec::new();
     let mut troubles: Vec<RuleTrouble> = Vec::new();
     let mut seen: Vec<String> = Vec::new();
     for (place, kind, how) in RULE_PLACES {
-        for path in rule_place_paths(home, place, how != "there", &mut troubles)? {
+        let mut paths = Vec::new();
+        if how == "there" {
+            rule_places_under(home, place, &mut paths, &mut troubles);
+        } else {
+            paths.push(home.join(place));
+        }
+        for path in paths {
             let text = path_text(&path);
             if seen.contains(&text) {
                 continue;
@@ -3942,10 +3949,10 @@ fn rules_targets(home: &Path) -> Result<(Vec<RuleTarget>, Vec<RuleTrouble>), Str
                         .map(|part| part.as_os_str().to_string_lossy().to_string())
                 })
                 .unwrap_or_default();
-            targets.push((root, path, kind.to_string(), how == "create"));
+            targets.push((root, path, kind.to_string(), how));
         }
     }
-    Ok((targets, troubles))
+    (targets, troubles)
 }
 
 fn enrollment(home: &Path) -> Result<Option<Pin>, String> {
@@ -3987,7 +3994,7 @@ fn install_phase(
     let mut report: Vec<ReportRow> = Vec::new();
     let mut entries: Vec<Entry> = Vec::new();
     let mut report_entries: Vec<Option<usize>> = Vec::new();
-    let (targets, troubles) = rules_targets(home)?;
+    let (targets, troubles) = rules_targets(home);
     for (folder, extra) in troubles {
         report.push(ReportRow {
             skip: Some((folder, extra)),
@@ -3995,7 +4002,7 @@ fn install_phase(
         });
         report_entries.push(None);
     }
-    for (root, path, kind, create) in targets {
+    for (root, path, kind, how) in targets {
         if !home.join(&root).is_dir() {
             report.push(ReportRow {
                 skip: Some((path, format!("(no {root} here)"))),
@@ -4012,7 +4019,7 @@ fn install_phase(
             report_entries.push(None);
             continue;
         }
-        if !create && !path.is_file() {
+        if how != "create" && !path.is_file() {
             continue;
         }
         let linked = is_link_path(&path) || has_linked_ancestor(&path, home);
@@ -4026,6 +4033,7 @@ fn install_phase(
             listed: path,
             kind,
             linked,
+            found: how == "there",
             group: usize::MAX,
         });
     }
@@ -4046,6 +4054,7 @@ fn install_phase(
             }
             None => {
                 groups.push(Target {
+                    found: false,
                     names: vec![entry.dest.clone()],
                     direct_names: Vec::new(),
                     meta: None,
@@ -4111,27 +4120,37 @@ fn install_phase(
             .collect();
         sort_paths_str(&mut direct_names);
         target.direct_names = direct_names;
+        target.found = members
+            .iter()
+            .filter_map(|member| entries.get(*member))
+            .all(|entry| entry.found);
         for member in &members {
             if let Some(entry) = entries.get_mut(*member) {
                 entry.group = index;
             }
         }
-        if target.error.is_some() {
-            target.status = "error".to_string();
+        if let Some(error) = target.error.take() {
+            target.keep_out(error);
             continue;
         }
         if target.direct_names.is_empty() {
-            target.status = "error".to_string();
             let listed = members
                 .first()
                 .and_then(|member| entries.get(*member))
                 .map(|entry| entry.listed.clone())
                 .unwrap_or_default();
-            target.error = Some(format!(
+            target.keep_out(format!(
                 "{} is a link; edit by hand or paste `aac-usage rules`",
                 path_text(&listed)
             ));
             continue;
+        }
+        match target.data.as_deref().map(checked_text).transpose() {
+            Ok(text) => target.old = text,
+            Err(error) => {
+                target.keep_out(error);
+                continue;
+            }
         }
         let outcome = (|| -> Result<(), String> {
             let mut bodies: Vec<String> = Vec::new();
@@ -4155,7 +4174,7 @@ fn install_phase(
                 format!("Account history disagrees at {first_name}"),
             )?;
             target.body = bodies.into_iter().next();
-            let Some(data) = target.data.clone() else {
+            let Some(text_value) = target.old.clone() else {
                 if enrolled.is_some() {
                     target.status = "routed".to_string();
                     target.note = ROUTED_NOTE.to_string();
@@ -4164,8 +4183,6 @@ fn install_phase(
                 }
                 return Ok(());
             };
-            let text_value = checked_text(&data)?;
-            target.old = Some(text_value.clone());
             if let Some((status, note)) = route_status(&text_value, enrolled.is_some())? {
                 target.status = status;
                 target.note = note;
@@ -4240,21 +4257,21 @@ fn install_rows(plan: &mut Plan, history: &History) -> Vec<Row> {
         if target.status != "direct" {
             continue;
         }
+        let first_name = target
+            .names
+            .first()
+            .map(|name| path_text(name))
+            .unwrap_or_default();
+        if target
+            .meta
+            .is_some_and(|pin| usize::try_from(pin.2).unwrap_or(0) != target.direct_names.len())
+        {
+            target.keep_out(format!(
+                "{first_name} has an unaccounted hard link; edit by hand or paste `aac-usage rules`"
+            ));
+            continue;
+        }
         let outcome = (|| -> Result<(), String> {
-            let first_name = target
-                .names
-                .first()
-                .map(|name| path_text(name))
-                .unwrap_or_default();
-            require(
-                target.meta.is_none()
-                    || target.meta.is_some_and(|pin| {
-                        usize::try_from(pin.2).unwrap_or(0) == target.direct_names.len()
-                    }),
-                format!(
-                    "{first_name} has an unaccounted hard link; edit by hand or paste `aac-usage rules`"
-                ),
-            )?;
             let body = target.body.clone().unwrap_or_default();
             let old = target.old.clone();
             let mut outputs: Vec<String> = Vec::new();
@@ -4316,9 +4333,10 @@ fn print_install(plan: &Plan, applied: bool, blocked_note: &str) -> Vec<String> 
                     group.note
                 ));
             }
-            "error" => {
+            "skip" | "error" => {
                 lines.push(format!(
-                    "error     {} ({})",
+                    "{:<9} {} ({})",
+                    group.status,
                     path_text(&entry.listed),
                     group.error.clone().unwrap_or_default()
                 ));
