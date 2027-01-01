@@ -1726,7 +1726,9 @@ describe('the commands each job runs', () => {
       `cargo test --locked -p aac-store ${testPrograms} --no-fail-fast`,
     ],
     'windows-agent-tests': [
-      ...appUpdates,
+      'cargo test --locked -p aac-agent --lib --no-fail-fast',
+      'cargo test --locked -p aac-agent --test launch_exec --no-fail-fast',
+      'cargo test --locked -p aac-agent --test apps_update --features parity-fixtures --no-fail-fast',
       'cargo test --locked -p aac-files -p aac-store --doc --no-fail-fast',
       'cargo test --locked -p aac-snapshot --no-fail-fast',
     ],
