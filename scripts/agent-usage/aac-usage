@@ -2175,6 +2175,8 @@ def cmd_machines(args):
     if generated is None or (now - generated).total_seconds() > stale_after:
         print("WARNING: machines.json was written %s ago; AI Account Center has stopped reading the machines, "
               "so every number below is old." % (span((now - generated).total_seconds()) if generated else "at an unknown time"))
+    for problem in doc.get("problems") or []:
+        print("WARNING: %s" % problem)
     print("Machines (read about every %ss; snapshot %s)" % (doc.get("readEverySeconds") or "?", clock(doc.get("generatedAt"), now)))
     for row in rows:
         cpu, memory, disk = row.get("cpu") or {}, row.get("memory"), row.get("disk")

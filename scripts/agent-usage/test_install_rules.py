@@ -1,4 +1,5 @@
 import contextlib
+import datetime
 import hashlib
 import io
 import json
@@ -978,6 +979,29 @@ class TestWindows(CliCase):
                 if descriptor.value:
                     k32.LocalFree(descriptor)
                 k32.CloseHandle(handle)
+
+    def test_machines_prints_the_documents_own_problems_in_the_words_of_the_markdown(self):
+        folder = self.home / "machines-problems"
+        shutil.rmtree(folder, ignore_errors=True)
+        folder.mkdir(parents=True)
+        problem = "Entry 2 of the fleet file has no usable name; it is not listed."
+        stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+        (folder / "machines.json").write_text(json.dumps({
+            "version": 1,
+            "generatedAt": stamp,
+            "readEverySeconds": 60,
+            "staleAfterSeconds": 300,
+            "problems": [problem],
+            "machines": [{"id": "home", "label": "Home", "readAt": None, "stale": True,
+                          "cpu": {"cores": 8}, "problems": []}],
+        }), encoding="utf-8")
+        before = exact_tree(folder)
+        stream = io.StringIO()
+        with contextlib.redirect_stdout(stream):
+            LIB["cmd_machines"](SimpleNamespace(dir=str(folder), json=False, machine=None))
+        out = stream.getvalue()
+        self.assertIn("WARNING: " + problem, out)
+        self.assertEqual(exact_tree(folder), before, "aac-usage machines wrote nothing")
 
     def test_duplicate_receipt_search_uses_newest_active(self):
         history = SimpleNamespace(active=[("same", [["/a", "old", "older"]]),
