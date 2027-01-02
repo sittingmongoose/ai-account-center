@@ -42,7 +42,7 @@ export function dashboard({ rich = false, loginsStep3 = false, antigravityComput
 		updatedAt: at(-1),
 		loginsStep3,
 		accounts,
-		providers: ['claude', 'codex', 'antigravity', 'cursor', 'muse', 'kimi-code', 'qwen', 'zai', 'opencode-go', 'mistral'].map((id) => provider(id, count(id))),
+		providers: ['claude', 'codex', 'antigravity', 'cursor', 'muse', 'kimi-code', 'qwen', 'zai', 'opencode-go', 'mistral', 'nexus'].map((id) => provider(id, count(id))),
 		settings: { refreshIntervalSeconds: 60, hiddenProviders: [], hiddenAccountIds: rich ? ['cursor:c2'] : [], trayHiddenProviders: [], trayHiddenAccountIds: [] },
 	};
 }

@@ -53,6 +53,7 @@ pub(super) fn kinds(provider: &str) -> &'static [&'static str] {
         "zai" => &["zai-credential"],
         "opencode-go" => &["opencode-go-credential"],
         "mistral" => &["mistral-credential"],
+        "nexus" => &["nexus-account", "nexus-credential"],
         _ => &[],
     }
 }
@@ -273,6 +274,7 @@ pub(super) fn sample(v: &Value, provider: &str, platform: &str, now: i64) -> Opt
         "opencode-go" => "OpenCode Go",
         "opencode-wallet" => "OpenCode",
         "mistral" => "Mistral",
+        "nexus" => "Nexus",
         _ => return None,
     };
     let host = match platform {
@@ -903,12 +905,29 @@ pub(crate) async fn execute(request: &Value, adapter: &mut impl Adapter, now: i6
         );
     };
     let result = adapter.collect(private, &context).await;
+    let same_after = |p: &Value, q: &Value| {
+        same(p, q)
+            || (provider == "nexus"
+                && p["locator"] == q["locator"]
+                && p["revision"] == q["revision"]
+                && matches!(
+                    (
+                        p["identity"]["kind"].as_str(),
+                        q["identity"]["kind"].as_str()
+                    ),
+                    (Some("nexus-account"), Some("nexus-credential"))
+                        | (Some("nexus-credential"), Some("nexus-account"))
+                ))
+    };
     let mut out = match adapter.inventory(&context) {
         Err(()) => unverified(&result),
         Ok(after) => {
             if after["failed"] == true {
                 unverified(&result)
-            } else if rows(&after, provider).iter().any(|(p, _)| same(p, public)) {
+            } else if rows(&after, provider)
+                .iter()
+                .any(|(p, _)| same_after(p, public))
+            {
                 finish(&result, public, provider, context.platform, now)
             } else if unread(&after, &public["selectors"], context.platform) {
                 unverified(&result)

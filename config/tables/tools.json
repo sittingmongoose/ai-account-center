@@ -47,7 +47,7 @@
     "grok": "grok"
   },
   "toolBuckets": {
-    "grok": { "label": "Grok Build", "order": 10 }
+    "grok": { "label": "Grok Build", "order": 11 }
   },
   "appInventory": [
     "antigravity-cli",

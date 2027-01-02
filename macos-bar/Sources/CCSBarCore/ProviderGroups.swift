@@ -50,7 +50,7 @@ enum ProviderGroupBuilder {
   static func build(shown: [DashboardAccount]) -> [ProviderGroup] {
     let grouped = Dictionary(grouping: shown, by: \.provider)
     let preferredOrder = [
-      "claude", "codex", "antigravity", "cursor", "muse", "kimi-code", "qwen", "zai", "opencode-go", "mistral",
+      "claude", "codex", "antigravity", "cursor", "muse", "kimi-code", "qwen", "zai", "opencode-go", "mistral", "nexus",
     ]
     var providers = preferredOrder.filter { grouped[$0] != nil }
     for account in shown where !providers.contains(account.provider) {
@@ -89,7 +89,7 @@ enum ProviderGroupBuilder {
     }
   }
 
-  static let perAccountProviders: Set<String> = ["opencode-go", "mistral"]
+  static let perAccountProviders: Set<String> = ["opencode-go", "mistral", "nexus"]
 
   private static func group(
     id: String, provider: String, accounts: [DashboardAccount], representative: DashboardAccount
@@ -136,6 +136,7 @@ enum ProviderGroupBuilder {
     case "zai": return "Z.ai Coding Plan"
     case "opencode-go": return "OpenCode Go"
     case "mistral": return "Mistral Vibe"
+    case "nexus": return "Nexus"
     default: return fallback
     }
   }

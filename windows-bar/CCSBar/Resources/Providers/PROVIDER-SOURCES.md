@@ -107,3 +107,14 @@ Mistral and the Mistral M are Mistral AI trademarks. Official site favicon artwo
 
 - Source: https://mistral.ai/favicon.svg (mistral.ai site favicon, pixel M, fetched 2026-11-28)
 - `mistral.png` SHA-256 `c760d6c741443c5194fd9f90a360e2e5ae0b40b1b826863fc6759dab00ac0189`
+
+## nexus
+
+Official Fireworks AI Ember mark (#280016) on light surfaces, official Fireworks AI White mark (#FFFFFF) on dark surfaces.
+
+Fireworks AI and Fireworks Nexus are Fireworks AI trademarks. Official brand-v2 lockup artwork from docs.fireworks.ai/nexus/plans, unmodified; symbol cropped from the lockup with wordmark paths outside the crop dropped, rendered to PNG.
+
+- Source: https://mintcdn.com/fireworksai/2WsCTZ_nnr7BBD_a/brand-v2/logos/Fireworks_Logo_Lockup_Core_White_RGB.svg (dark-surface lockup, fetched 2027-01-02)
+- Source: https://mintcdn.com/fireworksai/2WsCTZ_nnr7BBD_a/brand-v2/logos/Fireworks_Logo_Lockup_Core_Ember_RGB.svg (light-surface lockup, fetched 2027-01-02)
+- `nexus.png` SHA-256 `09ef72ae79df7c6b12bbfdd8ecfbc1ef4fa6f6b6e5d446f4f6096ee2f4a96aaa`
+- `nexus-light.png` SHA-256 `31ca73c2ac6762596db26fc14dae489f2bdc3ddf5655587707b55ecff0e6139e`

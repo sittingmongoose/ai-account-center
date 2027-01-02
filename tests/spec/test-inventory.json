@@ -497,6 +497,12 @@
       "behaviourTest": "uncovered"
     },
     {
+      "file": "crates/aac-agent/tests/nexus_quota.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
       "file": "crates/aac-agent/tests/scan_memory.rs",
       "kind": "internal",
       "evidence": [],

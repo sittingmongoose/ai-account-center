@@ -21,7 +21,7 @@ pub fn is_provider(id: &str) -> bool {
     providers().any(|provider| provider == id)
 }
 
-pub const KEY_PROVIDERS: &[&str] = &["kimi-code", "zai", "opencode-go", "mistral"];
+pub const KEY_PROVIDERS: &[&str] = &["kimi-code", "zai", "opencode-go", "mistral", "nexus"];
 
 pub fn web_session_surface(provider: &str) -> Option<&'static str> {
     match provider {

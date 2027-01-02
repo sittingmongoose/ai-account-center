@@ -156,7 +156,7 @@ under the dashboard provider that served each call (`toolProviders` in
 `config/tables/tools.json`): Claude Code, Codex, Muse Code, Antigravity, Cursor, and
 Mistral Vibe (`vibe` -> `mistral`) map to their own provider, OMP and zcode record a
 route per call (Qwen, Z.ai, Kimi Code, OpenCode Go, Cursor, Muse Code, Antigravity,
-Mistral Vibe), and a route no provider claims is `other`. Every model with usage
+Mistral Vibe, Nexus), and a route no provider claims is `other`. Every model with usage
 is published. Ubuntu logs are parsed in bounded worker
 scans with per-file checkpoints (each log is read from where the last pass
 stopped; a truncated, rotated or rewritten log is read again from its start).

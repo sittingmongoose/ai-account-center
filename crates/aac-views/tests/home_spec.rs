@@ -642,6 +642,114 @@ fn mistral_card_shows_vibe_meter_and_api_spend_side_line() -> Result<(), String>
 }
 
 #[test]
+fn nexus_cards_render_healthy_at_limit_and_unavailable_states() -> Result<(), String> {
+    let text = std::fs::read_to_string(spec_dir().join("cases.json")).map_err(|e| e.to_string())?;
+    let table: Table = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+    let mut case = table
+        .cases
+        .into_iter()
+        .find(|c| c.name == "cursor-plans#1")
+        .ok_or("cursor-plans#1 is missing")?;
+    let accounts = case.dashboard["accounts"]
+        .as_array_mut()
+        .ok_or("accounts")?;
+    let template = accounts[0].clone();
+    let reset = template["windows"][0]["resetAt"].clone();
+
+    let mut healthy = template.clone();
+    healthy["id"] = "nexus:acct:11111111".into();
+    healthy["provider"] = "nexus".into();
+    healthy["providerLabel"] = "Nexus".into();
+    healthy["label"] = "Home".into();
+    healthy["email"] = "home@example.test".into();
+    healthy["plan"] = "pro".into();
+    healthy["status"] = "ok".into();
+    healthy["windows"] = serde_json::json!([
+        {
+            "key": "5h",
+            "label": "5 hours",
+            "kind": "rate_limit",
+            "usedPercent": 12.5,
+            "remainingPercent": 87.5,
+            "resetAt": reset,
+            "windowMinutes": 300.0
+        },
+        {
+            "key": "monthly",
+            "label": "Monthly",
+            "kind": "rate_limit",
+            "usedPercent": 3.25,
+            "remainingPercent": 96.75,
+            "resetAt": reset,
+            "windowMinutes": null
+        }
+    ]);
+
+    let mut at_limit = healthy.clone();
+    at_limit["id"] = "nexus:acct:22222222".into();
+    at_limit["label"] = "Work".into();
+    at_limit["email"] = "work@example.test".into();
+    at_limit["windows"] = serde_json::json!([
+        {
+            "key": "5h",
+            "label": "5 hours",
+            "kind": "rate_limit",
+            "usedPercent": 100.0,
+            "remainingPercent": 0.0,
+            "resetAt": reset,
+            "windowMinutes": 300.0
+        },
+        {
+            "key": "monthly",
+            "label": "Monthly",
+            "kind": "rate_limit",
+            "usedPercent": 62.0,
+            "remainingPercent": 38.0,
+            "resetAt": reset,
+            "windowMinutes": null
+        }
+    ]);
+
+    let mut unavailable = healthy.clone();
+    unavailable["id"] = "nexus:acct:33333333".into();
+    unavailable["label"] = "Backup".into();
+    unavailable["email"] = serde_json::Value::Null;
+    unavailable["status"] = "unavailable".into();
+    unavailable["message"] = "Account usage is temporarily unavailable.".into();
+    unavailable["windows"] = serde_json::json!([]);
+
+    accounts.push(healthy);
+    accounts.push(at_limit);
+    accounts.push(unavailable);
+    case.presentation["order"]["nexus:acct:11111111"] = 1000_u64.into();
+    case.presentation["order"]["nexus:acct:22222222"] = 1001_u64.into();
+    case.presentation["order"]["nexus:acct:33333333"] = 1002_u64.into();
+
+    let view = serde_json::to_value(build(envelope_of(&case)?).map_err(|d| format!("{d:?}"))?)
+        .map_err(|e| e.to_string())?;
+    let cards: Vec<&serde_json::Value> = view["cards"]
+        .as_array()
+        .ok_or("cards")?
+        .iter()
+        .filter(|card| card["provider"] == "nexus")
+        .collect();
+    assert_eq!(cards.len(), 3, "{cards:?}");
+    assert_eq!(cards[0]["label"], "Nexus");
+    assert_eq!(cards[0]["plan"], "Pro");
+    assert_eq!(cards[0]["meters"][0]["label"], "5-hour");
+    assert_eq!(cards[0]["meters"][0]["valueText"], "12.5");
+    assert_eq!(cards[0]["meters"][1]["label"], "Monthly");
+    assert_eq!(cards[0]["meters"][1]["valueText"], "3.25");
+    assert_eq!(cards[1]["meters"][0]["valueText"], "100");
+    assert_eq!(cards[2]["meters"].as_array().map(Vec::len), Some(0));
+    assert_eq!(
+        cards[2]["note"],
+        "Account usage is temporarily unavailable."
+    );
+    Ok(())
+}
+
+#[test]
 fn the_memo_keeps_the_clock_independent_parts_once() -> Result<(), String> {
     let text = std::fs::read_to_string(spec_dir().join("cases.json")).map_err(|e| e.to_string())?;
     let table: Table = serde_json::from_str(&text).map_err(|e| e.to_string())?;

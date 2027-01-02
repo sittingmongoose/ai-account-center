@@ -87,6 +87,15 @@ Source: mistral.ai site favicon (https://mistral.ai/favicon.svg, the pixel M), f
 
 Mistral and the Mistral M are Mistral AI trademarks.
 
+## nexus
+
+Source: Fireworks AI brand-v2 lockup SVGs linked from https://docs.fireworks.ai/nexus/plans (Fireworks_Logo_Lockup_Core_White_RGB.svg for dark surfaces and Fireworks_Logo_Lockup_Core_Ember_RGB.svg for light surfaces), fetched 2027-01-02; symbol cropped from the lockup without recolouring, rendered to 256 px PNG.
+
+`provider-nexus.png` SHA-256: `09ef72ae79df7c6b12bbfdd8ecfbc1ef4fa6f6b6e5d446f4f6096ee2f4a96aaa`
+`provider-nexus-light.png` SHA-256: `31ca73c2ac6762596db26fc14dae489f2bdc3ddf5655587707b55ecff0e6139e`
+
+Fireworks AI and Fireworks Nexus are Fireworks AI trademarks.
+
 ## platform-apple
 
 Source: Simple Icons 16.33.0 apple.svg (https://cdn.jsdelivr.net/npm/simple-icons@16.33.0/icons/apple.svg), CC0-1.0. Shown as a template glyph tinted by the system.

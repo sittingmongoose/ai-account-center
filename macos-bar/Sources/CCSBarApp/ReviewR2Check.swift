@@ -123,6 +123,7 @@ enum ReviewR2Check {
     do { try AntigravityTrayCheck.run(check) } catch { failures.append("Antigravity view check error: \(error)") }
     do { try openCodeKeyRows(check) } catch { failures.append("OpenCode Go rows check error: \(error)") }
     do { try mistralAccountRows(check) } catch { failures.append("Mistral Vibe rows check error: \(error)") }
+    do { try nexusAccountRows(check) } catch { failures.append("Nexus rows check error: \(error)") }
     if failures.isEmpty { print("PASS native review row, tooltip and sign-out checks") }
     else { for failure in failures { print("FAIL \(failure)") } }
     exit(failures.isEmpty ? 0 : 1)
@@ -216,5 +217,59 @@ enum ReviewR2Check {
       && AlignmentProbe.frames["row|provider|mistral"] == nil
       && singleText.contains("first"),
       "one visible Mistral Vibe row keeps its account label: \(singleText)")
+  }
+
+  static func nexusAccountRows(_ check: (Bool, String) -> Void) throws {
+    let fixture = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+      .deletingLastPathComponent().appendingPathComponent("Tests/Fixtures/opencode-three-keys.json")
+    var object = try JSONSerialization.jsonObject(with: Data(contentsOf: fixture)) as! [String: Any]
+    let updatedAt = object["updatedAt"] as? String ?? "2026-12-31T00:00:00Z"
+    let accounts: [[String: Any]] = [
+      [
+        "id": "nexus:acct:home", "provider": "nexus", "providerLabel": "Nexus",
+        "label": "Home", "email": "home@example.com", "plan": "pro", "platform": "ubuntu",
+        "source": "Native quota", "status": "ok", "message": NSNull(), "sampledAt": updatedAt, "fetchedAt": updatedAt, "isActive": false,
+        "capabilities": ["claudePlatforms": []],
+        "windows": [
+          ["key": "5h", "label": "5 hours", "kind": "rate_limit", "usedPercent": 12.5, "remainingPercent": 87.5, "windowMinutes": 300.0, "resetAt": "2027-01-02T22:00:00Z", "status": "ok", "sampledAt": updatedAt],
+          ["key": "monthly", "label": "Monthly", "kind": "rate_limit", "usedPercent": 3.25, "remainingPercent": 96.75, "resetAt": "2027-02-02T17:00:00Z", "status": "ok", "sampledAt": updatedAt],
+        ],
+      ],
+      [
+        "id": "nexus:acct:work", "provider": "nexus", "providerLabel": "Nexus",
+        "label": "Work", "email": "work@example.com", "plan": "pro", "platform": "ubuntu",
+        "source": "Native quota", "status": "ok", "message": NSNull(), "sampledAt": updatedAt, "fetchedAt": updatedAt, "isActive": false,
+        "capabilities": ["claudePlatforms": []],
+        "windows": [
+          ["key": "5h", "label": "5 hours", "kind": "rate_limit", "usedPercent": 100.0, "remainingPercent": 0.0, "windowMinutes": 300.0, "resetAt": "2027-01-02T22:00:00Z", "status": "ok", "sampledAt": updatedAt],
+          ["key": "monthly", "label": "Monthly", "kind": "rate_limit", "usedPercent": 62.0, "remainingPercent": 38.0, "resetAt": "2027-02-02T17:00:00Z", "status": "ok", "sampledAt": updatedAt],
+        ],
+      ],
+      [
+        "id": "nexus:acct:backup", "provider": "nexus", "providerLabel": "Nexus",
+        "label": "Backup", "email": NSNull(), "plan": NSNull(), "platform": "ubuntu",
+        "source": "Native quota", "status": "unavailable", "message": "Account usage is temporarily unavailable.", "sampledAt": NSNull(), "fetchedAt": updatedAt, "isActive": false,
+        "capabilities": ["claudePlatforms": []],
+        "windows": [],
+      ],
+    ]
+    object["accounts"] = accounts
+    let sample = try JSONDecoder().decode(AccountDashboard.self, from: JSONSerialization.data(withJSONObject: object))
+    AlignmentProbe.frames = [:]
+    let (host, _, window) = PreviewRenderer.host(sample, options: PreviewRenderer.Options([]))
+    defer { window.orderOut(nil) }
+    let text = try PreviewRenderer.recognizedText(host).joined(separator: " ")
+    let rows = ["nexus:acct:home", "nexus:acct:work", "nexus:acct:backup"]
+    check(rows.allSatisfy { AlignmentProbe.frames["row|provider|nexus|\($0)"] != nil }
+      && AlignmentProbe.frames["row|provider|nexus"] == nil, "three Nexus rows render")
+    check(text.contains("home") && text.contains("work") && text.contains("Backup"),
+      "each Nexus row shows its state and label: \(text)")
+    if let shotDir = ProcessInfo.processInfo.environment["AAC_NEXUS_SCREENSHOT_DIR"], !shotDir.isEmpty {
+      try FileManager.default.createDirectory(atPath: shotDir, withIntermediateDirectories: true)
+      try PreviewRenderer.writePNG(host, to: shotDir + "/macos-nexus-light.png")
+      let (darkHost, _, darkWindow) = PreviewRenderer.host(sample, options: PreviewRenderer.Options(["--dark"]))
+      defer { darkWindow.orderOut(nil) }
+      try PreviewRenderer.writePNG(darkHost, to: shotDir + "/macos-nexus-dark.png")
+    }
   }
 }

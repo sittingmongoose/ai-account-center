@@ -617,6 +617,74 @@
     "light": null
    },
    "scaleNote": "Optical scale set by eye against the Z.ai and Claude marks (2026-11-28), not measured with the marks-v2 tool."
+  },
+  "nexus": {
+   "scale": 1,
+   "aspect": 2.1632,
+   "surfaces": "Official Fireworks AI Ember mark (#280016) on light surfaces, official Fireworks AI White mark (#FFFFFF) on dark surfaces.",
+   "licenseNote": "Fireworks AI and Fireworks Nexus are Fireworks AI trademarks. Official brand-v2 lockup artwork from docs.fireworks.ai/nexus/plans, unmodified; cropped to the symbol with wordmark paths outside the crop dropped.",
+   "sources": [
+    {
+     "url": "https://mintcdn.com/fireworksai/2WsCTZ_nnr7BBD_a/brand-v2/logos/Fireworks_Logo_Lockup_Core_White_RGB.svg",
+     "note": "official Fireworks AI dark-surface lockup linked from https://docs.fireworks.ai/nexus/plans, fetched 2027-01-02; symbol subpaths cropped out",
+     "files": [
+      {
+       "file": "src/Fireworks_Logo_Lockup_Core_White_RGB.svg",
+       "sha256": "3f4a23a869209b2f844db55b6230772037b0be00cb6239912bb7f360d35dc4fc"
+      }
+     ]
+    },
+    {
+     "url": "https://mintcdn.com/fireworksai/2WsCTZ_nnr7BBD_a/brand-v2/logos/Fireworks_Logo_Lockup_Core_Ember_RGB.svg",
+     "note": "official Fireworks AI light-surface lockup linked from https://docs.fireworks.ai/nexus/plans, fetched 2027-01-02; symbol subpaths cropped out",
+     "files": [
+      {
+       "file": "src/Fireworks_Logo_Lockup_Core_Ember_RGB.svg",
+       "sha256": "2027d63f92ba5e3257208caf9ea4e4efdc7d0b31d5a69f957296cd760cc429c1"
+      }
+     ]
+    }
+   ],
+   "out": {
+    "dark": {
+     "file": "out/nexus.svg",
+     "sha256": "8f5a0abb6d43f2a3df9431764be54a2c1a280178c38f3ba21c5e49aed9496b69",
+     "viewBox": [
+      0,
+      8.52,
+      452.83,
+      209.33
+     ],
+     "aspect": 2.1632,
+     "sourceViewBox": [
+      0,
+      0,
+      1413.19,
+      217.85
+     ],
+     "wordmarkElementsDropped": 9,
+     "png256": null
+    },
+    "light": {
+     "file": "out/nexus-light.svg",
+     "sha256": "e540777faf97054deb9bd924941e192f7699b9090d40fcb7e961402e56be5a71",
+     "viewBox": [
+      0,
+      8.52,
+      452.83,
+      209.33
+     ],
+     "aspect": 2.1632,
+     "sourceViewBox": [
+      0,
+      0,
+      1413.19,
+      217.85
+     ],
+     "wordmarkElementsDropped": 9,
+     "png256": null
+    }
+   }
   }
  },
  "platform": {

@@ -26,7 +26,7 @@ pub const RANGES: [(&str, &str); 6] = [
     ("month", "Month"),
     ("all", "All"),
 ];
-pub const QUOTA_PROVIDERS: [&str; 10] = [
+pub const QUOTA_PROVIDERS: [&str; 11] = [
     "claude",
     "codex",
     "antigravity",
@@ -37,6 +37,7 @@ pub const QUOTA_PROVIDERS: [&str; 10] = [
     "zai",
     "opencode-go",
     "mistral",
+    "nexus",
 ];
 
 pub fn num(value: f64) -> Value {

@@ -3,7 +3,7 @@ use crate::secret_policy::find_secret;
 const EMAIL: &str = "an email address";
 const USERINFO: &str = "URL userinfo";
 
-pub const ACCOUNT_PROVIDERS: [&str; 10] = [
+pub const ACCOUNT_PROVIDERS: [&str; 11] = [
     "codex",
     "claude",
     "antigravity",
@@ -14,6 +14,7 @@ pub const ACCOUNT_PROVIDERS: [&str; 10] = [
     "zai",
     "opencode-go",
     "mistral",
+    "nexus",
 ];
 
 const INTERNAL_TLDS: [&str; 10] = [

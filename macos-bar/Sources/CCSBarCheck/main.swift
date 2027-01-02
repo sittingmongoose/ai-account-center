@@ -792,6 +792,36 @@ private func checkVisibleUsageWindows() throws {
     && singleMistralRows[0].accounts.map(\.id) == ["mistral:acct:first"]
     && singleMistralRows[0].meta(now: at) == "first · Live 1m ago",
     "One Mistral Vibe account left after tray hides keeps its account row id and label")
+
+  var nexusHealthy = accountObject("nexus:acct:home", "nexus", [
+    ["key": "5h", "label": "5 hours", "kind": "rate_limit", "usedPercent": 12.5, "remainingPercent": 87.5, "windowMinutes": 300.0, "resetAt": "2027-01-02T22:00:00Z"],
+    ["key": "monthly", "label": "Monthly", "kind": "rate_limit", "usedPercent": 3.25, "remainingPercent": 96.75, "resetAt": "2027-02-02T17:00:00Z"],
+  ])
+  nexusHealthy["providerLabel"] = "Nexus"; nexusHealthy["label"] = "Home"; nexusHealthy["email"] = "home@example.com"
+  nexusHealthy["plan"] = "pro"; nexusHealthy["status"] = "ok"; nexusHealthy["sampledAt"] = "2026-12-31T00:00:00Z"
+  var nexusAtLimit = accountObject("nexus:acct:work", "nexus", [
+    ["key": "5h", "label": "5 hours", "kind": "rate_limit", "usedPercent": 100.0, "remainingPercent": 0.0, "windowMinutes": 300.0, "resetAt": "2027-01-02T22:00:00Z"],
+    ["key": "monthly", "label": "Monthly", "kind": "rate_limit", "usedPercent": 62.0, "remainingPercent": 38.0, "resetAt": "2027-02-02T17:00:00Z"],
+  ])
+  nexusAtLimit["providerLabel"] = "Nexus"; nexusAtLimit["label"] = "Work"; nexusAtLimit["email"] = "work@example.com"
+  nexusAtLimit["plan"] = "pro"; nexusAtLimit["status"] = "ok"; nexusAtLimit["sampledAt"] = "2026-12-30T23:59:00Z"
+  var nexusUnavailable = accountObject("nexus:acct:backup", "nexus", [])
+  nexusUnavailable["providerLabel"] = "Nexus"; nexusUnavailable["label"] = "Backup"; nexusUnavailable["email"] = NSNull()
+  nexusUnavailable["plan"] = NSNull(); nexusUnavailable["status"] = "unavailable"; nexusUnavailable["sampledAt"] = NSNull()
+  goDashboardObject["accounts"] = [nexusHealthy, nexusAtLimit, nexusUnavailable]
+  let nexusDashboard = try JSONDecoder().decode(AccountDashboard.self,
+    from: JSONSerialization.data(withJSONObject: goDashboardObject))
+  let nexusRows = nexusDashboard.providerGroups.flatMap(\.trayRows)
+  try expect(nexusRows.map(\.id) == ["nexus|nexus:acct:home", "nexus|nexus:acct:work", "nexus|nexus:acct:backup"]
+    && nexusRows.allSatisfy { $0.isAccountRow && $0.provider == "nexus" && $0.accounts.count == 1 },
+    "Every Nexus account must be its own tray row")
+  try expect(nexusRows[0].representative.glanceWindows.map(\.key) == ["5h", "monthly"]
+    && nexusRows[1].representative.glanceWindows.first?.usedPercent == 100.0
+    && nexusRows[2].representative.glanceWindows.isEmpty,
+    "Nexus rows must carry healthy, at-limit, and unavailable states")
+  try expect(nexusRows[0].meta(now: at) == "home · Live 1m ago"
+    && nexusRows[2].meta(now: at) == "Backup · Unavailable",
+    "Nexus row metadata mismatch: \(nexusRows.map { $0.meta(now: at) })")
 }
 
 private func checkCodexCompactFullDashboardDTO() throws {

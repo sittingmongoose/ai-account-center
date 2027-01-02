@@ -353,6 +353,71 @@ public static class FixtureRender
                 && Meta("mistral:acct:first").StartsWith("first · ", StringComparison.Ordinal)
                 && FindUid(mistralSingleCard!, "meta:mistral:acct:first") is not null;
 
+            var nexusThree = Clone(fixture);
+            nexusThree.Accounts.RemoveAll(account => account.Provider == "nexus");
+            nexusThree.Accounts.Add(new DashboardAccount
+            {
+                Id = "nexus:acct:home",
+                Provider = "nexus",
+                ProviderLabel = "Nexus",
+                Label = "Home",
+                Email = "home@example.com",
+                Plan = "pro",
+                Platform = "ubuntu",
+                Host = "ubuntu",
+                Status = "ok",
+                SampledAt = fixture.UpdatedAt,
+                Windows = new()
+                {
+                    new QuotaWindow { Key = "5h", Label = "5 hours", Kind = "rate_limit", UsedPercent = 12.5, RemainingPercent = 87.5, WindowMinutes = 300, ResetAt = "2027-01-02T22:00:00.000Z", Status = "ok", SampledAt = fixture.UpdatedAt },
+                    new QuotaWindow { Key = "monthly", Label = "Monthly", Kind = "rate_limit", UsedPercent = 3.25, RemainingPercent = 96.75, ResetAt = "2027-02-02T17:00:00.000Z", Status = "ok", SampledAt = fixture.UpdatedAt },
+                },
+            });
+            nexusThree.Accounts.Add(new DashboardAccount
+            {
+                Id = "nexus:acct:work",
+                Provider = "nexus",
+                ProviderLabel = "Nexus",
+                Label = "Work",
+                Email = "work@example.com",
+                Plan = "pro",
+                Platform = "ubuntu",
+                Host = "ubuntu",
+                Status = "ok",
+                SampledAt = fixture.UpdatedAt,
+                Windows = new()
+                {
+                    new QuotaWindow { Key = "5h", Label = "5 hours", Kind = "rate_limit", UsedPercent = 100.0, RemainingPercent = 0.0, WindowMinutes = 300, ResetAt = "2027-01-02T22:00:00.000Z", Status = "ok", SampledAt = fixture.UpdatedAt },
+                    new QuotaWindow { Key = "monthly", Label = "Monthly", Kind = "rate_limit", UsedPercent = 62.0, RemainingPercent = 38.0, ResetAt = "2027-02-02T17:00:00.000Z", Status = "ok", SampledAt = fixture.UpdatedAt },
+                },
+            });
+            nexusThree.Accounts.Add(new DashboardAccount
+            {
+                Id = "nexus:acct:backup",
+                Provider = "nexus",
+                ProviderLabel = "Nexus",
+                Label = "Backup",
+                Email = null,
+                Plan = null,
+                Platform = "ubuntu",
+                Host = "ubuntu",
+                Status = "unavailable",
+                Message = "Account usage is temporarily unavailable.",
+                Windows = new(),
+            });
+            window.ApplyDashboardSample(nexusThree);
+            await Settle(window);
+            window.ContentScroll.ScrollToEnd();
+            await Settle(window);
+            SavePng(window, Path.Combine(directory, $"panel-{name}-nexus-rows.png"));
+            window.ContentScroll.ScrollToHome();
+            var nexusCards = new[] { "nexus:acct:home", "nexus:acct:work", "nexus:acct:backup" }.Select(id => FindUid(window.ContentPanel, "provider:nexus:" + id)).ToArray();
+            report.Checks[$"{name}_nexus_three_states_rendered"] = nexusCards.All(card => card is not null)
+                && FindUid(window.ContentPanel, "provider:nexus") is null
+                && FindMetersIn(nexusCards[0]!).Count() == 2
+                && FindMetersIn(nexusCards[1]!).Count() == 2
+                && !FindMetersIn(nexusCards[2]!).Any();
+
             window.ApplyDashboardSample(Clone(fixture));
             window.ToggleDetailsForCheck("claude:example-1");
             await Settle(window);

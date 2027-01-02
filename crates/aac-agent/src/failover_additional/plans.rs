@@ -366,6 +366,344 @@ pub(crate) fn parse_go(payload: &Value) -> Result<(Option<String>, Vec<Value>), 
 
 pub(crate) const MISTRAL_BUDGET_URL: &str = "https://api.mistral.ai/v1/billing/budget";
 pub(crate) const MISTRAL_SUBSCRIPTION_URL: &str = "https://api.mistral.ai/v1/billing/subscription";
+pub(crate) const NEXUS_API_BASE: &str = "https://api.fireworks.ai";
+pub(crate) const NEXUS_VERIFY_URL: &str = "https://api.fireworks.ai/verifyApiKey";
+const NEXUS_IDENTITY_MAX_BYTES: usize = 4096;
+
+static NEXUS_SEGMENT_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"\A[A-Za-z0-9_.-]{1,128}\z").unwrap_or_else(|_| unreachable!("constant regex"))
+});
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct NexusIdentity {
+    pub account_id: String,
+    pub user_resource: String,
+    pub email: String,
+}
+
+fn nexus_identity_file_name(secret: &str) -> String {
+    format!(
+        "nexus-identity-{}.json",
+        &sha256_hex(secret.as_bytes())[..16]
+    )
+}
+
+fn valid_nexus_account_id(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    let id = trimmed.strip_prefix("accounts/").unwrap_or(trimmed);
+    NEXUS_SEGMENT_RE.is_match(id).then(|| id.to_owned())
+}
+
+fn valid_nexus_user_resource(account_id: &str, raw: &str) -> Option<String> {
+    let prefix = format!("accounts/{account_id}/users/");
+    let user = raw.trim().strip_prefix(&prefix)?;
+    NEXUS_SEGMENT_RE
+        .is_match(user)
+        .then(|| format!("{prefix}{user}"))
+}
+
+pub(crate) fn read_nexus_identity(ccs_dir: &Path, secret: &str) -> Option<NexusIdentity> {
+    let path = ccs_dir
+        .join("account-usage")
+        .join(nexus_identity_file_name(secret));
+    let policy = ReadPolicy::capped(NEXUS_IDENTITY_MAX_BYTES as u64)
+        .owner(aac_files::read::Owner::Mine)
+        .mode(Mode::Private);
+    let Read::Bytes(bytes, _) = aac_files::read::read(&path, &policy) else {
+        return None;
+    };
+    let val: Value = serde_json::from_slice(&bytes).ok()?;
+    let obj = val.as_object()?;
+    if obj.get("version").and_then(Value::as_i64) != Some(1) {
+        return None;
+    }
+    let account_id = valid_nexus_account_id(obj.get("accountId")?.as_str()?)?;
+    let user_resource = valid_nexus_user_resource(&account_id, obj.get("userResource")?.as_str()?)?;
+    let email = email_address(obj.get("email")?)?;
+    Some(NexusIdentity {
+        account_id,
+        user_resource,
+        email,
+    })
+}
+
+fn ensure_private_account_usage_dir(root: &Path) -> bool {
+    let abs = aac_files::path::python::normpath(root);
+    let mut ancestors: Vec<&Path> = abs.ancestors().collect();
+    ancestors.reverse();
+    for parent in ancestors {
+        match fs::symlink_metadata(parent) {
+            Ok(meta) if meta.file_type().is_symlink() => return false,
+            Ok(_) => {}
+            Err(err) if err.kind() == ErrorKind::NotFound => break,
+            Err(_) => return false,
+        }
+    }
+    if fs::create_dir_all(&abs).is_err() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let Ok(meta) = fs::symlink_metadata(&abs) else {
+            return false;
+        };
+        if meta.file_type().is_symlink() || !meta.is_dir() || meta.uid() != aac_files::path::uid() {
+            return false;
+        }
+        if meta.mode() & 0o077 != 0 {
+            let _ = fs::set_permissions(&abs, fs::Permissions::from_mode(0o700));
+            let Ok(recheck) = fs::symlink_metadata(&abs) else {
+                return false;
+            };
+            if recheck.mode() & 0o077 != 0 {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+pub(crate) fn write_nexus_identity(ccs_dir: &Path, secret: &str, identity: &NexusIdentity) {
+    let root = ccs_dir.join("account-usage");
+    if !ensure_private_account_usage_dir(&root) {
+        return;
+    }
+    let name = nexus_identity_file_name(secret);
+    let dest = root.join(&name);
+    if fs::symlink_metadata(&dest).is_ok_and(|m| m.file_type().is_symlink()) {
+        return;
+    }
+    let payload = json!({
+        "version": 1,
+        "accountId": identity.account_id,
+        "userResource": identity.user_resource,
+        "email": identity.email,
+    });
+    let Ok(bytes) = serde_json::to_vec(&payload) else {
+        return;
+    };
+    if bytes.len() > NEXUS_IDENTITY_MAX_BYTES {
+        return;
+    }
+    let canonical = aac_files::path::python::normpath(&root);
+    let mut registry = aac_files::Registry::default();
+    if registry
+        .register(aac_files::StoreSpec {
+            path: name.clone().into(),
+            class: aac_files::Class::Cache,
+            mode: 0o600,
+            max_size: NEXUS_IDENTITY_MAX_BYTES,
+            owner: "nexus-identity".into(),
+            schema: "nexus-identity-v1".into(),
+            backup: aac_files::BackupClass::Rebuild,
+        })
+        .is_err()
+    {
+        return;
+    }
+    if let Ok(store) = registry.claim(&canonical, Path::new(&name), "nexus-identity") {
+        let _ = store.write_private_cache(&bytes);
+    }
+}
+
+pub(crate) fn remove_nexus_identity(ccs_dir: &Path, secret: &str) {
+    let path = ccs_dir
+        .join("account-usage")
+        .join(nexus_identity_file_name(secret));
+    if fs::symlink_metadata(&path).is_ok_and(|m| !m.file_type().is_symlink()) {
+        let _ = fs::remove_file(&path);
+    }
+}
+
+fn nexus_percent(value: &Value) -> Option<f64> {
+    let n = match value {
+        Value::Number(n) => n.as_f64()?,
+        _ => return None,
+    };
+    (n.is_finite() && (0.0..=100.0).contains(&n)).then_some(n)
+}
+
+pub(crate) fn parse_nexus_usage(payload: &Value) -> Result<Vec<Value>, CollectionError> {
+    let obj = payload.as_object().ok_or_else(invalid_plan)?;
+    let mut windows = Vec::new();
+    if let Some(rolling) = obj.get("rollingWindow").and_then(Value::as_object)
+        && let Some(pct) = rolling.get("usedPercent").and_then(nexus_percent)
+    {
+        windows.push(usage_window(UsageWindowSpec {
+            key: "5h",
+            label: "5 hours",
+            used_percent: Some(pct),
+            reset: rolling.get("endTime"),
+            minutes: Some(300.0),
+            kind: Some("rate_limit"),
+            ..Default::default()
+        }));
+    }
+    if let Some(monthly) = obj.get("monthly").and_then(Value::as_object)
+        && let Some(pct) = monthly.get("usedPercent").and_then(nexus_percent)
+    {
+        windows.push(usage_window(UsageWindowSpec {
+            key: "monthly",
+            label: "Monthly",
+            used_percent: Some(pct),
+            reset: monthly.get("endTime"),
+            kind: Some("rate_limit"),
+            ..Default::default()
+        }));
+    }
+    valid_windows(windows)
+}
+
+fn title_plan_label(raw: &str) -> Option<String> {
+    let lower = raw.trim().to_ascii_lowercase();
+    let mut words = lower
+        .split(|c| c == '_' || c == '-' || c == ' ')
+        .filter(|w| !w.is_empty())
+        .map(|w| {
+            let mut chars = w.chars();
+            chars
+                .next()
+                .map(|c| c.to_ascii_uppercase().to_string() + chars.as_str())
+                .unwrap_or_default()
+        });
+    let first = words.next()?;
+    plan_label(&json!(words.fold(first, |acc, w| acc + " " + &w)))
+}
+
+pub(crate) fn nexus_plan(payload: &Value) -> Option<String> {
+    let plans = payload.get("nexusPlans").and_then(Value::as_array)?;
+    let active = plans.iter().find(|item| {
+        matches!(
+            item.get("state").and_then(Value::as_str),
+            Some("ACTIVE" | "CANCELING")
+        )
+    })?;
+    let chosen = active
+        .get("tier")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            active
+                .get("level")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        })?;
+    title_plan_label(chosen)
+}
+
+fn sanitize_nexus_err(mut err: CollectionError) -> CollectionError {
+    if err.failure_code == Some("not_found") {
+        err.failure_code = None;
+    }
+    err
+}
+
+async fn verify_nexus_identity(
+    client: &dyn PlanTransport,
+    secret: &str,
+) -> Result<NexusIdentity, CollectionError> {
+    let bearer = vec![("Authorization".to_owned(), format!("Bearer {secret}"))];
+    let hdrs = client.request_headers(NEXUS_VERIFY_URL, &bearer).await?;
+    let account_id = hdrs
+        .get("x-fireworks-account-id")
+        .and_then(|v| valid_nexus_account_id(v))
+        .ok_or_else(invalid_plan)?;
+    let email = hdrs
+        .get("x-fireworks-developer-email")
+        .and_then(|v| email_address(&Value::String(v.trim().to_owned())))
+        .filter(|e| !e.contains('"') && !e.contains('\\'))
+        .ok_or_else(invalid_plan)?;
+    let filter = format!("email=\"{email}\"");
+    let query = urlencode_pairs(&[("filter", &filter)]);
+    let users_url = format!("{NEXUS_API_BASE}/v1/accounts/{account_id}/users?{query}");
+    let users_payload = match client.request(&users_url, &bearer, None, false).await? {
+        PlanHttpBody::Json(v) => v,
+        PlanHttpBody::Text(_) => return Err(invalid_plan()),
+    };
+    let users = users_payload
+        .get("users")
+        .and_then(Value::as_array)
+        .ok_or_else(invalid_plan)?;
+    let user = users
+        .iter()
+        .find(|u| {
+            u.get("email")
+                .and_then(Value::as_str)
+                .is_some_and(|e| e.eq_ignore_ascii_case(&email))
+        })
+        .or_else(|| {
+            users.first().filter(|u| {
+                u.get("email")
+                    .and_then(Value::as_str)
+                    .is_none_or(|e| e.eq_ignore_ascii_case(&email))
+            })
+        })
+        .ok_or_else(invalid_plan)?;
+    let user_resource = user
+        .get("name")
+        .and_then(Value::as_str)
+        .and_then(|n| valid_nexus_user_resource(&account_id, n))
+        .ok_or_else(invalid_plan)?;
+    Ok(NexusIdentity {
+        account_id,
+        user_resource,
+        email,
+    })
+}
+
+pub(crate) async fn fetch_nexus(
+    client: &dyn PlanTransport,
+    ccs_dir: &Path,
+    secret: &str,
+) -> Result<(NexusIdentity, Option<String>, Vec<Value>), CollectionError> {
+    let bearer = vec![("Authorization".to_owned(), format!("Bearer {secret}"))];
+    let (mut identity, mut from_cache) = match read_nexus_identity(ccs_dir, secret) {
+        Some(cached) => (cached, true),
+        None => {
+            let verified = verify_nexus_identity(client, secret)
+                .await
+                .map_err(sanitize_nexus_err)?;
+            write_nexus_identity(ccs_dir, secret, &verified);
+            (verified, false)
+        }
+    };
+    let usage_payload = loop {
+        let usage_url = format!(
+            "{NEXUS_API_BASE}/v1/{}/nexusPlanUsage",
+            identity.user_resource
+        );
+        match client.request(&usage_url, &bearer, None, false).await {
+            Ok(PlanHttpBody::Json(v)) => break v,
+            Ok(PlanHttpBody::Text(_)) => return Err(invalid_plan()),
+            Err(err)
+                if from_cache
+                    && (err.status == "needs_sign_in" || err.failure_code == Some("not_found")) =>
+            {
+                remove_nexus_identity(ccs_dir, secret);
+                let verified = verify_nexus_identity(client, secret)
+                    .await
+                    .map_err(sanitize_nexus_err)?;
+                write_nexus_identity(ccs_dir, secret, &verified);
+                identity = verified;
+                from_cache = false;
+            }
+            Err(err) => return Err(sanitize_nexus_err(err)),
+        }
+    };
+    let windows = parse_nexus_usage(&usage_payload)?;
+    let plans_url = format!(
+        "{NEXUS_API_BASE}/v1/accounts/{}/nexusPlans",
+        identity.account_id
+    );
+    let plan = match client.request(&plans_url, &bearer, None, false).await {
+        Ok(PlanHttpBody::Json(v)) => nexus_plan(&v),
+        _ => None,
+    };
+    Ok((identity, plan, windows))
+}
 
 fn invalid_plan() -> CollectionError {
     CollectionError {
@@ -2449,6 +2787,97 @@ impl PlanTransport for ReqwestPlanTransport {
                 });
             }
             Ok(PlanHttpBody::Json(val))
+        })
+    }
+
+    fn request_headers<'a>(
+        &'a self,
+        url: &'a str,
+        headers: &'a [(String, String)],
+    ) -> Pin<Box<dyn Future<Output = Result<BTreeMap<String, String>, CollectionError>> + Send + 'a>>
+    {
+        Box::pin(async move {
+            let remaining = self.deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Err(CollectionError {
+                    credential_rejected: false,
+                    credential_expired: false,
+                    status: "error",
+                    message: "The usage service timed out.",
+                    failure_code: None,
+                    retry_after: None,
+                });
+            }
+            let mut req = self
+                .client
+                .get(url)
+                .timeout(remaining.min(Duration::from_secs(4)))
+                .header("Accept", "application/json")
+                .header("User-Agent", "CCS-Accounts/1.0");
+            for (k, v) in headers {
+                req = req.header(k.as_str(), v.as_str());
+            }
+            let mut resp = req.send().await.map_err(|_| CollectionError {
+                credential_rejected: false,
+                credential_expired: false,
+                status: "error",
+                message: "The usage service is unavailable or returned an invalid response.",
+                failure_code: None,
+                retry_after: None,
+            })?;
+            let status = resp.status().as_u16();
+            let retry_hdr = resp
+                .headers()
+                .get("retry-after")
+                .and_then(|h| h.to_str().ok())
+                .map(str::to_owned);
+            let mut raw = Vec::new();
+            if status == 401 {
+                let wait =
+                    REFUSAL_BODY_WAIT.min(self.deadline.saturating_duration_since(Instant::now()));
+                let _ = tokio::time::timeout(wait, async {
+                    while let Ok(Some(chunk)) = resp.chunk().await {
+                        let take = chunk.len().min(MAX_BYTES + 1 - raw.len());
+                        raw.extend_from_slice(&chunk[..take]);
+                        if raw.len() > MAX_BYTES {
+                            break;
+                        }
+                    }
+                })
+                .await;
+            } else if status == 403 {
+                while let Ok(Some(chunk)) = resp.chunk().await {
+                    if Instant::now() >= self.deadline {
+                        break;
+                    }
+                    let take = chunk.len().min(MAX_BYTES + 1 - raw.len());
+                    raw.extend_from_slice(&chunk[..take]);
+                    if raw.len() > MAX_BYTES {
+                        break;
+                    }
+                }
+            }
+            if let Some(refusal) = crate::quota::refusal(url, status, &raw) {
+                return Err(CollectionError {
+                    credential_rejected: refusal.credential_rejected,
+                    credential_expired: refusal.expired,
+                    status: refusal.status,
+                    message: refusal.message,
+                    failure_code: refusal.failure_code,
+                    retry_after: refusal.retry_after.then(|| {
+                        retry_after_seconds(retry_hdr.as_deref(), now_unix_secs(self.now_override))
+                    }),
+                });
+            }
+            let mut out = BTreeMap::new();
+            for (name, value) in resp.headers().iter().take(128) {
+                if let Ok(text) = value.to_str()
+                    && text.len() <= 1024
+                {
+                    out.insert(name.as_str().to_ascii_lowercase(), text.to_owned());
+                }
+            }
+            Ok(out)
         })
     }
 }

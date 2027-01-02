@@ -2950,6 +2950,18 @@ mod tests {
             "mistral"
         );
         assert_eq!(
+            usage_provider_for(
+                "omp",
+                Some("nexus"),
+                Some("accounts/fireworks/routers/deepseek-v4p1-flash-1214-flex"),
+            ),
+            "nexus"
+        );
+        assert_eq!(
+            usage_provider_for("omp", Some("opencode-go"), Some("deepseek-v4.1-flash")),
+            "opencode-go"
+        );
+        assert_eq!(
             usage_provider_for("devin", None, Some("swe-2-1-max")),
             "other"
         );

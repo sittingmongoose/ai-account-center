@@ -358,7 +358,8 @@ mod tests {
                 "qwen",
                 "zai",
                 "opencode-go",
-                "mistral"
+                "mistral",
+                "nexus"
             ]
         );
         assert_eq!(
@@ -373,7 +374,8 @@ mod tests {
                 "qwen",
                 "zai",
                 "opencode-go",
-                "mistral"
+                "mistral",
+                "nexus"
             ]
         );
         assert_eq!(
@@ -398,6 +400,8 @@ mod tests {
                 ("opencode-go", "opencode-go"),
                 ("opencode-zen", "opencode-go"),
                 ("mistral", "mistral"),
+                ("nexus", "nexus"),
+                ("fireworks-nexus", "nexus"),
                 ("cursor", "cursor"),
                 ("muse-code", "muse"),
                 ("google-antigravity", "antigravity")
@@ -491,7 +495,7 @@ mod tests {
                 ("grok", "grok")
             ]
         );
-        let grok_bucket_order = if SYNTHETIC { 11 } else { 10 };
+        let grok_bucket_order = if SYNTHETIC { 12 } else { 11 };
         assert_eq!(
             TOOL_BUCKETS.to_vec(),
             [("grok", "Grok Build", grok_bucket_order)]

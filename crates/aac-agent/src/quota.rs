@@ -828,6 +828,22 @@ pub fn refusal(url: &str, status: u16, body: &[u8]) -> Option<Refusal> {
             retry_after: false,
             expired: false,
         }),
+        403 if url.starts_with("https://api.fireworks.ai/") => Some(Refusal {
+            credential_rejected: true,
+            status: "needs_sign_in",
+            message: "The saved credential was rejected by the usage service.",
+            failure_code: None,
+            retry_after: false,
+            expired: false,
+        }),
+        404 if url.starts_with("https://api.fireworks.ai/") => Some(Refusal {
+            credential_rejected: false,
+            status: "error",
+            message: "The usage service could not complete the request.",
+            failure_code: Some("not_found"),
+            retry_after: false,
+            expired: false,
+        }),
         403 => Some(Refusal {
             credential_rejected: false,
             status: "needs_sign_in",

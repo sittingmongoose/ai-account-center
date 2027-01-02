@@ -448,6 +448,140 @@ export const tests = {
 		}
 	},
 
+	async 'home: Nexus cards show healthy, at limit, and not available at 390, 768, and 1440'(t) {
+		const reset5h = new Date(Date.now() + 3 * 3_600_000).toISOString();
+		const resetMo = new Date(Date.now() + 18 * 86_400_000).toISOString();
+		const sampled = new Date(Date.now() - 120_000).toISOString();
+		for (const f of [
+			{ name: '390', width: 390, height: 844, mobile: true, safe: '0,0,34,0' },
+			{ name: '768', width: 768, height: 1024, mobile: false, safe: '' },
+			{ name: '1440', width: 1440, height: 900, mobile: false, safe: '' },
+		]) {
+			await t.step(f.name, async () => {
+				await t.newContext({ viewport: { width: f.width, height: f.height }, isMobile: f.mobile, hasTouch: f.mobile, deviceScaleFactor: 2, serviceWorkers: 'block' });
+				await t.app.signIn();
+				const data = homeAccounts();
+				data.accounts.push(
+					{
+						id: 'nexus:acct:11111111',
+						provider: 'nexus',
+						providerLabel: 'Nexus',
+						label: 'Home',
+						email: 'home@example.invalid',
+						plan: 'pro',
+						platform: 'ubuntu',
+						host: 'ubuntu',
+						source: 'Nexus usage on Ubuntu',
+						status: 'ok',
+						message: null,
+						fetchedAt: sampled,
+						sampledAt: sampled,
+						isActive: false,
+						hidden: false,
+						trayHidden: false,
+						windows: [
+							{ key: '5h', label: '5 hours', kind: 'rate_limit', usedPercent: 12.5, remainingPercent: 87.5, resetAt: reset5h, windowMinutes: 300 },
+							{ key: 'monthly', label: 'Monthly', kind: 'rate_limit', usedPercent: 3.25, remainingPercent: 96.75, resetAt: resetMo, windowMinutes: null },
+						],
+						capabilities: {},
+						signInNeeded: [],
+					},
+					{
+						id: 'nexus:acct:22222222',
+						provider: 'nexus',
+						providerLabel: 'Nexus',
+						label: 'Work',
+						email: 'work@example.invalid',
+						plan: 'pro',
+						platform: 'ubuntu',
+						host: 'ubuntu',
+						source: 'Nexus usage on Ubuntu',
+						status: 'ok',
+						message: null,
+						fetchedAt: sampled,
+						sampledAt: sampled,
+						isActive: false,
+						hidden: false,
+						trayHidden: false,
+						windows: [
+							{ key: '5h', label: '5 hours', kind: 'rate_limit', usedPercent: 100, remainingPercent: 0, resetAt: reset5h, windowMinutes: 300 },
+							{ key: 'monthly', label: 'Monthly', kind: 'rate_limit', usedPercent: 62, remainingPercent: 38, resetAt: resetMo, windowMinutes: null },
+						],
+						capabilities: {},
+						signInNeeded: [],
+					},
+					{
+						id: 'nexus:acct:33333333',
+						provider: 'nexus',
+						providerLabel: 'Nexus',
+						label: 'Backup',
+						email: null,
+						plan: null,
+						platform: 'ubuntu',
+						host: 'ubuntu',
+						source: 'Nexus usage on Ubuntu',
+						status: 'unavailable',
+						message: 'Account usage is temporarily unavailable.',
+						fetchedAt: sampled,
+						sampledAt: null,
+						isActive: false,
+						hidden: false,
+						trayHidden: false,
+						windows: [],
+						capabilities: {},
+						signInNeeded: [],
+					},
+				);
+				await t.app.stub('/api/accounts/dashboard', data);
+				await t.app.stub('/api/claude/desktop-profiles', homeProfiles());
+				await t.goto(`/app/home${f.safe ? `?safe=${f.safe}` : ''}`, { settleMs: 300 });
+				await t.until('three Nexus cards are drawn', () => [...document.querySelectorAll('.hcard')].filter((c) => /\bNexus\b/.test(c.textContent)).length === 3, null, { timeout: 60000, hard: true });
+				const summary = await t.page.evaluate(() => {
+					const cards = [...document.querySelectorAll('.hcard')].filter((c) => /\bNexus\b/.test(c.textContent));
+					cards[0]?.scrollIntoView({ block: 'center' });
+					return {
+						count: cards.length,
+						marksOk: cards.every((el) => {
+							const imgs = [...el.querySelectorAll('.pmark img.mk')];
+							return imgs.length === 2 && imgs.every((img) => img.complete && img.naturalWidth > 0);
+						}),
+						healthyMeters: [...(cards[0]?.querySelectorAll('.hcard-meters .um') || [])].map((m) => [
+							m.querySelector('.um-label')?.textContent?.trim(),
+							m.querySelector('.um-num')?.textContent?.trim(),
+						]),
+						limitPct: cards[1]?.querySelector('.hcard-meters .um .um-num')?.textContent?.trim(),
+						unavailMeters: cards[2]?.querySelectorAll('.hcard-meters .um').length,
+						sideways: document.documentElement.scrollWidth > innerWidth + 1,
+					};
+				});
+				await t.equal(`${f.name}: Nexus cards render all three states cleanly`, summary, {
+					count: 3,
+					marksOk: true,
+					healthyMeters: [['5-hour', '12.5%'], ['Monthly', '3.25%']],
+					limitPct: '100%',
+					unavailMeters: 0,
+					sideways: false,
+				});
+				await t.page.waitForTimeout(200);
+				await t.snap(`nexus-home-${f.name}`);
+				const rect = await t.page.evaluate(() => {
+					const cards = [...document.querySelectorAll('.hcard')].filter((c) => /\bNexus\b/.test(c.textContent));
+					if (!cards.length) return null;
+					cards[0].scrollIntoView({ block: 'start' });
+					window.scrollBy(0, -16);
+					const rs = cards.map((el) => el.getBoundingClientRect());
+					const x = Math.min(...rs.map((r) => r.left));
+					const y = Math.min(...rs.map((r) => r.top));
+					const right = Math.max(...rs.map((r) => r.right));
+					const bottom = Math.min(innerHeight, Math.max(...rs.map((r) => r.bottom)));
+					return { x, y, width: right - x, height: bottom - y };
+				});
+				if (rect) await t.crop(`nexus-cards-${f.name}`, rect, `Nexus Home cards at ${f.name} px: healthy (5h + monthly), at limit (100%), and not available`, { pad: 8 });
+				await t.audit(`nexus home ${f.name}`);
+			});
+		}
+	},
+
 	async 'home: an accounts-changed hint redraws Home without a reload'(t) {
 		for (const f of [
 			{ name: 'desktop', width: 1440, height: 900 },

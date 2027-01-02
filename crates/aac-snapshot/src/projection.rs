@@ -657,7 +657,8 @@ mod tests {
                 "qwen",
                 "zai",
                 "opencode-go",
-                "mistral"
+                "mistral",
+                "nexus"
             ]
         );
     }

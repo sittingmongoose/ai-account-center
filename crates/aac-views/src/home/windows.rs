@@ -580,16 +580,18 @@ pub fn window_label(provider: Option<&str>, w: &Win) -> R<String> {
             label,
             "Usage",
         ),
-        Some("codex" | "claude" | "kimi-code" | "opencode-go" | "muse" | "qwen") => or_text(
-            match p {
-                "5h" => Some("5-hour"),
-                "week" => Some("Weekly"),
-                "month" => Some("Monthly"),
-                _ => None,
-            },
-            label,
-            "Usage",
-        ),
+        Some("codex" | "claude" | "kimi-code" | "opencode-go" | "muse" | "qwen" | "nexus") => {
+            or_text(
+                match p {
+                    "5h" => Some("5-hour"),
+                    "week" => Some("Weekly"),
+                    "month" => Some("Monthly"),
+                    _ => None,
+                },
+                label,
+                "Usage",
+            )
+        }
         _ => or_text(None, label, "Usage"),
     })
 }

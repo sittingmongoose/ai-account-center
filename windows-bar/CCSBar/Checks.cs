@@ -587,6 +587,19 @@ public static partial class Checks
             && Formatting.ProviderOrder(mistralAccounts).SequenceEqual(new[] { "mistral" });
         report.Checks["mistral_row_names_its_account_and_status"] = Formatting.AccountRowMeta(mistralAccounts[0]) == ("first", "Live 1m ago")
             && Formatting.AccountRowMeta(mistralAccounts[1]) == ("second", "Cached 3m ago");
+        var nexusAccounts = new[]
+        {
+            new DashboardAccount { Id = "nexus:acct:home", Provider = "nexus", ProviderLabel = "Nexus", Label = "Home", Email = "home@example.com", Plan = "pro", Status = "ok", SampledAt = Formatting.Now().AddMinutes(-1).ToString("O") },
+            new DashboardAccount { Id = "nexus:acct:work", Provider = "nexus", ProviderLabel = "Nexus", Label = "Work", Email = "work@example.com", Plan = "pro", Status = "ok", SampledAt = Formatting.Now().AddMinutes(-2).ToString("O") },
+            new DashboardAccount { Id = "nexus:acct:backup", Provider = "nexus", ProviderLabel = "Nexus", Label = "Backup", Email = null, Plan = null, Status = "unavailable" },
+        };
+        var nexusRows = Formatting.TrayRows("nexus", nexusAccounts);
+        report.Checks["nexus_accounts_are_separate_rows"] = nexusRows.Length == 3 && nexusRows.All(row => row.Length == 1)
+            && nexusRows.Select(row => row[0].Id).SequenceEqual(nexusAccounts.Select(account => account.Id))
+            && Formatting.PerAccountProviders.Contains("nexus")
+            && Formatting.ProviderOrder(nexusAccounts).SequenceEqual(new[] { "nexus" });
+        report.Checks["nexus_row_names_its_account_and_status"] = Formatting.AccountRowMeta(nexusAccounts[0]) == ("home", "Live 1m ago")
+            && Formatting.AccountRowMeta(nexusAccounts[2]) == ("Backup", "Unavailable");
         report.Checks["provider_order_keeps_any_provider"] = Formatting.ProviderOrder(mixed).SequenceEqual(new[] { "claude", "codex", "antigravity", "zai", "newcode" });
         var trayHidden = JsonSerializer.Deserialize<AccountDashboard>("{\"schemaVersion\":1,\"accounts\":[],\"providers\":[{\"id\":\"kimi-code\",\"visible\":true,\"trayVisible\":false},{\"id\":\"qwen\",\"visible\":false,\"trayVisible\":true},{\"id\":\"zai\",\"visible\":false},{\"id\":\"../x\",\"trayVisible\":false}]}", Formatting.Json)!;
         var trayHiddenNested = JsonSerializer.Deserialize<AccountDashboard>("{\"schemaVersion\":1,\"accounts\":[],\"settings\":{\"refreshIntervalSeconds\":60,\"hiddenProviders\":[\"muse\"],\"trayHiddenProviders\":[\"qwen\"]}}", Formatting.Json)!;

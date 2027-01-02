@@ -658,9 +658,9 @@ public static class Formatting
         return words.Length == 0 ? "" : "refills " + string.Join(" + ", words);
     }
 
-    public static readonly string[] PreferredOrder = { "claude", "codex", "antigravity", "cursor", "muse", "kimi-code", "qwen", "zai", "opencode-go", "mistral" };
+    public static readonly string[] PreferredOrder = { "claude", "codex", "antigravity", "cursor", "muse", "kimi-code", "qwen", "zai", "opencode-go", "mistral", "nexus" };
 
-    public static readonly string[] PerAccountProviders = { "opencode-go", "mistral" };
+    public static readonly string[] PerAccountProviders = { "opencode-go", "mistral", "nexus" };
 
     public static DashboardAccount[][] TrayRows(string provider, DashboardAccount[] accounts) =>
         PerAccountProviders.Contains(provider)
@@ -707,7 +707,7 @@ public static class Formatting
     public static string ProviderName(string provider, string? reported = null) => provider switch
     {
         "claude" => "Claude", "codex" => "Codex", "antigravity" => "Antigravity", "cursor" => "Cursor", "muse" => "Muse Code",
-        "kimi-code" => "Kimi Code", "qwen" => "Qwen Token Plan", "zai" => "Z.ai Coding Plan", "opencode-go" => "OpenCode Go", "mistral" => "Mistral Vibe",
+        "kimi-code" => "Kimi Code", "qwen" => "Qwen Token Plan", "zai" => "Z.ai Coding Plan", "opencode-go" => "OpenCode Go", "mistral" => "Mistral Vibe", "nexus" => "Nexus",
         _ => string.IsNullOrWhiteSpace(reported) ? provider : reported!
     };
 

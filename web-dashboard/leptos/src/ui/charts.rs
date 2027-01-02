@@ -21,7 +21,7 @@ pub fn key_color(key: &str) -> String {
 pub fn provider_hue(provider: &str) -> String {
     match provider {
         "claude" | "codex" | "antigravity" | "cursor" | "muse" | "kimi-code" | "qwen" | "zai"
-        | "opencode-go" | "mistral" => format!("var(--h-{provider})"),
+        | "opencode-go" | "mistral" | "nexus" => format!("var(--h-{provider})"),
         other => tool_bucket_hue(other).unwrap_or_else(|| "var(--ink-3)".into()),
     }
 }

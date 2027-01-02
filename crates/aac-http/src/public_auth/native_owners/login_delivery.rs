@@ -4838,6 +4838,35 @@ mod tests {
         assert_eq!(states(&receipt), ["delivered", "delivered"]);
     }
 
+    #[tokio::test]
+    async fn nexus_api_key_is_deliverable_through_central_logins() {
+        let fake = Fake::new(&["ubuntu", "nas1"]);
+        let known = known();
+        let mut reg = enrolled(&fake, &known).await;
+        let rows = super::accounts(&[json!({
+            "id": "nexus:acct:22222222",
+            "provider": "nexus",
+            "label": "Nexus"
+        })]);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].provider, "nexus");
+        let v = view(&reg, &known, rows.clone(), AT);
+        let api_kind = v.kinds.iter().find(|k| k.kind == "api-key").unwrap();
+        assert!(api_kind.providers.iter().any(|p| p == "nexus"));
+        let req = body(json!({
+            "kind": "api-key",
+            "provider": "nexus",
+            "account": "nexus:acct:22222222",
+            "secret": "nexus-fixture-key-not-real-4321",
+            "expiresOn": null,
+            "targets": targets(&[("ubuntu", "absent"), ("nas1", "absent")]),
+            "confirm": "deliver"
+        }));
+        let put = parse_put(&req, &rows, &known).unwrap();
+        let receipt = deliver(&fake, &mut reg, &known, put, AT).await.unwrap();
+        assert_eq!(states(&receipt), ["delivered", "delivered"]);
+    }
+
     #[cfg(unix)]
     #[test]
     fn the_delivered_claude_tokens_read_by_computer_and_fingerprint() {

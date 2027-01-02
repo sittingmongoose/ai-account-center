@@ -305,6 +305,7 @@ mod tests {
                     | "zai"
                     | "opencode-go"
                     | "mistral"
+                    | "nexus"
             );
             let built = provider(row, &[], &visibility, &lifecycle, false);
             assert_eq!(

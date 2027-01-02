@@ -184,6 +184,8 @@ fn mark_svg(name: &str) -> &'static str {
         "opencode-go" => include_str!("marks/opencode-go.svg"),
         "opencode-go-light" => include_str!("marks/opencode-go-light.svg"),
         "mistral" => include_str!("marks/mistral.svg"),
+        "nexus" => include_str!("marks/nexus.svg"),
+        "nexus-light" => include_str!("marks/nexus-light.svg"),
         _ => "",
     }
 }
@@ -202,7 +204,10 @@ fn mark_src(name: &str) -> String {
 }
 
 fn has_light_art(name: &str) -> bool {
-    matches!(name, "codex" | "cursor" | "qwen" | "zai" | "opencode-go")
+    matches!(
+        name,
+        "codex" | "cursor" | "qwen" | "zai" | "opencode-go" | "nexus"
+    )
 }
 
 pub fn mark_scale(name: &str) -> f64 {
@@ -217,6 +222,7 @@ pub fn mark_scale(name: &str) -> f64 {
         "zai" => 0.92,
         "opencode-go" => 0.84,
         "mistral" => 0.9,
+        "nexus" => 1.0,
         _ => 1.0,
     }
 }
@@ -236,6 +242,7 @@ pub fn ProviderMark(provider: String, #[prop(default = 22)] size: u32) -> impl I
             | "zai"
             | "opencode-go"
             | "mistral"
+            | "nexus"
     );
     let box_style = format!("width:{size}px;height:{size}px");
     view! {

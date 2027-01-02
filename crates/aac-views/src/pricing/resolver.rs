@@ -1182,4 +1182,37 @@ mod tests {
             Vec::<String>::new()
         );
     }
+
+    #[test]
+    fn nexus_and_opencode_go_deepseek_flash_keep_separate_prices() {
+        let mut resolver = cacheless();
+        assert_eq!(
+            wrong_prices(
+                &mut resolver,
+                &[
+                    (
+                        "accounts/fireworks/routers/deepseek-v4p1-flash-1214-flex",
+                        Some("nexus"),
+                        [0.075, 0.6, 0.0, 0.0],
+                    ),
+                    (
+                        "nexus/accounts/fireworks/routers/deepseek-v4p1-flash-1214-flex",
+                        None,
+                        [0.075, 0.6, 0.0, 0.0],
+                    ),
+                    (
+                        "deepseek-v4p1-flash-1214-flex",
+                        Some("nexus"),
+                        [0.075, 0.6, 0.0, 0.0],
+                    ),
+                    (
+                        "deepseek-v4.1-flash",
+                        Some("opencode-go"),
+                        [0.15, 0.6, 0.0, 0.003],
+                    ),
+                ]
+            ),
+            Vec::<String>::new()
+        );
+    }
 }

@@ -21,6 +21,7 @@ pub const PROVIDERS: &[(&str, &str, &str)] = &[
     ("zai", "Z.ai Coding Plan", "Z.ai Coding Plan"),
     ("opencode-go", "OpenCode Go", "OpenCode Go"),
     ("mistral", "Mistral Vibe", "Mistral Vibe"),
+    ("nexus", "Nexus", "Nexus (Fireworks)"),
 ];
 
 pub fn first_column() -> &'static [&'static str] {
@@ -760,7 +761,7 @@ mod tests {
         let view = view(&data, &ctx(), &clock(1_763_121_600_000.0));
         assert_eq!(view.version, 4);
         assert_eq!(view.col_a.len(), 3);
-        assert_eq!(view.col_b.len(), 7);
+        assert_eq!(view.col_b.len(), 8);
         assert_eq!(view.col_a[0].id, "claude");
         assert_eq!(view.col_a[2].id, "antigravity");
         assert_eq!(view.col_b[0].id, "cursor");

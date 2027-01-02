@@ -17,7 +17,7 @@ The dashboard serves five pages (`/`, `/analytics`, `/accounts`, `/status`,
 
 - **Home** shows Claude, then Codex and Antigravity (the live login on Ubuntu marked Active),
   then one card per account of the other providers (Cursor, Muse Code,
-  Kimi Code, Qwen, Z.ai, OpenCode Go, Mistral Vibe). Meters show provider-reported
+  Kimi Code, Qwen, Z.ai, OpenCode Go, Mistral Vibe, Nexus). Meters show provider-reported
   percentages with severity colours and reported overage. A missing reading is drawn as unavailable, never as zero.
   Fable appears only for Claude Max plans, from the `seven_day_fable` window.
   A window whose reset time has passed while its reading predates the reset
@@ -41,7 +41,7 @@ The dashboard serves five pages (`/`, `/analytics`, `/accounts`, `/status`,
   Code, Codex, the Muse Code CLI and Antigravity are their own provider's
   usage. OMP and zcode log a route per call (for example a Z.ai coding plan or
   Kimi Code), so their usage counts under that route's provider (Claude, Codex,
-  Antigravity, Muse Code, Cursor, Kimi Code, Qwen, Z.ai, OpenCode Go or Mistral Vibe). A
+  Antigravity, Muse Code, Cursor, Kimi Code, Qwen, Z.ai, OpenCode Go, Mistral Vibe or Nexus). A
   route no provider claims (a local model server, OpenRouter) counts as
   "Other", never a guess. The provider picker lists every provider with usage
   in the range; picking one shows its usage by model, and the session rows and
@@ -134,7 +134,7 @@ or marked "coming" where the server has no flow or route yet.
 | Antigravity | Google sign-in from the page (below) | The same sign-in, on the computer that keeps that row's login; the identity must be unchanged. A live Antigravity login of the account there is renewed too | Deletes the saved login; no trash; the live login cannot be removed |
 | Cursor | Guided app sign-in (one account) | Guided app sign-in, Open on Mac | With confirmation |
 | Muse Code | Re-check is live; sign-in reads "coming" | Re-check | With confirmation |
-| Kimi Code, Z.ai, OpenCode Go, Mistral Vibe | API key in a masked field; only its last 4 are shown afterwards | Replace key | Deletes the stored key |
+| Kimi Code, Z.ai, OpenCode Go, Mistral Vibe, Nexus | API key in a masked field; only its last 4 are shown afterwards | Replace key | Deletes the stored key |
 | Qwen | Guided browser-extension sign-in on Windows | Guided sign-in, Re-check | With confirmation |
 
 Antigravity's **Sign in again** and **Add** start `agy login --no-browser` on

@@ -1,7 +1,7 @@
 {
   "version": 1,
   "planRetryAfter": { "floorS": 30, "ceilingS": 86400, "defaultS": 600 },
-  "additionalProviders": ["antigravity", "muse", "cursor", "kimi-code", "qwen", "zai", "opencode-go", "mistral"],
+  "additionalProviders": ["antigravity", "muse", "cursor", "kimi-code", "qwen", "zai", "opencode-go", "mistral", "nexus"],
   "snapshotOrder": [
     "codex",
     "claude",
@@ -12,7 +12,8 @@
     "qwen",
     "zai",
     "opencode-go",
-    "mistral"
+    "mistral",
+    "nexus"
   ],
   "signInSessions": ["codex", "muse", "antigravity", "claude"],
   "apiCreditProviders": ["claude", "codex", "antigravity", "muse"],
@@ -28,6 +29,8 @@
     "opencode-go": "opencode-go",
     "opencode-zen": "opencode-go",
     "mistral": "mistral",
+    "nexus": "nexus",
+    "fireworks-nexus": "nexus",
     "cursor": "cursor",
     "muse-code": "muse",
     "google-antigravity": "antigravity"
@@ -154,6 +157,17 @@
       "analytics": { "order": 9, "label": "Mistral Vibe", "shortWindows": false },
       "page": { "signIn": "API key", "multi": true },
       "failover": { "label": "Mistral", "kinds": ["mistral-credential"] },
+      "quota": true
+    },
+    "nexus": {
+      "label": "Nexus",
+      "longLabel": "Nexus (Fireworks)",
+      "dashboard": true,
+      "card": true,
+      "keyStore": true,
+      "analytics": { "order": 10, "label": "Nexus", "shortWindows": false },
+      "page": { "signIn": "API key", "multi": true },
+      "failover": { "label": "Nexus", "kinds": ["nexus-account", "nexus-credential"] },
       "quota": true
     },
     "opencode-wallet": {

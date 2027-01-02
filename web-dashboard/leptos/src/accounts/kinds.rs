@@ -150,6 +150,18 @@ pub const KINDS: &[(&str, Kind)] = &[
             "Usage is read with the Mistral Vibe key: the monthly Vibe budget and API budget.",
         ),
     ),
+    (
+        "nexus",
+        kind(
+            "apikey",
+            "API key",
+            "key",
+            "API key",
+            2,
+            156,
+            "Usage is read with a Fireworks Nexus API key: the 5-hour rolling window and monthly usage.",
+        ),
+    ),
 ];
 
 pub fn account_kind(provider: &str) -> Option<&'static Kind> {

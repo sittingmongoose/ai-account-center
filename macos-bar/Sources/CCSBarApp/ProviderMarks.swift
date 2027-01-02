@@ -34,7 +34,7 @@ struct ProviderMark: View {
 
   static let scale: [String: CGFloat] = [
     "claude": 0.93, "codex": 0.95, "antigravity": 0.97, "cursor": 0.89, "muse": 1.0,
-    "kimi-code": 0.9, "qwen": 0.93, "zai": 0.92, "opencode-go": 0.84, "mistral": 0.9,
+    "kimi-code": 0.9, "qwen": 0.93, "zai": 0.92, "opencode-go": 0.84, "mistral": 0.9, "nexus": 1.0,
   ]
 
   var body: some View {
@@ -56,7 +56,7 @@ struct ProviderMark: View {
     [
       "claude": "Claude", "codex": "Codex", "antigravity": "Antigravity", "cursor": "Cursor", "muse": "Muse Code",
       "kimi-code": "Kimi Code", "qwen": "Qwen Token Plan", "zai": "Z.ai Coding Plan", "opencode-go": "OpenCode Go",
-      "mistral": "Mistral Vibe",
+      "mistral": "Mistral Vibe", "nexus": "Nexus",
     ][provider] ?? provider
   }
 }

@@ -1007,7 +1007,7 @@ fn workspace_crates_hold_no_table_list_literals() {
     let mut store_lists = BTreeSet::from([
         "collect.rs: antigravity,claude,codex,qwen",
         "run_identity.rs: muse,muse,zai,zai,qwen",
-        "secret.rs: codex,claude,antigravity,muse,cursor,kimi-code,qwen,zai,opencode-go,mistral",
+        "secret.rs: codex,claude,antigravity,muse,cursor,kimi-code,qwen,zai,opencode-go,mistral,nexus",
     ]);
     let mut scanned_files = 0usize;
     let mut offenders = Vec::new();

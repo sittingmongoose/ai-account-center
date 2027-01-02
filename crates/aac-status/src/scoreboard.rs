@@ -376,6 +376,7 @@ fn shared_harness(harness: &str) -> bool {
 fn provider_word(provider: &str) -> Option<&'static str> {
     Some(match provider {
         "mistral" | "mistral-vibe" | "vibe" => "Mistral Vibe",
+        "nexus" | "fireworks-nexus" => "Nexus",
         "devin" => "Devin",
         "omp" => "OMP",
         "zcode" => "zcode",

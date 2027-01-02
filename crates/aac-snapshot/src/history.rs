@@ -1342,6 +1342,59 @@ mod tests {
         assert!(keys.contains(&"vibe-monthly"));
         assert!(keys.contains(&"api-monthly"));
     }
+
+    #[test]
+    fn nexus_5h_and_monthly_windows_get_burn_pace_and_series() {
+        let mut ring = RecentReadings::new();
+        let reset_5h = js::iso_of(NOW + 2 * 60 * MINUTE).expect("reset 5h");
+        let reset_mo = js::iso_of(NOW + 10 * 24 * 60 * MINUTE).expect("reset monthly");
+        let make_row = |at_ms: i64, five_pct: f64, mo_pct: f64| {
+            json!({
+                "id": "nexus:acct:22222222",
+                "provider": "nexus",
+                "providerLabel": "Nexus",
+                "label": "Nexus",
+                "email": "home@example.test",
+                "plan": "pro",
+                "platform": "ubuntu",
+                "source": "Nexus usage on Ubuntu",
+                "status": "ok",
+                "sampledAt": js::iso_of(at_ms),
+                "windows": [
+                    {
+                        "key": "5h", "label": "5 hours", "kind": "rate_limit",
+                        "usedPercent": five_pct, "remainingPercent": 100.0 - five_pct,
+                        "resetAt": reset_5h, "windowMinutes": 300.0
+                    },
+                    {
+                        "key": "monthly", "label": "Monthly", "kind": "rate_limit",
+                        "usedPercent": mo_pct, "remainingPercent": 100.0 - mo_pct,
+                        "resetAt": reset_mo, "windowMinutes": null
+                    }
+                ]
+            })
+        };
+        ring.add(&[make_row(NOW - 60 * MINUTE, 10.0, 2.0)], NOW - 60 * MINUTE);
+        ring.add(&[make_row(NOW - 30 * MINUTE, 30.0, 6.0)], NOW - 30 * MINUTE);
+        let latest = make_row(NOW, 50.0, 10.0);
+        let rows = vec![latest];
+        let accounts = crate::projection::project_agent_usage(&rows, NOW, None, false);
+        let (rates, series) = usage_history(&rows, &accounts, None, NOW, Some(&ring));
+        let account_rates = rates.get("nexus:acct:22222222").expect("nexus burn rates");
+        let five_burn = account_rates
+            .get(&burn_key("5h", None, Some(300.0)))
+            .expect("5h burn");
+        assert_eq!(five_burn.pace, Some(40.0));
+        assert!(five_burn.projected_full_at.is_some());
+        assert_eq!(five_burn.runs_out_before_reset, Some(true));
+        let mo_burn = account_rates
+            .get(&burn_key("monthly", None, None))
+            .expect("monthly burn");
+        assert_eq!(mo_burn.pace, Some(8.0));
+        let keys: Vec<&str> = series.iter().map(|s| s.window.as_str()).collect();
+        assert!(keys.contains(&"5h"));
+        assert!(keys.contains(&"monthly"));
+    }
 }
 
 #[cfg(test)]

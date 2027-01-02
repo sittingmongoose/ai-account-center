@@ -15,11 +15,11 @@ use desktop::{
 };
 use muse::{CAPSULE_NAME, MuseError, ReqwestPortalTransport};
 use plans::{
-    MAX_BYTES, MISTRAL_BUDGET_URL, MISTRAL_SUBSCRIPTION_URL, ReqwestPlanTransport,
-    aac_key_credential, email_address, env_var_names, fetch_qwen, mistral_plan, opencode_aliases,
-    parse_go, parse_kimi, parse_mistral, parse_qwen, parse_zai, parse_zai_reset_packs,
-    plan_account, plan_string, qwen_console_capsule, qwen_credential, qwen_gateway_cookie,
-    safari_qwen_candidates,
+    MAX_BYTES, MISTRAL_BUDGET_URL, MISTRAL_SUBSCRIPTION_URL, NexusIdentity, ReqwestPlanTransport,
+    aac_key_credential, email_address, env_var_names, fetch_nexus, fetch_qwen, mistral_plan,
+    opencode_aliases, parse_go, parse_kimi, parse_mistral, parse_qwen, parse_zai,
+    parse_zai_reset_packs, plan_account, plan_string, qwen_console_capsule, qwen_credential,
+    qwen_gateway_cookie, read_nexus_identity, safari_qwen_candidates,
 };
 use regex::Regex;
 use serde_json::{Map, Value, json};
@@ -116,6 +116,24 @@ pub trait PlanTransport: Send + Sync {
         body: Option<&'a [u8]>,
         text: bool,
     ) -> Pin<Box<dyn Future<Output = Result<PlanHttpBody, CollectionError>> + Send + 'a>>;
+
+    fn request_headers<'a>(
+        &'a self,
+        _url: &'a str,
+        _headers: &'a [(String, String)],
+    ) -> Pin<Box<dyn Future<Output = Result<BTreeMap<String, String>, CollectionError>> + Send + 'a>>
+    {
+        Box::pin(async {
+            Err(CollectionError {
+                credential_rejected: false,
+                credential_expired: false,
+                status: "error",
+                message: "The usage service is unavailable or returned an invalid response.",
+                failure_code: None,
+                retry_after: None,
+            })
+        })
+    }
 }
 
 /// Structured Muse portal error matching Python `muse_console.MuseError`.
@@ -203,7 +221,8 @@ fn parse_additional_provider(provider: &str) -> Option<ProviderId> {
         | ProviderId::Qwen
         | ProviderId::Zai
         | ProviderId::OpencodeGo
-        | ProviderId::Mistral) => Some(id),
+        | ProviderId::Mistral
+        | ProviderId::Nexus) => Some(id),
         _ => None,
     }
 }
@@ -351,6 +370,7 @@ fn build_candidate(
     selectors: Vec<String>,
     credential: StoredCredential,
     muse_ctx: Option<Value>,
+    nexus_id: Option<&NexusIdentity>,
 ) -> Option<Value> {
     let provider = provider_id.as_str();
     let (access, address, plan, cred_val) = match credential {
@@ -368,7 +388,9 @@ fn build_candidate(
         }
         StoredCredential::Plan(v) => {
             let secret = v.get("secret")?.as_str()?.to_owned();
-            let addr = v.get("email").and_then(desktop_email);
+            let addr = nexus_id
+                .map(|info| info.email.clone())
+                .or_else(|| v.get("email").and_then(desktop_email));
             (secret, addr, None, v)
         }
     };
@@ -406,6 +428,16 @@ fn build_candidate(
             let gateway_pairs = cookie_header_pairs(&gateway).ok()?;
             material = json!([region, cookie_pairs, gateway_pairs]);
             ("qwen-session".to_owned(), material.clone())
+        }
+        ProviderId::Nexus => {
+            if let Some(info) = nexus_id {
+                (
+                    "nexus-account".to_owned(),
+                    Value::String(info.account_id.clone()),
+                )
+            } else {
+                ("nexus-credential".to_owned(), Value::String(access))
+            }
         }
         _ => (format!("{provider}-credential"), Value::String(access)),
     };
@@ -807,7 +839,24 @@ pub fn inventory_with(
         } else {
             None
         };
-        if let Some(item) = build_candidate(provider_id, &locator, selectors, cred, muse_ctx) {
+        let nexus_id = if provider_id == ProviderId::Nexus {
+            let StoredCredential::Plan(ref v) = cred else {
+                continue;
+            };
+            v.get("secret")
+                .and_then(Value::as_str)
+                .and_then(|s| read_nexus_identity(&ccs, s))
+        } else {
+            None
+        };
+        if let Some(item) = build_candidate(
+            provider_id,
+            &locator,
+            selectors,
+            cred,
+            muse_ctx,
+            nexus_id.as_ref(),
+        ) {
             candidates.push(item);
         }
     }
@@ -1087,6 +1136,7 @@ async fn collect_plan(
     credential: &Value,
     result: &mut Value,
     home: &Path,
+    ccs_dir: &Path,
     client: &dyn PlanTransport,
     now_secs: Option<f64>,
 ) -> Result<Option<Value>, CollectionError> {
@@ -1187,6 +1237,11 @@ async fn collect_plan(
                 .await
                 .ok()
                 .and_then(|payload| mistral_plan(&payload));
+            (plan, windows)
+        }
+        ProviderId::Nexus => {
+            let (identity, plan, windows) = fetch_nexus(client, ccs_dir, secret).await?;
+            result["email"] = json!(identity.email);
             (plan, windows)
         }
         ProviderId::Qwen => {
@@ -1296,6 +1351,7 @@ pub async fn collect_with(
                 cred_val,
                 &mut result,
                 home,
+                &ccs,
                 client,
                 env.now_secs,
             )

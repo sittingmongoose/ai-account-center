@@ -743,6 +743,7 @@ fn additional_handles_exact_providers_and_rejects_unknown_or_synthetic() {
         "zai",
         "opencode-go",
         "mistral",
+        "nexus",
     ] {
         assert!(additional::handles(p), "expected handles({p})");
     }

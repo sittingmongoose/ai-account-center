@@ -43,7 +43,7 @@ See every quota at a glance · claim resets before you hit a limit · let your a
 | 🔐 **Locked down** | Its own login, revocable per-device keys for the trays, HTTPS-proxy support, secrets kept out of logs. |
 | 🧾 **Honest numbers** | A missing reading shows as unavailable, never 0%. Cached readings say so and keep their real time. |
 
-**Providers:** Claude · Codex · Google Antigravity · Cursor · Muse Code · Kimi Code · Qwen Token Plan · Z.ai Coding Plan · OpenCode Go · Mistral Vibe
+**Providers:** Claude · Codex · Google Antigravity · Cursor · Muse Code · Kimi Code · Qwen Token Plan · Z.ai Coding Plan · OpenCode Go · Mistral Vibe · Nexus (Fireworks)
 
 ---
 
@@ -120,6 +120,7 @@ See every quota at a glance · claim resets before you hit a limit · let your a
 | **Z.ai Coding Plan** | Token windows, monthly requests, reset packs | — | API key |
 | **OpenCode Go** | 5-hour, weekly, monthly, wallet per account | — | API key |
 | **Mistral Vibe** | Monthly Vibe budget and API spend | — | API key |
+| **Nexus (Fireworks)** | 5-hour rolling window and monthly usage | — | API key |
 
 <sub>AI Account Center reads usage; it does not switch accounts. Account switching was removed on 2026-11-14: your agents pick their own accounts by burn rate and availability.</sub>
 

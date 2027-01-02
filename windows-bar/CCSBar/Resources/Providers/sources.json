@@ -186,5 +186,25 @@
     "files": {
       "mistral.png": "c760d6c741443c5194fd9f90a360e2e5ae0b40b1b826863fc6759dab00ac0189"
     }
+  },
+  {
+    "provider": "nexus",
+    "scale": 1,
+    "surfaces": "Official Fireworks AI Ember mark (#280016) on light surfaces, official Fireworks AI White mark (#FFFFFF) on dark surfaces.",
+    "licenseNote": "Fireworks AI and Fireworks Nexus are Fireworks AI trademarks. Official brand-v2 lockup artwork from docs.fireworks.ai/nexus/plans, unmodified; symbol cropped from the lockup.",
+    "sources": [
+      {
+        "url": "https://mintcdn.com/fireworksai/2WsCTZ_nnr7BBD_a/brand-v2/logos/Fireworks_Logo_Lockup_Core_White_RGB.svg",
+        "note": "official Fireworks AI dark-surface lockup, fetched 2027-01-02; symbol cropped"
+      },
+      {
+        "url": "https://mintcdn.com/fireworksai/2WsCTZ_nnr7BBD_a/brand-v2/logos/Fireworks_Logo_Lockup_Core_Ember_RGB.svg",
+        "note": "official Fireworks AI light-surface lockup, fetched 2027-01-02; symbol cropped"
+      }
+    ],
+    "files": {
+      "nexus.png": "09ef72ae79df7c6b12bbfdd8ecfbc1ef4fa6f6b6e5d446f4f6096ee2f4a96aaa",
+      "nexus-light.png": "31ca73c2ac6762596db26fc14dae489f2bdc3ddf5655587707b55ecff0e6139e"
+    }
   }
 ]
