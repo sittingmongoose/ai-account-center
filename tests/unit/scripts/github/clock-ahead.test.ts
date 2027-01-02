@@ -98,6 +98,19 @@ test('a test already red today is not named, because the clock is not why it is 
   expect(found.programs['js-pages'].redToday).toBe(1);
 });
 
+test('a test that is red today is named as one the clock could not be asked about', async () => {
+  const { root, report } = lab({ 'a fixture that ends in ten days': -3, 'a fixture far away': 400 });
+  const run = await ask(root, report);
+  expect(run.status, run.detail).toBe(0);
+  const found = answer(report);
+  expect(found.named).toEqual([]);
+  expect(found.couldNotAsk).toEqual(['js-pages: a fixture that ends in ten days']);
+  expect(found.programs['js-pages'].couldNotAsk).toEqual(['a fixture that ends in ten days']);
+  expect(found.asked).toBe(2);
+  expect(run.stdout).toContain('CLOCK_AHEAD_NOT_ASKED js-pages: a fixture that ends in ten days');
+  expect(run.stdout).toContain('asked 2 tests, 0 named, 1 could not be asked');
+});
+
 test('a tree whose tests all outlast the clock answers with no name', async () => {
   const { root, report } = lab({ 'a fixture far away': 400 });
   const run = await ask(root, report);
