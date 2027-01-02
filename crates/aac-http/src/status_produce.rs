@@ -5841,6 +5841,63 @@ mod machine_deadline_tests {
         );
     }
 
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_computer_the_fleet_lists_is_asked_while_one_of_the_seven_hangs() {
+        let mut lost = Vec::new();
+        for (name, hung, each_ms) in [
+            ("none hangs", 0usize, 0u64),
+            ("one hangs 20 s of 45", 1, 2_000),
+            ("one hangs the whole pass", 1, 60_000),
+        ] {
+            let (_scratch, root, produce) = produce_in_scratch();
+            configure_share(&produce, &root);
+            produce
+                .machine_pass_deadline_ms
+                .store(4_500, Ordering::SeqCst);
+            produce.machine_probe_concurrency.store(3, Ordering::SeqCst);
+            let slow: Vec<String> = aac_status::computers::machine_ids()
+                .into_iter()
+                .take(hung)
+                .map(str::to_owned)
+                .collect();
+            set_probe(
+                &produce,
+                Arc::new(move |machine, _, _, _, _| {
+                    let wait = slow.contains(&machine);
+                    let future: futures_util::future::BoxFuture<'static, Result<Sample, String>> =
+                        Box::pin(async move {
+                            if wait {
+                                tokio::time::sleep(Duration::from_millis(each_ms)).await;
+                                return Err("The machine did not answer in time.".to_owned());
+                            }
+                            tokio::time::sleep(Duration::from_millis(100)).await;
+                            Ok(fixture_sample())
+                        });
+                    future
+                }),
+            );
+            set_fleet(
+                &produce,
+                fleet_of(json!([{"name": "rev-extra", "ssh": "rev-extra"}])),
+            );
+            produce.collect_machines_running().await;
+            let doc = machines_now(&produce);
+            let row = machine_row(&doc, "rev-extra");
+            println!(
+                "{name}: readAt={} problems={}",
+                row["readAt"], row["problems"]
+            );
+            if row["readAt"].as_str().is_none() {
+                lost.push(name);
+            }
+        }
+        assert!(
+            lost.is_empty(),
+            "the computer the fleet lists was not asked in {lost:?}"
+        );
+    }
+
     #[test]
     fn a_fleet_entry_that_gives_no_plain_route_is_listed_with_its_problem() {
         let rows = fleet_extra_rows(&json!({"machines": [
