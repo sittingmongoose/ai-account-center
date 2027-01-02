@@ -212,10 +212,8 @@ pub fn reset_rows_of(account: Acc, windows: &[Win]) -> R<Vec<ResetRow>> {
     Ok(rows)
 }
 
-const LIVE_WORD: &str = "Live";
-
 const READING_WORDS: [(&str, &str); 5] = [
-    (LIVE_WORD, "Read from the provider at the last refresh."),
+    ("Live", "Read from the provider at the last refresh."),
     ("Cached", "This is the last successful reading."),
     (
         "Sign-in needed",
@@ -233,13 +231,9 @@ pub fn reading_rest<'a>(status: &str, message: &'a str) -> R<&'a str> {
     Ok(lookup(&READING_WORDS, status)?.unwrap_or(""))
 }
 
-/// The sentence behind a reading's age on a row; empty while its reading is live.
+/// The words a row draws behind a reading's age: the account's own, and nothing else.
 pub fn kept_reason(account: Acc) -> R<String> {
-    let status = status_word(account)?;
-    if status == LIVE_WORD {
-        return Ok(String::new());
-    }
-    Ok(reading_rest(&status, text(account.get("message")))?.to_owned())
+    Ok(text(account.get("message")).to_owned())
 }
 
 fn names_computer(source: &str, computer: &str) -> bool {

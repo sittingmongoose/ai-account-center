@@ -93,10 +93,11 @@ pub fn row_status(
         .as_object()
         .and_then(|account| aac_views::home::details::kept_reason(account).ok())
         .unwrap_or_default();
+    let in_line = reason.strip_suffix('.').unwrap_or(&reason).to_owned();
     let (sampled, why, tip) = match sampled_at {
         Some(at) => (
             format!("sampled {}", words::relative_ms((clock.now - at) as i64)),
-            reason,
+            in_line,
             format!(
                 "Last reading {}{}",
                 super::format_ms(clock, at, super::DATE_TIME),
@@ -113,7 +114,7 @@ pub fn row_status(
                 String::new(),
                 "No reading has arrived yet".into(),
             ),
-            reason => (String::new(), reason.clone(), reason),
+            reason => (String::new(), in_line, reason),
         },
     };
     (word, sampled, why, tip)
