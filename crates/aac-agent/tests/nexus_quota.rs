@@ -1,7 +1,8 @@
 #![allow(clippy::unwrap_used)]
 
 use aac_agent::failover_additional::{
-    self as additional, AdditionalEnv, CollectionError, PlanHttpBody, PlanTransport,
+    self as additional, AdditionalEnv, CollectionError, PlanHeadersFuture, PlanHttpBody,
+    PlanTransport,
 };
 use serde_json::{Value, json};
 use std::{
@@ -81,8 +82,7 @@ impl PlanTransport for Mock {
         &'a self,
         url: &'a str,
         headers: &'a [(String, String)],
-    ) -> Pin<Box<dyn Future<Output = Result<BTreeMap<String, String>, CollectionError>> + Send + 'a>>
-    {
+    ) -> PlanHeadersFuture<'a> {
         self.calls
             .lock()
             .unwrap()

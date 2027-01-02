@@ -106,6 +106,10 @@ pub struct CollectionError {
     pub credential_expired: bool,
 }
 
+/// Future resolving to lowercased response headers from a [`PlanTransport`].
+pub type PlanHeadersFuture<'a> =
+    Pin<Box<dyn Future<Output = Result<BTreeMap<String, String>, CollectionError>> + Send + 'a>>;
+
 /// Injectable HTTP transport for additional-provider quota endpoints.
 pub trait PlanTransport: Send + Sync {
     /// Issue a bounded GET or POST request.
@@ -117,12 +121,12 @@ pub trait PlanTransport: Send + Sync {
         text: bool,
     ) -> Pin<Box<dyn Future<Output = Result<PlanHttpBody, CollectionError>> + Send + 'a>>;
 
+    /// Issue a bounded GET request and return lowercased response headers.
     fn request_headers<'a>(
         &'a self,
         _url: &'a str,
         _headers: &'a [(String, String)],
-    ) -> Pin<Box<dyn Future<Output = Result<BTreeMap<String, String>, CollectionError>> + Send + 'a>>
-    {
+    ) -> PlanHeadersFuture<'a> {
         Box::pin(async {
             Err(CollectionError {
                 credential_rejected: false,

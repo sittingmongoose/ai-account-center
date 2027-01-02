@@ -369,8 +369,8 @@ public static class FixtureRender
                 SampledAt = fixture.UpdatedAt,
                 Windows = new()
                 {
-                    new QuotaWindow { Key = "5h", Label = "5 hours", Kind = "rate_limit", UsedPercent = 12.5, RemainingPercent = 87.5, WindowMinutes = 300, ResetAt = "2027-01-02T22:00:00.000Z", Status = "ok", SampledAt = fixture.UpdatedAt },
-                    new QuotaWindow { Key = "monthly", Label = "Monthly", Kind = "rate_limit", UsedPercent = 3.25, RemainingPercent = 96.75, ResetAt = "2027-02-02T17:00:00.000Z", Status = "ok", SampledAt = fixture.UpdatedAt },
+                    new QuotaWindow { Key = "5h", Label = "5 hours", Kind = "rate_limit", UsedPercent = 12.5, RemainingPercent = 87.5, WindowMinutes = 300, ResetAt = "2026-10-01T18:15:58.000Z", Status = "ok", SampledAt = fixture.UpdatedAt },
+                    new QuotaWindow { Key = "monthly", Label = "Monthly", Kind = "rate_limit", UsedPercent = 3.25, RemainingPercent = 96.75, ResetAt = "2026-10-19T15:15:58.000Z", Status = "ok", SampledAt = fixture.UpdatedAt },
                 },
             });
             nexusThree.Accounts.Add(new DashboardAccount
@@ -387,8 +387,8 @@ public static class FixtureRender
                 SampledAt = fixture.UpdatedAt,
                 Windows = new()
                 {
-                    new QuotaWindow { Key = "5h", Label = "5 hours", Kind = "rate_limit", UsedPercent = 100.0, RemainingPercent = 0.0, WindowMinutes = 300, ResetAt = "2027-01-02T22:00:00.000Z", Status = "ok", SampledAt = fixture.UpdatedAt },
-                    new QuotaWindow { Key = "monthly", Label = "Monthly", Kind = "rate_limit", UsedPercent = 62.0, RemainingPercent = 38.0, ResetAt = "2027-02-02T17:00:00.000Z", Status = "ok", SampledAt = fixture.UpdatedAt },
+                    new QuotaWindow { Key = "5h", Label = "5 hours", Kind = "rate_limit", UsedPercent = 100.0, RemainingPercent = 0.0, WindowMinutes = 300, ResetAt = "2026-10-01T18:15:58.000Z", Status = "ok", SampledAt = fixture.UpdatedAt },
+                    new QuotaWindow { Key = "monthly", Label = "Monthly", Kind = "rate_limit", UsedPercent = 62.0, RemainingPercent = 38.0, ResetAt = "2026-10-19T15:15:58.000Z", Status = "ok", SampledAt = fixture.UpdatedAt },
                 },
             });
             nexusThree.Accounts.Add(new DashboardAccount

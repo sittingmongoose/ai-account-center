@@ -1382,7 +1382,7 @@ mod tests {
         let (rates, series) = usage_history(&rows, &accounts, None, NOW, Some(&ring));
         let account_rates = rates.get("nexus:acct:22222222").expect("nexus burn rates");
         let five_burn = account_rates
-            .get(&burn_key("5h", None, Some(300.0)))
+            .get(&burn_key("5h", None, None))
             .expect("5h burn");
         assert_eq!(five_burn.pace, Some(40.0));
         assert!(five_burn.projected_full_at.is_some());

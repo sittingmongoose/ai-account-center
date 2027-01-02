@@ -231,8 +231,8 @@ enum ReviewR2Check {
         "source": "Native quota", "status": "ok", "message": NSNull(), "sampledAt": updatedAt, "fetchedAt": updatedAt, "isActive": false,
         "capabilities": ["claudePlatforms": []],
         "windows": [
-          ["key": "5h", "label": "5 hours", "kind": "rate_limit", "usedPercent": 12.5, "remainingPercent": 87.5, "windowMinutes": 300.0, "resetAt": "2027-01-02T22:00:00Z", "status": "ok", "sampledAt": updatedAt],
-          ["key": "monthly", "label": "Monthly", "kind": "rate_limit", "usedPercent": 3.25, "remainingPercent": 96.75, "resetAt": "2027-02-02T17:00:00Z", "status": "ok", "sampledAt": updatedAt],
+          ["key": "5h", "label": "5 hours", "kind": "rate_limit", "usedPercent": 12.5, "remainingPercent": 87.5, "windowMinutes": 300.0, "resetAt": "2026-10-01T18:15:58Z", "status": "ok", "sampledAt": updatedAt],
+          ["key": "monthly", "label": "Monthly", "kind": "rate_limit", "usedPercent": 3.25, "remainingPercent": 96.75, "resetAt": "2026-10-19T15:15:58Z", "status": "ok", "sampledAt": updatedAt],
         ],
       ],
       [
@@ -241,8 +241,8 @@ enum ReviewR2Check {
         "source": "Native quota", "status": "ok", "message": NSNull(), "sampledAt": updatedAt, "fetchedAt": updatedAt, "isActive": false,
         "capabilities": ["claudePlatforms": []],
         "windows": [
-          ["key": "5h", "label": "5 hours", "kind": "rate_limit", "usedPercent": 100.0, "remainingPercent": 0.0, "windowMinutes": 300.0, "resetAt": "2027-01-02T22:00:00Z", "status": "ok", "sampledAt": updatedAt],
-          ["key": "monthly", "label": "Monthly", "kind": "rate_limit", "usedPercent": 62.0, "remainingPercent": 38.0, "resetAt": "2027-02-02T17:00:00Z", "status": "ok", "sampledAt": updatedAt],
+          ["key": "5h", "label": "5 hours", "kind": "rate_limit", "usedPercent": 100.0, "remainingPercent": 0.0, "windowMinutes": 300.0, "resetAt": "2026-10-01T18:15:58Z", "status": "ok", "sampledAt": updatedAt],
+          ["key": "monthly", "label": "Monthly", "kind": "rate_limit", "usedPercent": 62.0, "remainingPercent": 38.0, "resetAt": "2026-10-19T15:15:58Z", "status": "ok", "sampledAt": updatedAt],
         ],
       ],
       [

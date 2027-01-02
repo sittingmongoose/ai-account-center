@@ -1,5 +1,5 @@
 use crate::failover_additional::{
-    CollectionError, DpapiUnprotect, PlanHttpBody, PlanTransport,
+    CollectionError, DpapiUnprotect, PlanHeadersFuture, PlanHttpBody, PlanTransport,
     desktop::{ReadTracker, now_unix_secs, parse_iso_utc},
 };
 use aac_core::sha256_hex;
@@ -558,7 +558,7 @@ pub(crate) fn parse_nexus_usage(payload: &Value) -> Result<Vec<Value>, Collectio
 fn title_plan_label(raw: &str) -> Option<String> {
     let lower = raw.trim().to_ascii_lowercase();
     let mut words = lower
-        .split(|c| c == '_' || c == '-' || c == ' ')
+        .split(['_', '-', ' '])
         .filter(|w| !w.is_empty())
         .map(|w| {
             let mut chars = w.chars();
@@ -2794,8 +2794,7 @@ impl PlanTransport for ReqwestPlanTransport {
         &'a self,
         url: &'a str,
         headers: &'a [(String, String)],
-    ) -> Pin<Box<dyn Future<Output = Result<BTreeMap<String, String>, CollectionError>> + Send + 'a>>
-    {
+    ) -> PlanHeadersFuture<'a> {
         Box::pin(async move {
             let remaining = self.deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
