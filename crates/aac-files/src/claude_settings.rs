@@ -472,6 +472,26 @@ mod tests {
     }
 
     #[test]
+    fn a_settings_link_into_a_file_this_reader_cannot_open_is_unreadable_not_token_free() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = crate::path::node::absolute(dir.path()).unwrap();
+        let profile = home.join(".claude-t3/closed");
+        let target = home.join(".claude-t3/closed-target.json");
+        fs::create_dir_all(&profile).unwrap();
+        write_private(
+            &target,
+            &serde_json::json!({"env": {"CLAUDE_CODE_OAUTH_TOKEN": TOKEN}}),
+        );
+        fs::set_permissions(&target, fs::Permissions::from_mode(0o000)).unwrap();
+        std::os::unix::fs::symlink(&target, profile.join(FILE_NAME)).unwrap();
+        assert_eq!(
+            inspect(&home, &profile),
+            Inspection::Unreadable(io::ErrorKind::PermissionDenied),
+            "a settings file this reader cannot open says so, rather than saying it holds no token"
+        );
+    }
+
+    #[test]
     fn a_home_profile_linked_into_the_other_allowed_root_is_still_checked() {
         let dir = tempfile::tempdir().unwrap();
         let base = crate::path::node::absolute(dir.path()).unwrap();
@@ -568,6 +588,21 @@ mod tests {
 
         let foreign = profile_with_settings(&home, "foreign", "*S-1-5-20")?;
         assert!(matches!(inspect(&home, &foreign), Inspection::Unsafe(_)));
+        Ok(())
+    }
+
+    #[test]
+    fn a_settings_file_whose_rights_deny_this_reader_is_unreadable_not_token_free() -> io::Result<()>
+    {
+        let dir = tempfile::tempdir()?;
+        let home = crate::path::node::absolute(dir.path()).expect("absolute tempdir");
+        let denied = profile_with_settings(&home, "denied", "*S-1-5-32-544")?;
+        run_icacls(&denied.join(FILE_NAME), &["/deny", "*S-1-5-32-545:R"])?;
+        assert_eq!(
+            inspect(&home, &denied),
+            Inspection::Unreadable(io::ErrorKind::PermissionDenied),
+            "a settings file this reader may not open says so, rather than saying it holds no token"
+        );
         Ok(())
     }
 
