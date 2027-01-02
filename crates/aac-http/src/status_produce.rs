@@ -1563,62 +1563,64 @@ impl Produce {
                 }
             },
         );
-        let fleet_beside = async {
-            match fleet_task {
+        let fleet_owner = Arc::clone(self);
+        let fleet_beside = async move {
+            let read = match fleet_task {
                 Some(task) => match tokio::time::timeout_at(pass_deadline, task).await {
                     Ok(Ok(read)) => Some(read),
                     _ => None,
                 },
                 None => None,
+            };
+            let mut fleet_problems = Vec::new();
+            let fleet: Vec<FleetRow> = match read {
+                Some(Ok(fleet)) => {
+                    let read = fleet_extra_rows(&fleet);
+                    fleet_problems = read.problems;
+                    read.rows
+                }
+                Some(Err(_)) => Vec::new(),
+                None => {
+                    fleet_problems.push(
+                        "The fleet file was not read in time; the computers it lists are not listed this time."
+                            .to_owned(),
+                    );
+                    Vec::new()
+                }
+            };
+            fleet_owner.replace_fleet(&fleet);
+            fleet_owner.set_fleet_problems(fleet_problems);
+            let fleet_reads: Vec<MachineRead> = fleet
+                .iter()
+                .filter_map(|row| {
+                    row.ssh
+                        .as_ref()
+                        .map(|ssh| (row.id.clone(), None, Some(ssh.clone()), false))
+                })
+                .collect();
+            let mut fleet_finished: HashSet<String> = HashSet::new();
+            if !fleet_reads.is_empty() {
+                let left = pass_deadline
+                    .saturating_duration_since(tokio::time::Instant::now())
+                    .as_millis() as u64;
+                if left > 0 {
+                    let owner = Arc::clone(&fleet_owner);
+                    let read = fleet_owner
+                        .read_machine_results_with(
+                            fleet_reads,
+                            left,
+                            concurrency,
+                            move |machine, result| {
+                                owner.hold_fleet_result(&machine, result, now_i64);
+                            },
+                        )
+                        .await;
+                    fleet_finished = read.into_iter().map(|(machine, _)| machine).collect();
+                }
             }
+            (fleet, fleet_finished)
         };
-        let (finished, fleet_read) = tokio::join!(seven, fleet_beside);
-        let mut fleet_problems = Vec::new();
-        let fleet: Vec<FleetRow> = match fleet_read {
-            Some(Ok(fleet)) => {
-                let read = fleet_extra_rows(&fleet);
-                fleet_problems = read.problems;
-                read.rows
-            }
-            Some(Err(_)) => Vec::new(),
-            None => {
-                fleet_problems.push(
-                    "The fleet file was not read in time; the computers it lists are not listed this time."
-                        .to_owned(),
-                );
-                Vec::new()
-            }
-        };
-        self.replace_fleet(&fleet);
-        self.set_fleet_problems(fleet_problems);
-        let fleet_reads: Vec<MachineRead> = fleet
-            .iter()
-            .filter_map(|row| {
-                row.ssh
-                    .as_ref()
-                    .map(|ssh| (row.id.clone(), None, Some(ssh.clone()), false))
-            })
-            .collect();
-        let mut fleet_finished: HashSet<String> = HashSet::new();
-        if !fleet_reads.is_empty() {
-            let left = pass_deadline
-                .saturating_duration_since(tokio::time::Instant::now())
-                .as_millis() as u64;
-            if left > 0 {
-                let owner = Arc::clone(self);
-                let read = self
-                    .read_machine_results_with(
-                        fleet_reads,
-                        left,
-                        concurrency,
-                        move |machine, result| {
-                            owner.hold_fleet_result(&machine, result, now_i64);
-                        },
-                    )
-                    .await;
-                fleet_finished = read.into_iter().map(|(machine, _)| machine).collect();
-            }
-        }
+        let (finished, (fleet, fleet_finished)) = tokio::join!(seven, fleet_beside);
         let mut finished_ids: HashSet<String> =
             finished.into_iter().map(|(machine, _)| machine).collect();
         {
