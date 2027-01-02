@@ -52,8 +52,10 @@ function logLine(job: string, step: string, text: string): string {
 }
 
 export function computersOf(key: string, job: Job): { name: string; os?: string }[] {
-  let picks: Record<string, string>[] = [{}];
-  for (const [axis, values] of Object.entries(job.strategy?.matrix ?? {})) {
+  const matrix = job.strategy?.matrix ?? {};
+  const included = matrix['include'] as unknown as Record<string, string>[] | undefined;
+  let picks: Record<string, string>[] = included ? included.map((entry) => ({ ...entry })) : [{}];
+  for (const [axis, values] of included ? [] : Object.entries(matrix)) {
     const listed: string[] =
       typeof values === 'string' ? JSON.parse(values.match(/ \|\| '(\[.*\])'\) \}\}$/)![1]) : values;
     picks = picks.flatMap((pick) => listed.map((value) => ({ ...pick, [axis]: value })));

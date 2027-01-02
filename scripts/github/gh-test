@@ -153,8 +153,14 @@ def computers_of(job):
         if re.search(r"^    strategy:", job, re.M):
             refuse("push-ci.yml changed its shape: a job has a strategy without a readable matrix")
         return 1
+    lines = matrix.group(1).splitlines()
+    if lines and lines[0].rstrip() == "        include:":
+        items = [line for line in lines[1:] if re.match(r"^          - ", line)]
+        if not items:
+            refuse("push-ci.yml changed its shape: cannot count the matrix include")
+        return len(items)
     count = 1
-    for line in matrix.group(1).splitlines():
+    for line in lines:
         values = re.fullmatch(MATRIX_LINE, line)
         if not values:
             refuse(f"push-ci.yml changed its shape: cannot count the matrix line {line.strip()}")

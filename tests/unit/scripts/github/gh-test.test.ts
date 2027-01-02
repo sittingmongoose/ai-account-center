@@ -515,6 +515,20 @@ describe('the rehearsal of Push CI', () => {
     }
   });
 
+  test('an include matrix counts one computer per entry', async () => {
+    const named = pushCiSource.replace(
+      '\n  validate:\n',
+      '\n  validate:\n    name: validate (${{ matrix.name }})\n    strategy:\n      matrix:\n        include:\n          - name: one\n          - name: two\n          - name: three\n'
+    );
+    const whole = await runTool(makeLab(named), 'push-ci');
+    expect(whole.results.filter((line) => line.includes('validate')), whole.stderr).toEqual([
+      'RESULT validate (one): PASSED',
+      'RESULT validate (two): PASSED',
+      'RESULT validate (three): PASSED',
+    ]);
+    expect(whole.status).toBe(0);
+  });
+
   test('the real push-ci.yml: every job gets the large limit and every own limit is found', async () => {
     const entries = Object.entries(official.jobs).filter(([name]) => name !== 'ci-gate');
     const minutes: Record<string, number> = {};
