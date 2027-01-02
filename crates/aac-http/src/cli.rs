@@ -301,10 +301,10 @@ mod tests {
 
     #[test]
     fn a_port_of_zero_asks_the_operating_system_for_a_free_one() {
-        let Listen { addresses, .. } = listen(&["dashboard".into(), "--port".into(), "0".into()])
-            .expect("port 0 is a free port");
+        let Listen { addresses, .. } =
+            listen(&["--port".into(), "0".into()]).expect("port 0 is a free port");
         assert_eq!(addresses, vec![SocketAddr::from(([127, 0, 0, 1], 0))]);
-        assert!(listen(&["dashboard".into(), "--port".into(), "4294967296".into()]).is_err());
+        assert!(listen(&["--port".into(), "4294967296".into()]).is_err());
     }
 
     #[test]
