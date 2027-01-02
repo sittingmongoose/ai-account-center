@@ -1,0 +1,86 @@
+{
+	"note": "The Codex rows the Logins plate draws, as the card makes them: `crates/aac-views/src/logins.rs` composes each case here and must make exactly this row. The page check stubs this answer, so its pictures are the view's own words.",
+	"rows": {
+		"renewed, four days left": {
+			"host": "ubuntu",
+			"endsInDays": 4,
+			"renewable": true,
+			"account": {
+				"provider": "codex",
+				"email": "home@example.test",
+				"host": "ubuntu",
+				"source": "Codex local quota on Ubuntu",
+				"status": "ok"
+			},
+			"row": {
+				"id": "codex:ubuntu:Codex:home@example.test",
+				"provider": "codex",
+				"providerLabel": "Codex",
+				"account": "home@example.test",
+				"computer": "Ubuntu",
+				"tool": "Codex",
+				"location": "Codex home",
+				"kind": "tool",
+				"kindLabel": "Tool sign-in",
+				"endsText": "in 4 days",
+				"renewer": "AAC",
+				"health": "ok",
+				"healthText": "Renews itself"
+			}
+		},
+		"renewed, ended two days ago": {
+			"host": "mac",
+			"endsInDays": -2,
+			"renewable": true,
+			"account": {
+				"provider": "codex",
+				"email": "work@example.test",
+				"host": "mac",
+				"source": "Codex local quota on the Mac",
+				"status": "ok"
+			},
+			"row": {
+				"id": "codex:mac:Codex:work@example.test",
+				"provider": "codex",
+				"providerLabel": "Codex",
+				"account": "work@example.test",
+				"computer": "Mac",
+				"tool": "Codex",
+				"location": "Codex home",
+				"kind": "tool",
+				"kindLabel": "Tool sign-in",
+				"endsText": "ended 2 days ago",
+				"renewer": "AAC",
+				"health": "ended",
+				"healthText": "Ended"
+			}
+		},
+		"no refresh token, four days left": {
+			"host": "windows",
+			"endsInDays": 4,
+			"renewable": false,
+			"account": {
+				"provider": "codex",
+				"email": "example@example.test",
+				"host": "windows",
+				"source": "Codex local quota on Windows",
+				"status": "ok"
+			},
+			"row": {
+				"id": "codex:windows:Codex:example@example.test",
+				"provider": "codex",
+				"providerLabel": "Codex",
+				"account": "example@example.test",
+				"computer": "Windows",
+				"tool": "Codex",
+				"location": "Codex home",
+				"kind": "tool",
+				"kindLabel": "Tool sign-in",
+				"endsText": "in 4 days",
+				"renewer": "Codex itself",
+				"health": "expiring",
+				"healthText": "Ends soon"
+			}
+		}
+	}
+}

@@ -986,6 +986,117 @@ mod tests {
     }
 
     #[test]
+    fn the_codex_rows_the_page_check_draws_are_the_rows_the_card_makes() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../web-dashboard/tests/browser/checks/fixtures/codex-end-rows.json"
+        );
+        let text = std::fs::read_to_string(path).expect("the page check's rows");
+        let fixture: serde_json::Value =
+            serde_json::from_str(&text).expect("the page check's rows");
+        let cases = fixture["rows"].as_object().expect("the page check's cases");
+        assert!(!cases.is_empty());
+        for (name, case) in cases {
+            let host = case["host"].as_str().expect("a host").to_owned();
+            let account = case["account"].clone();
+            let ends = NOW + case["endsInDays"].as_i64().expect("days") * DAY_MS;
+            let inventory = BTreeMap::from([(
+                (host.clone(), "codex"),
+                ToolInventory {
+                    attempted_at: NOW,
+                    last_read: Some(Read {
+                        started_at: NOW,
+                        read_at: NOW,
+                        rows: vec![ToolLogin {
+                            account: Some(
+                                account["email"]
+                                    .as_str()
+                                    .expect("the account's email")
+                                    .to_owned(),
+                            ),
+                            location: Location::CodexHome,
+                            ends_at: Some(ends),
+                            changed_at: None,
+                            renewable: case["renewable"].as_bool().expect("renewable"),
+                        }],
+                    }),
+                },
+            )]);
+            let view = compose(&[account], None, &[], &[], &inventory, NOW);
+            let row = view
+                .rows
+                .iter()
+                .find(|row| row.provider == "codex")
+                .expect("the codex row");
+            let wanted = &case["row"];
+            let word = |key: &str| {
+                wanted[key]
+                    .as_str()
+                    .unwrap_or_else(|| panic!("{name}: {key}"))
+            };
+            assert_eq!(row.id, word("id"), "{name}");
+            assert_eq!(row.provider, word("provider"), "{name}");
+            assert_eq!(row.provider_label, word("providerLabel"), "{name}");
+            assert_eq!(row.account, word("account"), "{name}");
+            assert_eq!(row.computer, word("computer"), "{name}");
+            assert_eq!(row.tool, word("tool"), "{name}");
+            assert_eq!(row.location, word("location"), "{name}");
+            assert_eq!(row.kind, word("kind"), "{name}");
+            assert_eq!(row.kind_label, word("kindLabel"), "{name}");
+            assert_eq!(row.ends_text, word("endsText"), "{name}");
+            assert_eq!(row.ends_at, Some(iso(ends)), "{name}");
+            assert_eq!(row.renewer, word("renewer"), "{name}");
+            assert_eq!(row.health, word("health"), "{name}");
+            assert_eq!(row.health_text, word("healthText"), "{name}");
+        }
+    }
+
+    #[test]
+    fn the_plate_counts_only_the_logins_that_end_soon() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../web-dashboard/tests/browser/checks/fixtures/codex-end-rows.json"
+        );
+        let text = std::fs::read_to_string(path).expect("the page check's rows");
+        let fixture: serde_json::Value =
+            serde_json::from_str(&text).expect("the page check's rows");
+        let cases = fixture["rows"].as_object().expect("the page check's cases");
+        let accounts: Vec<serde_json::Value> =
+            cases.values().map(|case| case["account"].clone()).collect();
+        let mut inventory = empty_inventory();
+        for case in cases.values() {
+            let host = case["host"].as_str().expect("a host").to_owned();
+            let ends = NOW + case["endsInDays"].as_i64().expect("days") * DAY_MS;
+            inventory.insert(
+                (host, "codex"),
+                ToolInventory {
+                    attempted_at: NOW,
+                    last_read: Some(Read {
+                        started_at: NOW,
+                        read_at: NOW,
+                        rows: vec![ToolLogin {
+                            account: Some(
+                                case["account"]["email"]
+                                    .as_str()
+                                    .expect("the account's email")
+                                    .to_owned(),
+                            ),
+                            location: Location::CodexHome,
+                            ends_at: Some(ends),
+                            changed_at: None,
+                            renewable: case["renewable"].as_bool().expect("renewable"),
+                        }],
+                    }),
+                },
+            );
+        }
+        let view = compose(&accounts, None, &[], &[], &inventory, NOW);
+        assert_eq!(view.counts.total, cases.len() as u32);
+        assert_eq!(view.counts.expiring, 1);
+        assert_eq!(view.counts.needs_you, 1);
+    }
+
+    #[test]
     fn a_renewed_claude_sign_in_reads_its_end_and_renewer_per_computer() {
         let report = json!({
             "runner": "mac", "generatedAt": iso(NOW), "stale": false, "needsYou": [],
