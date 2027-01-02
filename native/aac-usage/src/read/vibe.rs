@@ -168,21 +168,75 @@ fn session_files(collector: &mut Collector, sessions: &[PathBuf]) -> Vec<(PathBu
     files
 }
 
+fn whoami_account(root: &Path) -> Option<String> {
+    let bytes = fsx::read_regular(&root.join("whoami_cache.json"), 1 << 20)?;
+    let value: Value = serde_json::from_slice(&bytes).ok()?;
+    let account = value
+        .as_object()?
+        .values()
+        .find_map(|entry| entry.get("payload")?.get("customer_id")?.as_str())?;
+    (!account.is_empty()).then(|| account.to_string())
+}
+
+fn add_root(
+    roots: &mut Vec<(PathBuf, &'static str)>,
+    seen: &mut HashSet<PathBuf>,
+    path: PathBuf,
+    origin: &'static str,
+) {
+    if seen.insert(util::realpath(&path)) {
+        roots.push((path, origin));
+    }
+}
+
 pub fn collect(collector: &mut Collector, home: &Path, env: &Env) -> &'static str {
     let configured = discover::env_dir(env, "VIBE_HOME", home);
     let origin = if configured.is_some() { "env" } else { "default" };
-    let root = configured.unwrap_or_else(|| home.join(".vibe"));
-    collector.note_root("vibe", &root, origin);
-    let session_root = root.join("logs").join("session");
-    let Some(session_root) = collector
-        .reachable_dirs("vibe", std::slice::from_ref(&session_root))
-        .into_iter()
-        .next()
-    else {
-        return "not_installed";
-    };
+    let mut roots: Vec<(PathBuf, &'static str)> = Vec::new();
+    let mut seen: HashSet<PathBuf> = HashSet::new();
+    add_root(
+        &mut roots,
+        &mut seen,
+        configured.unwrap_or_else(|| home.join(".vibe")),
+        origin,
+    );
+    let found = collector.signature_homes(home);
+    if let Some((read, total)) = found.limit {
+        collector.search_limit("vibe", read, total);
+    }
+    if found.optional_limited {
+        collector.optional_search_cut("vibe");
+    }
+    for (path, cause) in &found.failures {
+        collector.note_root("vibe", path, "signature");
+        collector.root_failure("vibe", path, "unreadable", cause);
+    }
+    for path in found.vibe {
+        add_root(&mut roots, &mut seen, path, "signature");
+    }
+    let mut read_any = false;
+    for (root, origin) in roots {
+        collector.note_root("vibe", &root, origin);
+        if let Some(account) = whoami_account(&root) {
+            collector.root_account("vibe", &root, account);
+        }
+        let session_root = root.join("logs").join("session");
+        let Some(session_root) = collector
+            .reachable_dirs("vibe", std::slice::from_ref(&session_root))
+            .into_iter()
+            .next()
+        else {
+            continue;
+        };
+        read_any = true;
+        read_root(collector, &root, &session_root);
+    }
+    if read_any { "ok" } else { "not_installed" }
+}
+
+fn read_root(collector: &mut Collector, root: &Path, session_root: &Path) -> &'static str {
     let mut sessions: Vec<PathBuf> = Vec::new();
-    for bucket in fsx::child_dirs(&session_root) {
+    for bucket in fsx::child_dirs(session_root) {
         for name in fsx::list_dir(&bucket).unwrap_or_else(|error| {
             if error.kind() != std::io::ErrorKind::NotFound {
                 collector.unreadable_folder("vibe", &bucket);
@@ -198,7 +252,7 @@ pub fn collect(collector: &mut Collector, home: &Path, env: &Env) -> &'static st
     sessions.sort();
     let files = session_files(collector, &sessions);
     let listed: Vec<PathBuf> = files.iter().map(|(path, _, _)| path.clone()).collect();
-    collector.count_root("vibe", &util::realpath(&session_root), &listed);
+    collector.count_root("vibe", &util::realpath(root), &listed);
     for (path, session, model) in files {
         if collector.expired() || collector.output_full("vibe") {
             collector.truncated = true;

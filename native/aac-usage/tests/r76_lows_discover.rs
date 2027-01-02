@@ -112,9 +112,9 @@ mod unix_permissions_and_symlinks {
     fn failed_candidates(home: &Path) -> (Vec<String>, Vec<String>) {
         let env = Env::new();
         let instances: Vec<discover::T3Instance> = Vec::new();
-        let deadline = std::time::Instant::now() + Duration::from_secs(60);
-        let claude = discover::claude_roots(home, &env, &[], &instances, deadline);
-        let codex = discover::codex_roots(home, &env, &[], &instances, deadline);
+        let found = discover::signature_homes(home);
+        let claude = discover::claude_roots(home, &env, &[], &instances, &found);
+        let codex = discover::codex_roots(home, &env, &[], &instances, &found);
         let causes = |plan: &discover::RootPlan| -> Vec<String> {
             plan.search_failures
                 .iter()
@@ -166,7 +166,8 @@ mod unix_permissions_and_symlinks {
             &rollout("dangling-config-2", 300),
         );
         std::os::unix::fs::symlink("/nonexistent/aac-r76-lows/config.toml", configured.join("config.toml")).unwrap();
-        let (codex, claude, limit) = discover::signature_homes(home.path());
+        let found = discover::signature_homes(home.path());
+        let (codex, claude, limit) = (found.codex, found.claude, found.limit);
         let answer = scan(home.path());
         assert_eq!(
             names(&codex),

@@ -414,6 +414,9 @@ pub struct Collector {
     pub agy_unreadable: usize,
     pub agy_ledger: Option<crate::read::antigravity::AgyLedgerPlan>,
     pub(crate) agy_cache_dir: Option<std::path::PathBuf>,
+    pub(crate) homes_index: Option<PathBuf>,
+    pub(crate) signature: Option<crate::discover::SignatureHomes>,
+    pub(crate) root_accounts: HashMap<(String, PathBuf), String>,
     pub(crate) evidence: Option<crate::evidence::Evidence>,
     pub devin_cut_plan: Option<crate::read::devin::DevinCutPlan>,
     pub codex_compressed_unread: HashSet<String>,
@@ -697,6 +700,9 @@ impl Collector {
             agy_unreadable: 0,
             agy_ledger: None,
             agy_cache_dir: None,
+            homes_index: None,
+            signature: None,
+            root_accounts: HashMap::new(),
             evidence: None,
             devin_cut_plan: None,
             codex_compressed_unread: HashSet::new(),
@@ -1417,6 +1423,24 @@ impl Collector {
             .entry(kind.to_string())
             .or_default()
             .push((path.to_path_buf(), origin.to_string()));
+    }
+
+    pub fn signature_homes(&mut self, home: &Path) -> crate::discover::SignatureHomes {
+        if self.signature.is_none() {
+            let index = self.homes_index.clone();
+            let known = crate::discover::known_homes(index.as_deref());
+            let found = crate::discover::signature_homes_checked(home, &known, self.deadline());
+            if found.limit.is_none() && !found.optional_limited {
+                crate::discover::remember_homes(index.as_deref(), &found);
+            }
+            self.signature = Some(found);
+        }
+        self.signature.clone().unwrap_or_default()
+    }
+
+    pub(crate) fn root_account(&mut self, kind: &str, path: &Path, account: String) {
+        self.root_accounts
+            .insert((kind.to_string(), path.to_path_buf()), account);
     }
 
     pub fn count_root(&mut self, kind: &str, directory: &Path, paths: &[PathBuf]) {

@@ -7,9 +7,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-pub const SIGNATURE_MAX_CHILDREN: usize = 512;
-pub const SIGNATURE_MAX_RAW_ENTRIES: usize = 16_384;
 pub const SIGNATURE_BUDGET: Duration = Duration::from_secs(2);
+const HOMES_MEMORY: &str = "analytics-scan-homes-v1.json";
 const T3_SETTINGS_MAX_BYTES: u64 = 1024 * 1024;
 const CODEX_HOME_MARKERS: [&str; 2] = ["config.toml", "auth.json"];
 const CLAUDE_DIR_MARKERS: [&str; 4] = [".credentials.json", ".claude.json", "shell-snapshots", "file-history"];
@@ -141,33 +140,112 @@ fn state_ledger(path: &Path) -> Option<bool> {
     })
 }
 
-fn signature_of(path: &Path) -> std::io::Result<(bool, bool)> {
+fn signature_of(path: &Path) -> std::io::Result<(bool, bool, bool)> {
     let mut codex_home = false;
     if any_present(path, &["sessions", "archived_sessions"])? {
         codex_home = any_present(path, &CODEX_HOME_MARKERS)? || state_ledger(path).unwrap_or(true);
     }
     let claude_home = any_present(path, &["projects"])? && any_present(path, &CLAUDE_DIR_MARKERS)?;
-    Ok((codex_home, claude_home))
+    let vibe_home = vibe_home(path)?;
+    Ok((codex_home, claude_home, vibe_home))
 }
 
-pub fn signature_homes(home: &Path) -> (Vec<PathBuf>, Vec<PathBuf>, Option<(usize, usize)>) {
-    let found = signature_homes_checked(home, &mut Vec::new(), crate::clock::now() + SIGNATURE_BUDGET);
-    (found.codex, found.claude, found.limit)
+fn vibe_home(path: &Path) -> std::io::Result<bool> {
+    let root = path.join("logs").join("session");
+    if !fsx::is_dir(&root) {
+        return Ok(false);
+    }
+    let buckets = match fsx::list_dir(&root) {
+        Ok(names) => names,
+        Err(error)
+            if matches!(
+                error.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+            ) =>
+        {
+            return Ok(false);
+        }
+        Err(error) => return Err(error),
+    };
+    for bucket in buckets {
+        let folder = root.join(&bucket);
+        if !fsx::is_dir(&folder) {
+            continue;
+        }
+        let names = match fsx::list_dir(&folder) {
+            Ok(names) => names,
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                ) =>
+            {
+                continue;
+            }
+            Err(error) => return Err(error),
+        };
+        if names.iter().any(|name| fsx::is_dir(&folder.join(name).join("journal"))) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
-struct SignatureHomes {
-    codex: Vec<PathBuf>,
-    claude: Vec<PathBuf>,
-    limit: Option<(usize, usize)>,
-    optional_limited: bool,
+pub fn signature_homes(home: &Path) -> SignatureHomes {
+    signature_homes_checked(home, &[], crate::clock::now() + SIGNATURE_BUDGET)
 }
 
-fn signature_homes_checked(
-    home: &Path,
-    failures: &mut Vec<(PathBuf, &'static str)>,
-    deadline: Instant,
-) -> SignatureHomes {
-    let (mut codex, mut claude) = (Vec::new(), Vec::new());
+#[derive(Clone, Debug, Default)]
+pub struct SignatureHomes {
+    pub codex: Vec<PathBuf>,
+    pub claude: Vec<PathBuf>,
+    pub vibe: Vec<PathBuf>,
+    pub limit: Option<(usize, Option<usize>)>,
+    pub optional_limited: bool,
+    pub failures: Vec<(PathBuf, &'static str)>,
+}
+
+impl SignatureHomes {
+    fn keep(&mut self, path: &Path, (codex, claude, vibe): (bool, bool, bool)) {
+        if codex {
+            self.codex.push(path.to_path_buf());
+        }
+        if claude {
+            self.claude.push(path.to_path_buf());
+        }
+        if vibe {
+            self.vibe.push(path.to_path_buf());
+        }
+    }
+}
+
+fn unlistable(failures: &mut Vec<(PathBuf, &'static str)>, path: &Path, error: &std::io::Error) {
+    if matches!(
+        error.kind(),
+        std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+    ) {
+        return;
+    }
+    failures.push((path.to_path_buf(), fsx::error_cause(error)));
+}
+
+pub(crate) fn signature_homes_checked(home: &Path, known: &[PathBuf], deadline: Instant) -> SignatureHomes {
+    let mut found: Vec<(PathBuf, (bool, bool, bool))> = Vec::new();
+    let mut failures: Vec<(PathBuf, &'static str)> = Vec::new();
+    let mut looked = 0usize;
+    let mut optional_limited = false;
+    for path in known {
+        if !enterable(path, home) {
+            continue;
+        }
+        looked += 1;
+        match signature_of(path) {
+            Ok(markers) => found.push((path.clone(), markers)),
+            Err(error) => {
+                unlistable(&mut failures, path, &error);
+            }
+        };
+    }
     let reader = match fsx::read_dir(home) {
         Ok(reader) => reader,
         Err(error) => {
@@ -175,42 +253,25 @@ fn signature_homes_checked(
                 failures.push((home.to_path_buf(), fsx::error_cause(&error)));
             }
             return SignatureHomes {
-                codex,
-                claude,
-                limit: None,
-                optional_limited: false,
+                failures,
+                ..SignatureHomes::default()
             };
         }
     };
     let mut dirs: Vec<(String, PathBuf)> = Vec::new();
-    let mut raw_seen = 0usize;
-    let mut raw_limited = false;
+    let mut cut = false;
     for entry in reader {
         if crate::clock::now() >= deadline {
-            return SignatureHomes {
-                codex,
-                claude,
-                limit: Some((0, dirs.len().max(1))),
-                optional_limited: false,
-            };
+            cut = true;
+            break;
         }
         let entry = match entry {
             Ok(entry) => entry,
             Err(error) => {
                 failures.push((home.to_path_buf(), fsx::error_cause(&error)));
-                return SignatureHomes {
-                    codex,
-                    claude,
-                    limit: None,
-                    optional_limited: false,
-                };
+                break;
             }
         };
-        raw_seen += 1;
-        if raw_seen > SIGNATURE_MAX_RAW_ENTRIES {
-            raw_limited = true;
-            break;
-        }
         let name = entry.file_name().to_string_lossy().into_owned();
         if skipped(&name) || name == "PM-Experiments" || fsx::personal_or_cloud(&name) {
             continue;
@@ -247,57 +308,48 @@ fn signature_homes_checked(
         dirs.push((name, path));
     }
     dirs.sort_by(|a, b| a.0.cmp(&b.0));
-    let candidates = dirs.len();
-    let mut looked = 0usize;
-    let mut found: Vec<(PathBuf, bool, bool)> = Vec::new();
-    let mut cut = false;
-    for (_, path) in dirs.iter() {
-        if looked >= SIGNATURE_MAX_CHILDREN || crate::clock::now() >= deadline {
-            cut = true;
-            break;
-        }
-        looked += 1;
-        match signature_of(path) {
-            Ok((codex_home, claude_home)) => found.push((path.clone(), codex_home, claude_home)),
-            Err(error) => failures.push((path.clone(), fsx::error_cause(&error))),
+    if !cut {
+        for (_, path) in dirs.iter() {
+            if crate::clock::now() >= deadline {
+                cut = true;
+                break;
+            }
+            if !enterable(path, home) {
+                continue;
+            }
+            looked += 1;
+            match signature_of(path) {
+                Ok(markers) => found.push((path.clone(), markers)),
+                Err(error) => {
+                    unlistable(&mut failures, path, &error);
+                }
+            };
         }
     }
-    let homes: HashSet<PathBuf> = found
-        .iter()
-        .filter(|(_, codex_home, claude_home)| *codex_home || *claude_home)
-        .map(|(path, _, _)| realpath(path))
-        .collect();
-    let (first_looked, first_candidates) = (looked, candidates);
-    let mut limited = false;
-    if !raw_limited && !cut {
-        let mut entries = raw_seen;
-        let mut entered: HashSet<PathBuf> = HashSet::new();
-        for (_, path) in dirs.iter() {
-            if looked >= SIGNATURE_MAX_CHILDREN || entries >= SIGNATURE_MAX_RAW_ENTRIES {
-                limited = true;
-                break;
-            }
-            if crate::clock::now() >= deadline {
-                limited = true;
-                break;
-            }
-            let real = realpath(path);
-            if homes.contains(&real) || !entered.insert(real) {
+    if !cut {
+        'second: for (_, path) in dirs.iter() {
+            if !enterable(path, home) || fsx::is_avoided_entry(path) {
                 continue;
             }
-            let Ok(names) = fsx::list_dir(path) else {
-                limited = true;
-                continue;
+            let names = match fsx::list_dir(path) {
+                Ok(names) => names,
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                    ) =>
+                {
+                    continue;
+                }
+                Err(_) => {
+                    optional_limited = true;
+                    continue;
+                }
             };
-            entries += names.len();
-            if entries >= SIGNATURE_MAX_RAW_ENTRIES {
-                limited = true;
-                break;
-            }
             for name in names {
-                if looked >= SIGNATURE_MAX_CHILDREN || crate::clock::now() >= deadline {
-                    limited = true;
-                    break;
+                if crate::clock::now() >= deadline {
+                    cut = true;
+                    break 'second;
                 }
                 if skipped(&name) || name == "PM-Experiments" || fsx::personal_or_cloud(&name) {
                     continue;
@@ -308,37 +360,80 @@ fn signature_homes_checked(
                 }
                 looked += 1;
                 match signature_of(&child) {
-                    Ok((codex_home, claude_home)) => found.push((child, codex_home, claude_home)),
-                    Err(_) => limited = true,
+                    Ok(markers) => found.push((child, markers)),
+                    Err(_) => optional_limited = true,
                 }
             }
         }
     }
-    let mut seen: HashSet<PathBuf> = HashSet::new();
-    for (path, codex_home, claude_home) in found {
-        if !seen.insert(realpath(&path)) {
-            continue;
-        }
-        if codex_home {
-            codex.push(path.clone());
-        }
-        if claude_home {
-            claude.push(path);
-        }
-    }
-    let limit = if raw_limited {
-        Some((SIGNATURE_MAX_RAW_ENTRIES, raw_seen))
-    } else if cut || (first_looked >= SIGNATURE_MAX_CHILDREN && first_candidates > first_looked) {
-        Some((first_looked, first_candidates))
-    } else {
-        None
-    };
-    SignatureHomes {
-        codex,
-        claude,
+    let limit = cut.then(|| {
+        let seen = match dirs.len() {
+            0 => None,
+            seen => Some(seen.max(looked)),
+        };
+        (looked, seen)
+    });
+    let mut homes = SignatureHomes {
         limit,
-        optional_limited: limited,
+        optional_limited: optional_limited || cut,
+        failures,
+        ..SignatureHomes::default()
+    };
+    let mut seen: HashSet<PathBuf> = HashSet::new();
+    for (path, markers) in found {
+        if seen.insert(realpath(&path)) {
+            homes.keep(&path, markers);
+        }
     }
+    homes
+}
+
+pub(crate) fn known_homes(index: Option<&Path>) -> Vec<PathBuf> {
+    let Some(index) = index else {
+        return Vec::new();
+    };
+    let path = index.with_file_name(HOMES_MEMORY);
+    let Some(bytes) = fsx::read_regular(&path, 1 << 20) else {
+        return Vec::new();
+    };
+    let Ok(value) = serde_json::from_slice::<Value>(&bytes) else {
+        return Vec::new();
+    };
+    let mut homes: Vec<PathBuf> = Vec::new();
+    let lists = value.as_object().into_iter().flat_map(|map| map.values());
+    for name in lists.filter_map(Value::as_array).flatten().filter_map(Value::as_str) {
+        let path = PathBuf::from(name);
+        if !homes.contains(&path) {
+            homes.push(path);
+        }
+    }
+    homes
+}
+
+pub(crate) fn remember_homes(index: Option<&Path>, found: &SignatureHomes) {
+    let Some(index) = index else {
+        return;
+    };
+    let path = index.with_file_name(HOMES_MEMORY);
+    if let Some(parent) = path.parent()
+        && fs::create_dir_all(parent).is_err()
+    {
+        return;
+    }
+    let list = |homes: &[PathBuf]| homes.iter().map(|p| path_text(p)).collect::<Vec<String>>();
+    let body = json!({
+        "codex": list(&found.codex),
+        "claude": list(&found.claude),
+        "vibe": list(&found.vibe),
+    });
+    let Ok(bytes) = serde_json::to_vec(&body) else {
+        return;
+    };
+    let temporary = path.with_extension(format!("tmp-{}", std::process::id()));
+    if fs::write(&temporary, &bytes).is_err() {
+        return;
+    }
+    let _ = fs::rename(&temporary, &path);
 }
 
 fn enterable(path: &Path, home: &Path) -> bool {
@@ -406,7 +501,7 @@ pub fn t3_root_origins(
 pub struct RootPlan {
     pub defaults: Vec<(PathBuf, &'static str)>,
     pub others: Vec<(PathBuf, &'static str)>,
-    pub limit: Option<(usize, usize)>,
+    pub limit: Option<(usize, Option<usize>)>,
     pub optional_limited: bool,
     pub failed_bases: Vec<PathBuf>,
     pub search_failures: Vec<(PathBuf, &'static str)>,
@@ -417,7 +512,7 @@ pub fn claude_roots(
     env: &Env,
     extra: &[PathBuf],
     instances: &[T3Instance],
-    deadline: Instant,
+    found: &SignatureHomes,
 ) -> RootPlan {
     let mut defaults = Vec::new();
     if let Some(dir) = env_dir(env, "CLAUDE_CONFIG_DIR", home) {
@@ -438,8 +533,6 @@ pub fn claude_roots(
             .into_iter()
             .map(|p| (p, "ccs_instance")),
     );
-    let mut search_failures = Vec::new();
-    let found = signature_homes_checked(home, &mut search_failures, deadline);
     others.extend(log_dirs("claude", &found.claude).into_iter().map(|p| (p, "signature")));
     RootPlan {
         defaults,
@@ -447,11 +540,17 @@ pub fn claude_roots(
         limit: found.limit,
         optional_limited: found.optional_limited,
         failed_bases,
-        search_failures,
+        search_failures: found.failures.clone(),
     }
 }
 
-pub fn codex_roots(home: &Path, env: &Env, extra: &[PathBuf], instances: &[T3Instance], deadline: Instant) -> RootPlan {
+pub fn codex_roots(
+    home: &Path,
+    env: &Env,
+    extra: &[PathBuf],
+    instances: &[T3Instance],
+    found: &SignatureHomes,
+) -> RootPlan {
     let mut homes: Vec<(PathBuf, &'static str)> = Vec::new();
     if let Some(dir) = env_dir(env, "CODEX_HOME", home) {
         homes.push((dir, "env"));
@@ -477,8 +576,6 @@ pub fn codex_roots(home: &Path, env: &Env, extra: &[PathBuf], instances: &[T3Ins
             .into_iter()
             .map(|p| (p, "ccs_instance")),
     );
-    let mut search_failures = Vec::new();
-    let found = signature_homes_checked(home, &mut search_failures, deadline);
     others.extend(log_dirs("codex", &found.codex).into_iter().map(|p| (p, "signature")));
     RootPlan {
         defaults,
@@ -486,7 +583,7 @@ pub fn codex_roots(home: &Path, env: &Env, extra: &[PathBuf], instances: &[T3Ins
         limit: found.limit,
         optional_limited: found.optional_limited,
         failed_bases,
-        search_failures,
+        search_failures: found.failures.clone(),
     }
 }
 
@@ -1113,12 +1210,16 @@ pub fn discovery_kind(collector: &Collector, home: &Path, env: &Env, kind: &str,
             .get(&(kind.to_string(), real.clone()))
             .copied()
             .unwrap_or((0, 0));
-        roots.push(json!({
+        let mut entry = json!({
             "root": root_id(kind, &origin, &path, home),
             "origin": origin,
             "state": if files > 0 { "ok" } else { "installed_no_logs" },
             "counts": {"filesFound": files, "newestMtime": if newest > 0 { Value::from(newest) } else { Value::Null }},
-        }));
+        });
+        if let Some(account) = collector.root_accounts.get(&(kind.to_string(), path.clone())) {
+            entry["account"] = Value::from(account.clone());
+        }
+        roots.push(entry);
         if roots.len() >= 64 {
             break;
         }
@@ -1418,11 +1519,34 @@ mod tests {
         let codex = home.path().join(".codex");
         std::fs::create_dir_all(codex.join("sessions")).unwrap();
         std::fs::write(codex.join("config.toml"), "").unwrap();
-        let found = signature_homes_checked(home.path(), &mut Vec::new(), Instant::now() - Duration::from_secs(1));
+        let found = signature_homes_checked(home.path(), &[], Instant::now() - Duration::from_secs(1));
         assert!(found.codex.is_empty(), "{:?}", found.codex);
-        assert_eq!(found.limit, Some((0, 1)));
-        let (found, _, limit) = signature_homes(home.path());
-        assert_eq!(found, vec![codex]);
-        assert_eq!(limit, None);
+        assert_eq!(
+            found.limit,
+            Some((0, None)),
+            "a cut before the folders are listed says how many it found: none known"
+        );
+        let found = signature_homes(home.path());
+        assert_eq!(found.codex, vec![codex]);
+        assert_eq!(found.limit, None);
+    }
+
+    #[test]
+    fn a_cut_search_still_asks_the_homes_it_knew_and_names_the_cut() {
+        let home = tempfile::tempdir().unwrap();
+        let memory = tempfile::tempdir().unwrap();
+        let deep = home.path().join(".cache/tool-0001");
+        std::fs::create_dir_all(deep.join("sessions")).unwrap();
+        std::fs::write(deep.join("config.toml"), "").unwrap();
+        let index = memory.path().join("analytics-index");
+        let whole = signature_homes(home.path());
+        assert_eq!(whole.codex, vec![deep.clone()]);
+        remember_homes(Some(&index), &whole);
+        let known = known_homes(Some(&index));
+        assert_eq!(known, vec![deep.clone()], "the whole read leaves its homes");
+        let cut = signature_homes_checked(home.path(), &known, Instant::now() - Duration::from_secs(1));
+        assert_eq!(cut.codex, vec![deep], "a cut search still asks the homes it knew");
+        assert!(cut.limit.is_some(), "the cut names itself");
+        assert!(known_homes(None).is_empty(), "no index, nothing remembered");
     }
 }

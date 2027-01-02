@@ -950,9 +950,10 @@ pub fn collect(
     experiments: &[PathBuf],
     instances: &[T3Instance],
 ) -> &'static str {
-    let mut plan = discover::codex_roots(home, env, extra, instances, collector.deadline());
+    let found = collector.signature_homes(home);
+    let mut plan = discover::codex_roots(home, env, extra, instances, &found);
     if let Some((read, total)) = plan.limit {
-        collector.search_limit("codex", read, Some(total));
+        collector.search_limit("codex", read, total);
     }
     if plan.optional_limited {
         collector.optional_search_cut("codex");

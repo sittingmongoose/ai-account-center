@@ -228,3 +228,205 @@ fn vibe_home_names_the_folder_vibe_writes_into() {
     assert_eq!(vibe.len(), 1, "{vibe:?}");
     assert_eq!(vibe[0]["m"], "zai-glm-5-3");
 }
+
+fn home_with_session(root: &Path, id: &str, model: &str) {
+    let folder = root.join("logs/session/unified").join(id);
+    fs::create_dir_all(folder.join("journal")).unwrap();
+    write(
+        &folder.join("meta.json"),
+        &json!({"config": {"active_model": model}}).to_string(),
+    );
+    journal(
+        &folder.join("journal/0000000000000001.jsonl"),
+        &[core_input("a-1", 1_795_169_040_000, 100, 10, 0)],
+    );
+}
+
+#[test]
+fn two_vibe_homes_with_one_session_each_are_both_counted_and_only_one_says_its_account() {
+    let home = tempfile::tempdir().unwrap();
+    let h = home.path();
+    home_with_session(
+        &h.join(".vibe"),
+        "aaaaaaaa-0000-0000-0000-000000000001",
+        "mistral-large-4-0",
+    );
+    let second = h.join(".vibe-work");
+    home_with_session(&second, "bbbbbbbb-0000-0000-0000-000000000002", "zai-glm-5-3");
+    write(
+        &second.join("whoami_cache.json"),
+        &json!({"k1": {"format": 1, "stored_at_timestamp": 1, "payload": {"plan_type": "pro", "customer_id": "cust-123"}}})
+            .to_string(),
+    );
+    let answer = protocol::scan(&request(), h, &env(h));
+    let vibe = rows(&answer, "vibe");
+    let models: Vec<&str> = vibe.iter().filter_map(|row| row["m"].as_str()).collect();
+    let sources = answer["discovery"]["kinds"]["vibe"]["roots"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    println!("RESULT two vibe homes: rows {models:?} sources {sources:?}");
+    assert_eq!(vibe.len(), 2, "one row per home: {vibe:?}");
+    assert!(
+        models.contains(&"mistral-large-4-0") && models.contains(&"zai-glm-5-3"),
+        "{models:?}"
+    );
+    let accounts: Vec<&Value> = sources.iter().filter_map(|root| root.get("account")).collect();
+    assert_eq!(accounts, vec![&json!("cust-123")], "{sources:?}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_look_alike_home_is_no_source_and_a_link_to_a_home_counts_once() {
+    let home = tempfile::tempdir().unwrap();
+    let h = home.path();
+    home_with_session(
+        &h.join(".vibe"),
+        "aaaaaaaa-0000-0000-0000-000000000001",
+        "mistral-large-4-0",
+    );
+    fs::create_dir_all(h.join(".vibe-look/logs/session/unified")).unwrap();
+    std::os::unix::fs::symlink(h.join(".vibe"), h.join(".vibe-linked")).unwrap();
+    let answer = protocol::scan(&request(), h, &env(h));
+    let vibe = rows(&answer, "vibe");
+    let sources = answer["discovery"]["kinds"]["vibe"]["roots"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    println!(
+        "RESULT a look-alike and a link: rows {} sources {sources:?}",
+        vibe.len()
+    );
+    assert_eq!(vibe.len(), 1, "{vibe:?}");
+    assert_eq!(sources.len(), 1, "{sources:?}");
+    assert_eq!(sources[0]["state"], "ok", "{sources:?}");
+}
+
+fn seeded(seed: u64) -> impl FnMut() -> u64 {
+    let mut state = seed | 1;
+    move || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state
+    }
+}
+
+fn account_of(answer: &Value) -> Option<String> {
+    answer["discovery"]["kinds"]["vibe"]["roots"]
+        .as_array()?
+        .iter()
+        .find_map(|root| root.get("account")?.as_str().map(str::to_string))
+}
+
+fn one_session_home(name: &str) -> (tempfile::TempDir, std::path::PathBuf) {
+    let home = tempfile::tempdir().unwrap();
+    let root = home.path().join(name);
+    home_with_session(&root, "cccccccc-0000-0000-0000-000000000003", "mistral-large-4-0");
+    (home, root)
+}
+
+#[test]
+fn a_whoami_file_says_an_account_only_for_a_named_customer_at_the_shape_it_keeps() {
+    let held = |payload: Value| json!({ "k1": { "format": 1, "payload": payload } }).to_string();
+    let cases: Vec<(&str, String, Option<&str>)> = vec![
+        (
+            "a string customer",
+            held(json!({"customer_id": "cust-7f3a"})),
+            Some("cust-7f3a"),
+        ),
+        ("a number customer", held(json!({"customer_id": 42})), None),
+        ("a null customer", held(json!({"customer_id": null})), None),
+        ("a list customer", held(json!({"customer_id": ["cust-7f3a"]})), None),
+        (
+            "an object customer",
+            held(json!({"customer_id": {"id": "cust-7f3a"}})),
+            None,
+        ),
+        ("an empty customer", held(json!({"customer_id": ""})), None),
+        ("a payload that is text", held(json!("cust-7f3a")), None),
+        (
+            "a customer one level too deep",
+            held(json!({"payload": {"customer_id": "cust-7f3a"}})),
+            None,
+        ),
+        (
+            "a customer beside the payload",
+            json!({"k1": {"customer_id": "cust-7f3a", "payload": {}}}).to_string(),
+            None,
+        ),
+        (
+            "a list at the top",
+            json!([{"payload": {"customer_id": "cust-7f3a"}}]).to_string(),
+            None,
+        ),
+        (
+            "a broken file",
+            "{\"k1\": {\"payload\": {\"customer_id\": \"cust".to_string(),
+            None,
+        ),
+        ("an empty file", String::new(), None),
+    ];
+    for (name, text, expected) in cases {
+        let (home, root) = one_session_home(".vibe");
+        write(&root.join("whoami_cache.json"), &text);
+        let answer = protocol::scan(&request(), home.path(), &env(home.path()));
+        assert_eq!(rows(&answer, "vibe").len(), 1, "{name}: one row {answer}");
+        assert_eq!(account_of(&answer).as_deref(), expected, "{name}: {answer}");
+    }
+}
+
+#[test]
+fn random_whoami_text_says_an_account_only_when_it_plants_one_the_shape_keeps() {
+    let mut draw = seeded(0x5eed_1a5e_0000_0001);
+    let mut planted_strings = 0;
+    for case in 0..24 {
+        let (home, root) = one_session_home(".vibe");
+        let kinds = ["customer_id", "customerId", "payload", "plan", "id"];
+        let mut entry = serde_json::Map::new();
+        for _ in 0..(draw() % 4 + 1) {
+            let key = kinds[(draw() % kinds.len() as u64) as usize];
+            entry.insert(key.to_string(), json!(format!("text-{}", draw() % 97)));
+        }
+        let value = match draw() % 6 {
+            0 => json!("cust-random"),
+            1 => json!(draw() % 1_000),
+            2 => Value::Null,
+            3 => json!([format!("cust-{}", draw() % 13)]),
+            4 => json!({"customer_id": "cust-nested"}),
+            _ => json!(""),
+        };
+        let at_payload = !draw().is_multiple_of(4);
+        if at_payload {
+            entry.insert("payload".to_string(), json!({ "customer_id": value.clone() }));
+        } else {
+            entry.insert("customer_id".to_string(), value.clone());
+        }
+        let expected = match (&value, at_payload) {
+            (Value::String(text), true) if !text.is_empty() => {
+                planted_strings += 1;
+                Some(text.clone())
+            }
+            _ => None,
+        };
+        let mut cache = serde_json::Map::new();
+        cache.insert(format!("k{}", draw() % 7), Value::Object(entry));
+        write(&root.join("whoami_cache.json"), &Value::Object(cache).to_string());
+        let answer = protocol::scan(&request(), home.path(), &env(home.path()));
+        assert_eq!(rows(&answer, "vibe").len(), 1, "case {case}: one row {answer}");
+        assert_eq!(account_of(&answer), expected, "case {case}: {answer}");
+    }
+    assert!(planted_strings > 0, "the seed has to plant a few real customers");
+}
+
+#[test]
+fn a_whoami_file_too_large_to_read_is_no_account_and_no_loss() {
+    let (home, root) = one_session_home(".vibe");
+    let mut big = String::from("{\"k1\": {\"payload\": {\"customer_id\": \"cust-early\"}}, \"pad\": \"");
+    big.push_str(&"x".repeat(2 << 20));
+    big.push_str("\"}");
+    write(&root.join("whoami_cache.json"), &big);
+    let answer = protocol::scan(&request(), home.path(), &env(home.path()));
+    assert_eq!(rows(&answer, "vibe").len(), 1, "{answer}");
+    assert_eq!(account_of(&answer), None, "{answer}");
+}

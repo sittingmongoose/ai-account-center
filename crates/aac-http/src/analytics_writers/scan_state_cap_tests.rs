@@ -687,3 +687,72 @@ fn each_session_of_one_file_keeps_its_own_old_hours_and_an_ended_one_keeps_none(
     assert_eq!(kept[0].session.as_deref(), Some("live"));
     assert!(dropped, "a held row left, so a pass has work to save");
 }
+
+fn rev_hours_after(clutter: usize) -> (usize, usize, bool) {
+    let lab = tempfile::tempdir().expect("home");
+    let home = lab.path();
+    for (place, session) in [
+        (".codex", "aaaaaaaa-0000-0000-0000-000000000001"),
+        (".codex-lean/one", "bbbbbbbb-0000-0000-0000-000000000002"),
+    ] {
+        let sessions = home.join(place).join("sessions");
+        std::fs::create_dir_all(&sessions).expect("sessions");
+        std::fs::write(home.join(place).join("config.toml"), "").expect("config");
+        let at = "2026-10-01T15:05:00Z";
+        let lines = [
+            json!({"timestamp": at, "type": "session_meta", "payload": {"id": session, "model_provider": "openai", "cwd": "/home/u/proj"}}),
+            json!({"timestamp": at, "type": "turn_context", "payload": {"model": "gpt-6.1-sol"}}),
+            json!({"timestamp": at, "type": "event_msg", "payload": {"type": "token_count", "info": {
+                "total_token_usage": {"input_tokens": 100, "cached_input_tokens": 0, "output_tokens": 10},
+                "last_token_usage": {"input_tokens": 100, "cached_input_tokens": 0, "output_tokens": 10}}}}),
+        ];
+        let text: String = lines.iter().map(|line| format!("{line}\n")).collect();
+        std::fs::write(
+            sessions.join(format!("rollout-2026-10-01T15-00-00-{session}.jsonl")),
+            text,
+        )
+        .expect("rollout");
+    }
+    let scan = |prior: Option<&Value>| {
+        let mut body =
+            json!({"kinds": ["codex"], "minDateMs": 1_790_000_000_000u64, "deadlineMs": 60_000});
+        if let Some(prior) = prior {
+            body["fingerprints"] = json!({"codex": prior["kinds"]["codex"]["fingerprints"]});
+        }
+        let request =
+            aac_usage::protocol::parse_request(body.to_string().as_bytes()).expect("request");
+        aac_usage::protocol::scan(&request, home, &aac_usage::discover::Env::new())
+    };
+    let mut cache = Cache::default();
+    let first = scan(None);
+    assert!(cache.apply_value("codex", &first, true, 0));
+    let before = cache.rows.len();
+    for n in 0..clutter {
+        std::fs::create_dir_all(home.join(format!(".cache/tool-{n:04}"))).expect("clutter");
+    }
+    let second = scan(Some(&first));
+    let parsed = super::super::Answer::from_value(&second);
+    let (state, _) = super::super::scan_state(&parsed, "codex", true);
+    let complete = state == "ok";
+    cache.apply_value("codex", &second, complete, 0);
+    println!(
+        "RESULT {clutter} folders in .cache: held hour rows {before} then {}, the source reads {state}",
+        cache.rows.len()
+    );
+    (before, cache.rows.len(), complete)
+}
+
+#[test]
+fn rev_hours_of_a_home_the_search_no_longer_reaches_stay() {
+    let (before, after, complete) = rev_hours_after(600);
+    assert!(
+        after == before,
+        "{before} then {after}, complete {complete}"
+    );
+}
+
+#[test]
+fn rev_hours_neighbour_a_small_cache_folder_takes_nothing() {
+    let (before, after, complete) = rev_hours_after(300);
+    assert_eq!((before, after, complete), (2, 2, true));
+}

@@ -3818,6 +3818,7 @@ fn scan_with_evidence(
         collector.open_seals(&crate::seal::store_path(index));
         collector.decoded = Some(read::decoded::Cache::beside(index));
         collector.agy_cache_dir = Some(index.with_file_name("antigravity-dbs-v1"));
+        collector.homes_index = Some(index.to_path_buf());
     }
     collector.unanswered_mounts = crate::fsx::guard_mounts(Duration::from_secs(2));
     if let Some(cache) = &collector.decoded {

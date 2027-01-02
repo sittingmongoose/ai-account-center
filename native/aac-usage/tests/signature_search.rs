@@ -67,7 +67,8 @@ fn the_signature_search_lists_each_folder_it_holds_once() {
     }
     write(&home.path().join("zeta/projects/p/z.jsonl"), &claude_line("z1", "z"));
     fsx::reset_listings();
-    let (codex, claude, limit) = discover::signature_homes(home.path());
+    let found = discover::signature_homes(home.path());
+    let (codex, claude, limit) = (found.codex, found.claude, found.limit);
     let listed = fsx::listings();
     assert_eq!((codex.len(), claude.len(), limit), (0, 0, None));
     assert_eq!(listed, 1 + 6, "the search opened {listed} folders");
@@ -83,7 +84,8 @@ fn a_sessions_folder_with_a_state_ledger_is_still_a_codex_home() {
             .join("codex-ledger/sessions/rollout-2026-10-01T15-00-00-cccccccc-0000-0000-0000-000000000001.jsonl"),
         &rollout("ledger-1", 100),
     );
-    let (codex, claude, limit) = discover::signature_homes(home.path());
+    let found = discover::signature_homes(home.path());
+    let (codex, claude, limit) = (found.codex, found.claude, found.limit);
     assert_eq!(names(&codex), vec!["codex-ledger"]);
     assert!(claude.is_empty(), "{claude:?}");
     assert_eq!(limit, None);
@@ -105,7 +107,8 @@ fn a_codex_home_one_folder_deeper_is_found_by_what_it_holds() {
         ),
         &rollout("deep-2", 500),
     );
-    let (codex, claude, limit) = discover::signature_homes(h);
+    let found = discover::signature_homes(h);
+    let (codex, claude, limit) = (found.codex, found.claude, found.limit);
     assert_eq!(limit, None);
     assert_eq!(names(&codex), vec!["first", "second"]);
     assert!(claude.is_empty(), "{claude:?}");
@@ -125,7 +128,8 @@ fn a_home_of_forty_folders_costs_one_folder_open_each() {
         &rollout("cost-1", 90),
     );
     fsx::reset_listings();
-    let (codex, claude, limit) = discover::signature_homes(h);
+    let found = discover::signature_homes(h);
+    let (codex, claude, limit) = (found.codex, found.claude, found.limit);
     let opened = fsx::listings();
     assert_eq!(limit, None);
     assert_eq!(codex, vec![h.join("work-07/.codex")]);
@@ -147,7 +151,8 @@ fn a_folder_holding_only_a_rollout_file_is_not_a_codex_home() {
         &h.join("kept/sessions/rollout-2026-10-01T15-00-00-bbbbbbbb-0000-0000-0000-000000000002.jsonl"),
         &rollout("kept-1", 60),
     );
-    let (codex, claude, limit) = discover::signature_homes(h);
+    let found = discover::signature_homes(h);
+    let (codex, claude, limit) = (found.codex, found.claude, found.limit);
     assert_eq!(limit, None);
     assert_eq!(names(&codex), vec!["kept"]);
     assert!(claude.is_empty(), "{claude:?}");
@@ -163,7 +168,8 @@ fn a_home_two_folders_deeper_is_not_looked_for() {
         &h.join("work/tree/home/sessions/rollout-2026-10-01T15-00-00-dddddddd-0000-0000-0000-000000000001.jsonl"),
         &rollout("far-1", 900),
     );
-    let (codex, claude, limit) = discover::signature_homes(h);
+    let found = discover::signature_homes(h);
+    let (codex, claude, limit) = (found.codex, found.claude, found.limit);
     assert_eq!(limit, None);
     assert!(codex.is_empty(), "{codex:?}");
     assert!(claude.is_empty(), "{claude:?}");
@@ -180,7 +186,8 @@ fn a_link_to_a_home_one_folder_deeper_is_counted_once() {
         &rollout("once-1", 700),
     );
     std::os::unix::fs::symlink(h.join("kept/codex"), h.join("linked")).unwrap();
-    let (codex, claude, limit) = discover::signature_homes(h);
+    let found = discover::signature_homes(h);
+    let (codex, claude, limit) = (found.codex, found.claude, found.limit);
     assert_eq!(limit, None);
     assert_eq!(codex.len(), 1, "{codex:?}");
     assert_eq!(
@@ -202,19 +209,18 @@ fn the_search_on_a_hundred_thousand_entries_stays_inside_its_limits() {
     }
     fsx::reset_listings();
     let started = std::time::Instant::now();
-    let (codex, claude, limit) = discover::signature_homes(h);
+    let found = discover::signature_homes(h);
+    let (codex, claude, limit) = (found.codex, found.claude, found.limit);
     let spent = started.elapsed();
     let opened = fsx::listings();
     println!("RESULT 100k-entries {spent:?} opened {opened} limit {limit:?}");
     assert!(codex.is_empty(), "{codex:?}");
     assert!(claude.is_empty(), "{claude:?}");
-    assert_eq!(
-        limit,
-        Some((
-            discover::SIGNATURE_MAX_RAW_ENTRIES,
-            discover::SIGNATURE_MAX_RAW_ENTRIES + 1
-        ))
-    );
+    if spent < discover::SIGNATURE_BUDGET {
+        assert_eq!(limit, None, "a whole read names no cut");
+    } else {
+        assert!(limit.is_some(), "a read that ran out of time names the cut");
+    }
     assert_eq!(opened, 1, "the search opened {opened} folders");
 }
 
@@ -280,9 +286,9 @@ mod unix_permissions {
     fn failed_candidates(home: &Path) -> (Vec<String>, Vec<String>) {
         let env = Env::new();
         let instances: Vec<discover::T3Instance> = Vec::new();
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
-        let claude = discover::claude_roots(home, &env, &[], &instances, deadline);
-        let codex = discover::codex_roots(home, &env, &[], &instances, deadline);
+        let found = discover::signature_homes(home);
+        let claude = discover::claude_roots(home, &env, &[], &instances, &found);
+        let codex = discover::codex_roots(home, &env, &[], &instances, &found);
         let causes = |plan: &discover::RootPlan| -> Vec<String> {
             plan.search_failures
                 .iter()
@@ -351,4 +357,79 @@ mod unix_permissions {
         let failed = failed_roots(&answer, "claude");
         assert!(failed.iter().any(|(_, cause)| cause == "permission_denied"), "{answer}");
     }
+}
+
+fn rev_codex_home(home: &Path, place: &str, session: &str) {
+    write(&home.join(place).join("config.toml"), "");
+    write(
+        &home
+            .join(place)
+            .join(format!("sessions/rollout-2026-10-01T15-00-00-{session}.jsonl")),
+        &rollout(session, 100),
+    );
+}
+
+fn rev_scan(home: &Path, prior: Option<&serde_json::Value>) -> serde_json::Value {
+    let mut body = json!({"kinds": ["codex"], "minDateMs": 1_790_000_000_000u64, "deadlineMs": 60_000});
+    if let Some(prior) = prior {
+        body["fingerprints"] = json!({"codex": prior["kinds"]["codex"]["fingerprints"]});
+    }
+    let request = protocol::parse_request(body.to_string().as_bytes()).unwrap();
+    protocol::scan(&request, home, &aac_usage::discover::Env::new())
+}
+
+fn rev_say(what: &str, answer: &serde_json::Value) -> usize {
+    let mut read = answer["kinds"]["codex"].clone();
+    let prints = read["fingerprints"].as_object().map_or(0, serde_json::Map::len);
+    read.as_object_mut().unwrap().remove("fingerprints");
+    println!(
+        "RESULT {what}: events {} prints {prints} answer {read}",
+        codex_events(answer)
+    );
+    prints
+}
+
+fn rev_second_pass(clutter: usize) -> (usize, usize, bool) {
+    let lab = tempfile::tempdir().unwrap();
+    let home = lab.path();
+    rev_codex_home(home, ".codex", "aaaaaaaa-0000-0000-0000-000000000001");
+    rev_codex_home(home, ".codex-lean/one", "bbbbbbbb-0000-0000-0000-000000000002");
+    let first = rev_scan(home, None);
+    let before = rev_say(&format!("first pass, clutter to come {clutter}"), &first);
+    for n in 0..clutter {
+        fs::create_dir_all(home.join(format!(".cache/tool-{n:04}"))).unwrap();
+    }
+    let started = std::time::Instant::now();
+    let second = rev_scan(home, Some(&first));
+    let after = rev_say(
+        &format!("second pass with {clutter} folders in .cache, {:?}", started.elapsed()),
+        &second,
+    );
+    let read = &second["kinds"]["codex"];
+    let says = read["partial"] == true || read["searchLimit"].is_object() || read["unconfirmedFiles"].is_number();
+    (before, after, says)
+}
+
+#[test]
+fn rev_search_a_home_the_cut_search_no_longer_reaches_is_kept_or_said() {
+    let (before, after, says) = rev_second_pass(600);
+    assert!(
+        after == before || says,
+        "the file of a home found before is gone from an answer that calls itself whole: {before} then {after}"
+    );
+}
+
+#[test]
+fn rev_search_neighbour_a_smaller_cache_folder_changes_nothing() {
+    let (before, after, _) = rev_second_pass(300);
+    assert_eq!((before, after), (2, 2));
+}
+
+#[test]
+fn rev_search_homes_inside_a_folder_that_is_itself_a_home_are_found() {
+    let lab = tempfile::tempdir().unwrap();
+    rev_codex_home(lab.path(), ".codex-lean", "aaaaaaaa-0000-0000-0000-000000000001");
+    rev_codex_home(lab.path(), ".codex-lean/one", "bbbbbbbb-0000-0000-0000-000000000002");
+    let answer = rev_scan(lab.path(), None);
+    assert_eq!(rev_say("a home inside a home", &answer), 2);
 }

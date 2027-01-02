@@ -235,7 +235,8 @@ fn signature_homes_are_found_by_what_they_hold_not_their_name() {
         &h.join("PM-Experiments/sessions/rollout-2026-10-01T15-00-00-cccccccc-0000-0000-0000-000000000002.jsonl"),
         &codex_rollout("pm", 1),
     );
-    let (codex, claude, limit) = discover::signature_homes(h);
+    let found = discover::signature_homes(h);
+    let (codex, claude, limit) = (found.codex, found.claude, found.limit);
     assert!(limit.is_none());
     let names = |list: &[PathBuf]| {
         list.iter()
@@ -263,7 +264,7 @@ fn unix_symlinks_a_signature_home_linked_out_of_home_is_never_entered() {
         &codex_rollout("out", 1),
     );
     std::os::unix::fs::symlink(outside.path(), home.path().join(".codex-mount")).unwrap();
-    assert!(discover::signature_homes(home.path()).0.is_empty());
+    assert!(discover::signature_homes(home.path()).codex.is_empty());
 }
 
 #[test]
@@ -552,7 +553,8 @@ fn plain_files_in_home_do_not_count_against_the_signature_folder_limit() {
         );
         std::os::unix::fs::symlink(h.join("nested/inner-codex"), h.join("z-linked-codex")).unwrap();
     }
-    let (codex, claude, limit) = discover::signature_homes(h);
+    let found = discover::signature_homes(h);
+    let (codex, claude, limit) = (found.codex, found.claude, found.limit);
     assert_eq!(limit, None, "plain files must not trigger the folder limit");
     assert!(codex.contains(&h.join("z-codex-home")), "{codex:?}");
     #[cfg(unix)]
@@ -589,7 +591,8 @@ fn an_in_home_link_under_a_symlinked_ancestor_is_still_a_home() {
         &codex_rollout("alias-codex", 175),
     );
     std::os::unix::fs::symlink(h.join("nest/codex-ish"), h.join("linked-codex")).unwrap();
-    let (codex, claude, limit) = discover::signature_homes(&h);
+    let found = discover::signature_homes(&h);
+    let (codex, claude, limit) = (found.codex, found.claude, found.limit);
     assert_eq!(limit, None);
     assert_eq!(codex, vec![h.join("linked-codex")], "the link points inside the home");
     assert!(claude.is_empty());
@@ -615,7 +618,8 @@ fn rev2_alias_home() -> (tempfile::TempDir, tempfile::TempDir, PathBuf, PathBuf)
 fn rev2_a_link_written_by_the_real_name_of_the_home_is_inside_it() {
     let (_real, _alias, h, true_home) = rev2_alias_home();
     std::os::unix::fs::symlink(true_home.join("nest/codex-ish"), h.join("linked-codex")).unwrap();
-    let (codex, _, _) = discover::signature_homes(&h);
+    let found = discover::signature_homes(&h);
+    let codex = found.codex;
     println!("REV2 real spelling: {codex:?}");
     assert_eq!(
         codex,
@@ -658,7 +662,8 @@ fn rev2_a_link_that_leaves_a_home_behind_a_link_is_not_read() {
     std::os::unix::fs::symlink(&outside, h.join("leaves-codex")).unwrap();
     std::os::unix::fs::symlink(&outside, h.join("nest/hop")).unwrap();
     std::os::unix::fs::symlink(h.join("nest/hop"), h.join("leaves-by-a-hop")).unwrap();
-    let (codex, _, _) = discover::signature_homes(&h);
+    let found = discover::signature_homes(&h);
+    let codex = found.codex;
     assert_eq!(
         codex,
         vec![h.join("nest/codex-ish")],
@@ -667,44 +672,30 @@ fn rev2_a_link_that_leaves_a_home_behind_a_link_is_not_read() {
 }
 
 #[test]
-fn more_than_512_folders_still_hit_the_signature_limit() {
+fn five_hundred_and_fifteen_folders_are_all_read_and_no_cut_is_named() {
     let home = tempfile::tempdir().unwrap();
     let h = home.path();
-    #[cfg(unix)]
-    let (plain_dirs, expected_total) = {
-        let outside = tempfile::tempdir().unwrap();
-        for n in 0..10 {
-            std::os::unix::fs::symlink(outside.path(), h.join(format!("ext-link-{n:02}"))).unwrap();
-        }
-        fs::write(h.join("plain.txt"), "x").unwrap();
-        for n in 0..10 {
-            std::os::unix::fs::symlink(h.join("plain.txt"), h.join(format!("file-link-{n:02}"))).unwrap();
-        }
-        let target = h.join("dir-0000");
-        fs::create_dir(&target).unwrap();
-        for n in 0..5 {
-            std::os::unix::fs::symlink(&target, h.join(format!("in-link-{n:02}"))).unwrap();
-        }
-        (510usize, 515usize)
-    };
-    #[cfg(not(unix))]
-    let (plain_dirs, expected_total) = (515usize, 515usize);
-    for n in 0..plain_dirs {
+    for n in 0..515 {
         fs::create_dir_all(h.join(format!("dir-{n:04}"))).unwrap();
     }
-    let (_, _, limit) = discover::signature_homes(h);
-    assert_eq!(limit, Some((discover::SIGNATURE_MAX_CHILDREN, expected_total)));
+    let deep = h.join("dir-0514/codex");
+    write(&deep.join("config.toml"), "");
+    write(
+        &deep.join("sessions/rollout-2026-10-01T15-00-00-66666666-0000-0000-0000-000000000006.jsonl"),
+        &codex_rollout("past-512", 61),
+    );
+    let found = discover::signature_homes(h);
+    let (codex, limit) = (found.codex, found.limit);
+    assert_eq!(limit, None, "a whole read names no cut");
+    assert_eq!(codex, vec![deep], "the folder past 512 is looked at");
     let answer = protocol::scan(&request(&["codex"]), h, &env(h));
-    assert_eq!(answer["kinds"]["codex"]["partial"], true, "{answer}");
+    assert_ne!(answer["kinds"]["codex"]["partial"], true, "{answer}");
+    assert_eq!(answer["kinds"]["codex"].get("searchLimit"), None, "{answer}");
     assert_eq!(
-        answer["kinds"]["codex"]["searchLimit"],
-        json!({"read": discover::SIGNATURE_MAX_CHILDREN, "found": expected_total}),
+        answer["discovery"]["kinds"]["codex"]["freshness"]["activityComplete"], true,
         "{answer}"
     );
-    assert_eq!(
-        answer["discovery"]["kinds"]["codex"]["freshness"]["activityComplete"], false,
-        "{answer}"
-    );
+    assert_eq!(events(&answer, "codex"), 1, "{answer}");
 }
 
 #[test]

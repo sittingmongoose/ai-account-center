@@ -3338,11 +3338,7 @@ mod tests {
         let mut paths = fsx::walk_files("codex", sessions, &accept, &mut collector, None);
         let archived = sessions.with_file_name("archived_sessions");
         if !archive_found {
-            collector.search_limit(
-                "codex",
-                crate::discover::SIGNATURE_MAX_CHILDREN,
-                Some(crate::discover::SIGNATURE_MAX_CHILDREN + 1),
-            );
+            collector.search_limit("codex", 1_200, Some(2_400));
         } else if archived.is_dir() {
             paths.extend(fsx::walk_files("codex", &archived, &accept, &mut collector, None));
         }
