@@ -5627,6 +5627,36 @@ mod machine_deadline_tests {
     }
 
     #[test]
+    fn a_name_that_begins_with_a_dash_gets_an_id_that_begins_and_ends_with_none() {
+        let read = fleet_extra_rows(&json!({"machines": [
+            {"name": "-lab box", "ssh": "lab-box"}
+        ]}));
+        assert_eq!(read.rows.len(), 1, "{:?}", read.rows);
+        let id = &read.rows[0].id;
+        assert_eq!(id, "lab-box", "{:?}", read.rows);
+        assert!(plain_fleet_name(id), "the id stands as a plain name: {id}");
+        assert_eq!(
+            read.rows[0].problems,
+            vec!["The fleet entry's name is not a plain name; it is listed as lab-box.".to_owned()]
+        );
+    }
+
+    #[test]
+    fn an_aac_id_that_is_not_a_text_gets_its_problem_line() {
+        let read = fleet_extra_rows(&json!({"machines": [
+            {"name": "second-box", "aacId": 7, "ssh": "second-box"}
+        ]}));
+        assert_eq!(read.rows.len(), 1, "{:?}", read.rows);
+        assert_eq!(read.rows[0].id, "second-box");
+        assert_eq!(
+            read.rows[0].problems,
+            vec!["The fleet entry's aacId is not a plain name; its name is used.".to_owned()],
+            "{:?}",
+            read.rows[0].problems
+        );
+    }
+
+    #[test]
     fn a_plain_name_is_listed_with_no_problem_at_all() {
         let read = fleet_extra_rows(&json!({"machines": [
             {"name": "mac-studio", "label": "Mac Studio", "ssh": "ops@studio"}
