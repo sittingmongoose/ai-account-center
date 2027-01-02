@@ -1840,7 +1840,7 @@ describe('the commands each job runs', () => {
       'copied-dist': 30,
       test: 20,
       'rust-tests': 45,
-      'clock-ahead': 60,
+      'clock-ahead': 55,
       'rust-feature-tests': 30,
       'rust-dist-tests': 30,
       'rust-memory': 40,

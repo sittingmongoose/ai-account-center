@@ -407,7 +407,7 @@ jobs:
       contains(fromJSON('["COLLABORATOR","MEMBER","OWNER"]'), github.event.pull_request.author_association))
     runs-on: ubuntu-latest
     name: clock-ahead (${{ matrix.half }})
-    timeout-minutes: 60
+    timeout-minutes: 55
     strategy:
       fail-fast: false
       matrix:
