@@ -1169,9 +1169,10 @@ mod tests {
                 });
                 let (word, sampled, why, tip) =
                     row_status(&account, None, &clock(1_763_121_600_000.0));
+                let in_line = message.strip_suffix('.').unwrap_or(message);
                 assert_eq!(
                     (word.as_str(), sampled.as_str(), why.as_str(), tip.as_str()),
-                    ("Unavailable", "", message, message),
+                    ("Unavailable", "", in_line, message),
                     "{provider}"
                 );
             }
@@ -1191,12 +1192,22 @@ mod tests {
             (
                 "Stale",
                 "sampled 2h 29m ago",
-                "The provider answered 503; the last reading is kept."
+                "The provider answered 503; the last reading is kept"
             ),
             "the age stays and the account's own words stand behind it"
         );
         assert!(tip.starts_with("Last reading "));
 
+        let live = json!({
+            "id": "qwen:live", "provider": "qwen", "status": "ok",
+            "sampledAt": "2026-11-14T08:51:00Z"
+        });
+        let (_, sampled, why, _) = row_status(&live, None, &clock(1_763_121_600_000.0));
+        assert_eq!((sampled.as_str(), why.as_str()), ("sampled 2h 29m ago", ""));
+    }
+
+    #[test]
+    fn a_kept_reading_with_nothing_of_its_own_keeps_its_age_alone() {
         for provider in ["claude", "codex", "antigravity", "muse", "cursor", "qwen"] {
             let silent = json!({
                 "id": "kept:work", "provider": provider, "status": "cached",
@@ -1205,21 +1216,28 @@ mod tests {
             let (word, sampled, why, _) = row_status(&silent, None, &clock(1_763_121_600_000.0));
             assert_eq!(
                 (word.as_str(), sampled.as_str(), why.as_str()),
-                (
-                    "Stale",
-                    "sampled 2h 29m ago",
-                    "This is the last successful reading."
-                ),
-                "{provider} says the same words Details uses"
+                ("Stale", "sampled 2h 29m ago", ""),
+                "{provider}: the status word and the age already say it"
             );
         }
+    }
 
-        let live = json!({
-            "id": "qwen:live", "provider": "qwen", "status": "ok",
-            "sampledAt": "2026-11-14T08:51:00Z"
+    #[test]
+    fn a_sentence_drawn_inside_the_line_loses_its_closing_full_stop() {
+        let message = "Nas1 did not answer.";
+        let account = json!({
+            "id": "codex:work", "provider": "codex", "status": "unavailable", "message": message
         });
-        let (_, sampled, why, _) = row_status(&live, None, &clock(1_763_121_600_000.0));
-        assert_eq!((sampled.as_str(), why.as_str()), ("sampled 2h 29m ago", ""));
+        let (_, _, why, tip) = row_status(&account, None, &clock(1_763_121_600_000.0));
+        assert_eq!(why, "Nas1 did not answer", "no full stop before the line's next part");
+        assert_eq!(tip, message, "the tip keeps the account's sentence whole");
+
+        let no_stop = json!({
+            "id": "qwen:work", "provider": "qwen", "status": "unavailable",
+            "message": "Nas1 did not answer"
+        });
+        let (_, _, why, _) = row_status(&no_stop, None, &clock(1_763_121_600_000.0));
+        assert_eq!(why, "Nas1 did not answer", "a sentence with no full stop is drawn as it is");
     }
 
     #[test]
