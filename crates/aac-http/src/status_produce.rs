@@ -2866,11 +2866,9 @@ fn fleet_slug(value: &str) -> String {
             id.push('-');
         }
     }
-    while id.ends_with('-') {
-        id.pop();
-    }
-    let id: String = id.chars().take(255).collect();
-    id.trim_end_matches('-').to_owned()
+    let trimmed = id.trim_matches('-');
+    let id: String = trimmed.chars().take(255).collect();
+    id.trim_matches('-').to_owned()
 }
 
 fn fleet_extra_rows(fleet: &Json) -> FleetRead {
@@ -2888,15 +2886,17 @@ fn fleet_extra_rows(fleet: &Json) -> FleetRead {
         }
         let name = machine["name"].as_str().map(str::trim).unwrap_or_default();
         let mut row_problems = Vec::new();
-        let named = match machine["aacId"].as_str().map(str::trim) {
-            Some(aac_id) if plain_fleet_name(aac_id) => aac_id,
-            Some(_) => {
+        let named = match machine["aacId"] {
+            serde_json::Value::Null => name,
+            serde_json::Value::String(aac_id) if plain_fleet_name(aac_id.trim()) => {
+                aac_id.trim()
+            }
+            _ => {
                 row_problems.push(
                     "The fleet entry's aacId is not a plain name; its name is used.".to_owned(),
                 );
                 name
             }
-            None => name,
         };
         let (id, renamed) = if plain_fleet_name(named) {
             (named.to_owned(), false)
