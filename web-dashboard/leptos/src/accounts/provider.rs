@@ -303,10 +303,9 @@ fn RowItem(page: Page, row: Memo<Option<Row>>) -> impl IntoView {
                     {move || { let m = get().meta; (!m.is_empty()).then(|| view! { <span class="acc-meta">{m}</span> }) }}
                     <span class="acc-state">
                         {move || { let s = get().status; (!s.is_empty()).then(|| view! { <span class="acc-status w-warn">{s}</span> }) }}
-                        {move || { let r = get(); if r.why.is_empty() {
-                            view! { <span class="acc-sampled tnum" title=r.sampled_tip>{r.sampled}</span> }.into_any()
-                        } else {
-                            view! { <span class="acc-why" title=r.sampled_tip>{r.why}</span> }.into_any()
+                        {move || { let r = get(); let tip = r.sampled_tip.clone(); view! {
+                            {(!r.sampled.is_empty()).then(|| view! { <span class="acc-sampled tnum" title=tip.clone()>{r.sampled.clone()}</span> })}
+                            {(!r.why.is_empty()).then(|| view! { <span class="acc-why" title=tip.clone()>{r.why.clone()}</span> })}
                         } }}
                     </span>
                     <span class="acc-src">

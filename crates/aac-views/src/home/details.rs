@@ -212,8 +212,10 @@ pub fn reset_rows_of(account: Acc, windows: &[Win]) -> R<Vec<ResetRow>> {
     Ok(rows)
 }
 
+const LIVE_WORD: &str = "Live";
+
 const READING_WORDS: [(&str, &str); 5] = [
-    ("Live", "Read from the provider at the last refresh."),
+    (LIVE_WORD, "Read from the provider at the last refresh."),
     ("Cached", "This is the last successful reading."),
     (
         "Sign-in needed",
@@ -222,6 +224,23 @@ const READING_WORDS: [(&str, &str); 5] = [
     ("Refresh failed", "The last refresh failed."),
     ("Unavailable", "AAC has no reading for this account."),
 ];
+
+/// Details' sentence for a reading: what the account says, else what its status says.
+pub fn reading_rest<'a>(status: &str, message: &'a str) -> R<&'a str> {
+    if !message.is_empty() {
+        return Ok(message);
+    }
+    Ok(lookup(&READING_WORDS, status)?.unwrap_or(""))
+}
+
+/// The sentence behind a reading's age on a row; empty while its reading is live.
+pub fn kept_reason(account: Acc) -> R<String> {
+    let status = status_word(account)?;
+    if status == LIVE_WORD {
+        return Ok(String::new());
+    }
+    Ok(reading_rest(&status, text(account.get("message")))?.to_owned())
+}
 
 fn names_computer(source: &str, computer: &str) -> bool {
     let source = source.to_lowercase();
@@ -284,14 +303,7 @@ pub fn reading_group(cx: &Ctx, account: Acc, profile: &str) -> R<FactGroup> {
             Some(sampled) => sample_words(cx, sampled)?,
         },
         lead: format!("{status}."),
-        rest: {
-            let message = text(account.get("message"));
-            if message.is_empty() {
-                lookup(&READING_WORDS, &status)?.unwrap_or("").into()
-            } else {
-                message.into()
-            }
-        },
+        rest: reading_rest(&status, text(account.get("message")))?.into(),
         rows,
     })
 }
