@@ -376,6 +376,44 @@ mod tests {
     }
 
     #[test]
+    fn a_row_that_runs_on_a_token_never_takes_logged_out_from_the_saved_login() {
+        let saved_login = json!({"profile": "token-row", "host": "mac", "state": "logged_out",
+                     "logoutAt": "2026-12-01T00:00:00Z", "signInEndsAt": "2026-12-01T00:00:00Z",
+                     "autoRenew": false});
+        let with_token = json!({
+            "machines": {"mac": [{
+                "name": "token-row", "machine": "mac", "platform": "mac", "provider": "claude",
+                "state": "ok", "fixCommand": "", "staticToken": "sha256:0123456789abcdef"
+            }]},
+            "renewal": {"stale": false, "hosts": [{"host": "mac", "error": null}],
+                        "signIns": [saved_login.clone()]},
+            "now": AT
+        });
+        let merged = answer(with_token.to_string().as_bytes()).expect("merge");
+        let row = &merged["machines"]["mac"][0];
+        assert_eq!(
+            row["state"], "unavailable",
+            "the token's own reading has not arrived: {row}"
+        );
+        assert_eq!(row["loggedOutAt"], Value::Null);
+
+        let without_token = json!({
+            "machines": {"mac": [{
+                "name": "token-row", "machine": "mac", "platform": "mac", "provider": "claude",
+                "state": "ok", "fixCommand": ""
+            }]},
+            "renewal": {"stale": false, "hosts": [{"host": "mac", "error": null}],
+                        "signIns": [saved_login]},
+            "now": AT
+        });
+        let plain = answer(without_token.to_string().as_bytes()).expect("merge");
+        assert_eq!(
+            plain["machines"]["mac"][0]["state"], "logged_out",
+            "a row with no token still reads its saved login"
+        );
+    }
+
+    #[test]
     fn a_live_report_row_keeps_no_reason_from_the_scan() {
         let input = json!({
             "machines": {"windows": [{
