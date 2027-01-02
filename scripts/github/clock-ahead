@@ -1,0 +1,250 @@
+#!/usr/bin/env bash
+set -uo pipefail
+
+self=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")
+root=$(cd "$(dirname "$self")/../.." && pwd)
+
+usage() {
+  cat <<'TEXT'
+clock-ahead: ask once whether a test goes red in the days ahead, and answer as data.
+
+  clock-ahead [--days N] [--part all|rust|js|workspace|scanner|pages|fast]
+              [--tree DIR] [--report FILE]
+
+  --days N      how far ahead the clock is moved (45 when not given)
+  --part WHAT   which programs to ask; all of rust and js when not given
+                rust is the workspace and the scanner; js is the page tests and test:fast
+  --tree DIR    the checkout to test (this script's checkout when not given)
+  --report FILE where the JSON answer goes (clock-ahead-<part>.json when not given)
+
+The programs run twice, once with the clock as it is and once with it moved
+ahead; a test is named only when it is red ahead and green today. The Rust
+programs move this computer's real clock, restored after each test binary. The
+page tests move only their own Node clock, by a preload. test:fast moves this
+computer's clock, which is short and restored at once. The answer is never a
+red run: this program exits 0 with the names it found.
+TEXT
+}
+
+days=45
+part=all
+tree=$root
+report=
+shift_by=
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --days) days=$2; shift 2 ;;
+    --part) part=$2; shift 2 ;;
+    --tree) tree=$2; shift 2 ;;
+    --report) report=$2; shift 2 ;;
+    --help|-h) usage; exit 0 ;;
+    shift-run) shift_by=$2; shift 2; [ "${1:-}" = "--" ] && shift; break ;;
+    *) echo "clock-ahead: unknown option $1" >&2; exit 2 ;;
+  esac
+done
+
+if [ -n "$shift_by" ]; then
+  case "$shift_by" in
+    ''|*[!0-9]*) echo "clock-ahead: a shift takes a whole number of days" >&2; exit 2 ;;
+  esac
+  [ $# -gt 0 ] || { echo "clock-ahead: shift-run needs a command after --" >&2; exit 2; }
+  if [ "$shift_by" = 0 ]; then exec "$@"; fi
+  sudo -n date -u -s "@$(( $(date -u +%s) + shift_by * 86400 ))" >/dev/null 2>&1 \
+    || { echo "clock-ahead: this computer cannot move its clock with sudo date" >&2; exit 2; }
+  "$@"
+  code=$?
+  sudo -n date -u -s "@$(( $(date -u +%s) - shift_by * 86400 ))" >/dev/null 2>&1 \
+    || { echo "clock-ahead: this computer cannot put its clock back" >&2; exit 2; }
+  exit "$code"
+fi
+
+case "$days" in
+  ''|*[!0-9]*) echo "clock-ahead: --days takes a whole number of days" >&2; exit 2 ;;
+esac
+case "$part" in
+  all|rust|js|workspace|scanner|pages|fast) ;;
+  *) echo "clock-ahead: --part takes all, rust, js, workspace, scanner, pages or fast" >&2; exit 2 ;;
+esac
+
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+[ -n "$report" ] || report=$(pwd)/clock-ahead-$part.json
+
+case "$part" in
+  rust|workspace|scanner|fast)
+    sudo -n timedatectl set-ntp false >/dev/null 2>&1
+    sudo -n systemctl stop chrony systemd-timesyncd >/dev/null 2>&1
+    cat > "$work/clock-run.sh" <<'RUNNER'
+#!/usr/bin/env bash
+exec "$CLOCK_AHEAD_SELF" shift-run "${SHIFT_DAYS:-0}" -- "$@"
+RUNNER
+    chmod +x "$work/clock-run.sh"
+    export CLOCK_AHEAD_SELF=$self
+    ;;
+esac
+if [ "$part" = rust ] || [ "$part" = workspace ] || [ "$part" = scanner ]; then
+  export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER=$work/clock-run.sh
+fi
+
+rust_reds() {
+  sed -nE 's/^test (.*) \.\.\. FAILED$/\1/p' "$1" | sort -u > "$2"
+}
+
+node_reds() {
+  grep -E '^ *not ok ' "$1" | sed -E 's/^ *not ok [0-9]+ - //' | sort -u > "$2"
+}
+
+bun_reds() {
+  grep -E '^\(fail\)' "$1" | sed -E 's/ \[[0-9.]+ms\]$//' | sed -E 's/^\(fail\) //' | sort -u > "$2"
+}
+
+page_preload() {
+  cat > "$1" <<'JS'
+const days = Number(process.env.SHIFT_DAYS ?? 0);
+if (days) {
+  const Real = Date;
+  const by = days * 86_400_000;
+  class Moved extends Real {
+    constructor(...given) {
+      if (given.length) super(...given);
+      else super(Real.now() + by);
+    }
+    static now() {
+      return Real.now() + by;
+    }
+  }
+  globalThis.Date = new Proxy(Moved, { apply: () => new Moved().toString() });
+}
+JS
+}
+
+run_workspace() {
+  local shift=$1 label="rust-workspace-$1"
+  ( cd "$tree" && SHIFT_DAYS=$shift cargo test --workspace --locked --lib --bins --tests --examples --no-fail-fast ) > "$work/$label.log" 2>&1
+  rust_reds "$work/$label.log" "$work/rust-workspace-$shift.red"
+  grep -cE '^test .* \.\.\. (ok|FAILED)$' "$work/$label.log" > "$work/rust-workspace-$shift.ran"
+  printf 'CLOCK_AHEAD_RAN rust-workspace %s ran %s red %s\n' "$shift" "$(cat "$work/rust-workspace-$shift.ran")" "$(wc -l < "$work/rust-workspace-$shift.red")"
+}
+
+run_scanner() {
+  local shift=$1 label="rust-scanner-$1"
+  ( cd "$tree/native/aac-usage" && SHIFT_DAYS=$shift cargo test --locked --no-fail-fast ) > "$work/$label.log" 2>&1
+  rust_reds "$work/$label.log" "$work/rust-scanner-$shift.red"
+  grep -cE '^test .* \.\.\. (ok|FAILED)$' "$work/$label.log" > "$work/rust-scanner-$shift.ran"
+  printf 'CLOCK_AHEAD_RAN rust-scanner %s ran %s red %s\n' "$shift" "$(cat "$work/rust-scanner-$shift.ran")" "$(wc -l < "$work/rust-scanner-$shift.red")"
+}
+
+ran_marks() {
+  case "$1" in
+    node) sed -nE 's/^# (tests|pass|fail) ([0-9]+)$/\2/p' "$2" | head -1 ;;
+    bun) sed -nE 's/^ *([0-9]+) (pass|fail)$/\1/p' "$2" | head -1 ;;
+  esac
+}
+
+run_pages() {
+  local shift=$1 label="js-pages-$1" ran
+  SHIFT_DAYS=$shift NODE_OPTIONS="--import $work/shift.mjs" node --test --test-reporter=tap "$tree"/web-dashboard/tests/*.test.mjs > "$work/$label.log" 2>&1
+  node_reds "$work/$label.log" "$work/js-pages-$shift.red"
+  ran=$(ran_marks node "$work/$label.log")
+  echo "${ran:-0}" > "$work/js-pages-$shift.ran"
+  printf 'CLOCK_AHEAD_RAN js-pages %s ran %s red %s\n' "$shift" "${ran:-0}" "$(wc -l < "$work/js-pages-$shift.red")"
+}
+
+run_fast() {
+  local shift=$1 label="js-fast-$1" ran
+  ( cd "$tree" && SHIFT_DAYS=$shift "$work/clock-run.sh" "$bun" run test:fast ) > "$work/$label.log" 2>&1
+  bun_reds "$work/$label.log" "$work/js-fast-$shift.red"
+  ran=$(ran_marks bun "$work/$label.log")
+  echo "${ran:-0}" > "$work/js-fast-$shift.ran"
+  printf 'CLOCK_AHEAD_RAN js-fast %s ran %s red %s\n' "$shift" "${ran:-0}" "$(wc -l < "$work/js-fast-$shift.red")"
+}
+
+echo "=== clock-ahead on $(uname -s) $(uname -m), $days days ahead, $tree"
+echo "=== head $(cd "$tree" && git rev-parse HEAD 2>/dev/null || echo 'no git here')"
+
+compile_rust() {
+  ( cd "$tree" && cargo test --workspace --locked --lib --bins --tests --examples --no-run ) > "$work/compile-workspace.log" 2>&1
+  local code=$?
+  printf 'CLOCK_AHEAD_COMPILE rust-workspace %s\n' "$code"
+  ( cd "$tree/native/aac-usage" && cargo test --locked --no-run ) > "$work/compile-scanner.log" 2>&1
+  printf 'CLOCK_AHEAD_COMPILE rust-scanner %s\n' "$?"
+}
+
+page_preload "$work/shift.mjs"
+
+bun=
+if command -v bun >/dev/null 2>&1; then bun=$(command -v bun); elif [ -x "$HOME/.bun/bin/bun" ]; then bun=$HOME/.bun/bin/bun; fi
+if [ "$part" = js ] || [ "$part" = pages ] || [ "$part" = fast ]; then
+  if [ -n "$bun" ]; then
+    ( cd "$tree" && "$bun" install --frozen-lockfile ) > "$work/install.log" 2>&1
+    printf 'CLOCK_AHEAD_INSTALL %s\n' "$?"
+  else
+    printf 'CLOCK_AHEAD_CANNOT js bun is not here, so the page programs are not asked\n'
+  fi
+fi
+
+if [ "$part" = rust ] || [ "$part" = workspace ]; then compile_workspace=1; fi
+if [ "$part" = rust ] || [ "$part" = scanner ]; then compile_scanner=1; fi
+if [ "${compile_workspace:-0}" = 1 ] && [ "${compile_scanner:-0}" = 1 ]; then
+  compile_rust
+elif [ "${compile_workspace:-0}" = 1 ]; then
+  ( cd "$tree" && cargo test --workspace --locked --lib --bins --tests --examples --no-run ) > "$work/compile-workspace.log" 2>&1
+  printf 'CLOCK_AHEAD_COMPILE rust-workspace %s\n' "$?"
+elif [ "${compile_scanner:-0}" = 1 ]; then
+  ( cd "$tree/native/aac-usage" && cargo test --locked --no-run ) > "$work/compile-scanner.log" 2>&1
+  printf 'CLOCK_AHEAD_COMPILE rust-scanner %s\n' "$?"
+fi
+
+case "$part" in
+  rust|workspace) run_workspace 0; run_workspace "$days" ;;
+esac
+case "$part" in
+  rust|scanner) run_scanner 0; run_scanner "$days" ;;
+esac
+case "$part" in
+  js|pages) run_pages 0; run_pages "$days" ;;
+esac
+case "$part" in
+  js|fast) run_fast 0; run_fast "$days" ;;
+esac
+
+python3 - "$work" "$days" "$part" "$report" "$tree" <<'PY'
+import json
+import pathlib
+import sys
+import time
+
+work, days, part, report, tree = sys.argv[1], int(sys.argv[2]), sys.argv[3], sys.argv[4], sys.argv[5]
+programs = {}
+named = []
+for ahead_file in sorted(pathlib.Path(work).glob(f"*-{days}.red")):
+    name = ahead_file.name[: -len(f"-{days}.red")]
+    ahead = {line.strip() for line in ahead_file.read_text(encoding="utf-8").splitlines() if line.strip()}
+    today_file = pathlib.Path(work) / f"{name}-0.red"
+    today = set()
+    if today_file.exists():
+        today = {line.strip() for line in today_file.read_text(encoding="utf-8").splitlines() if line.strip()}
+    fresh = sorted(ahead - today)
+    ran_file = pathlib.Path(work) / f"{name}-0.ran"
+    ran = int(ran_file.read_text(encoding="utf-8").strip() or 0) if ran_file.exists() else 0
+    programs[name] = {"ran": ran, "redAhead": len(ahead), "redToday": len(today), "named": fresh}
+    named += [f"{name}: {test}" for test in fresh]
+for name, facts in sorted(programs.items()):
+    if facts["ran"] == 0:
+        print(f"CLOCK_AHEAD_CANNOT {name} ran no test at all, so its silence is not an answer")
+for line in named:
+    print(f"AHEAD {line}")
+answer = {
+    "tree": tree,
+    "part": part,
+    "days": days,
+    "programs": programs,
+    "named": named,
+    "answeredAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+}
+pathlib.Path(report).write_text(json.dumps(answer, indent=2) + "\n", encoding="utf-8")
+print(f"CLOCK_AHEAD {len(named)} test{'' if len(named) == 1 else 's'} red ahead and green today, {report}")
+PY
+
+exit 0

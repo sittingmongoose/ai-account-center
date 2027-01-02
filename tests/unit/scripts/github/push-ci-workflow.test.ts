@@ -1250,6 +1250,7 @@ describe('push ci workflow coverage', () => {
     ['the synthetic-table leg: visibility', 'synthetic_provider_reaches_the_visibility_filter'],
     ['the synthetic-table leg: sources', 'synthetic_usage_log_tool_reaches_the_source_rule'],
     ['the agent parity fixtures', '--features parity-fixtures'],
+    ['the clock-ahead check', 'scripts/github/clock-ahead'],
   ];
 
   test.each(required)('main runs %s', (_label, command) => {
@@ -1310,6 +1311,17 @@ describe('push ci workflow coverage', () => {
         expect(steps[check]).not.toHaveProperty('continue-on-error');
       }
     }
+  });
+
+  test('the clock-ahead check asks its two halves beside each other and keeps the answer', () => {
+    const job = jobs['clock-ahead'];
+    expect(job['runs-on']).toBe('ubuntu-latest');
+    expect(job.strategy?.matrix).toEqual({ half: ['workspace', 'scanner', 'js'] });
+    expect(job.steps.filter((candidate) => candidate.uses === './.github/actions/built-dist')).toEqual([]);
+    expect(commandsOf(job)).toContain('bash scripts/github/clock-ahead --part ${{ matrix.half }}');
+    const keep = job.steps.find((candidate) => candidate.name === 'Keep the answer');
+    expect(String(keep?.uses)).toStartWith('actions/upload-artifact@');
+    expect(keep?.with?.path).toBe('clock-ahead-${{ matrix.half }}.json');
   });
 
   test('the packaged-build targets run after the build', () => {
@@ -1828,6 +1840,7 @@ describe('the commands each job runs', () => {
       'copied-dist': 30,
       test: 20,
       'rust-tests': 45,
+      'clock-ahead': 60,
       'rust-feature-tests': 30,
       'rust-dist-tests': 30,
       'rust-memory': 40,

@@ -53,7 +53,11 @@ experiment was carried out, and the outcome is in the `RESULT` lines it prints a
 in its exit code (0 passed, 1 failed, 2 not carried out). Before a head is checked
 for landing, `scripts/github/gh-test fu-<name> --push-ci --logs <folder>` rehearses
 every Push CI job except the gate on that exact head, and every job must be
-`PASSED`. The rehearsal writes no status and does not replace the check. To check a branch before
+`PASSED`. The rehearsal writes no status and does not replace the check. Two of those jobs are the
+clock-ahead check: `scripts/github/clock-ahead` runs the Rust programs and the page tests twice, once
+with the clock as it is and once 45 days ahead, and names only the tests that are red ahead and green
+today. It answers as data in `clock-ahead-<half>.json` (kept as an artifact) and never as a red run, so
+a date that would stop a release is known before the release, not by it. To check a branch before
 landing, push it as `ci/<name>`: the [CI request workflow](../.github/workflows/ci-request.yml)
 runs on `ci/**` pushes and dispatches Push CI and docs parity on that same ref
 with the workflow token, so the pre-land checks are triggered by the bot rather

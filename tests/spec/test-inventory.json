@@ -4115,6 +4115,12 @@
       "behaviourTest": "uncovered"
     },
     {
+      "file": "tests/unit/scripts/github/clock-ahead.test.ts",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
       "file": "tests/unit/scripts/github/gh-test.test.ts",
       "kind": "helper",
       "evidence": [
