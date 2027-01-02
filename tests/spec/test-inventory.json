@@ -4199,10 +4199,9 @@
     },
     {
       "file": "tests/unit/scripts/github/clock-ahead-workflow.test.ts",
-      "kind": "table",
-      "evidence": [
-        "table"
-      ]
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
     },
     {
       "file": "tests/unit/scripts/github/clock-ahead.test.ts",
@@ -4935,6 +4934,12 @@
       "evidence": [
         "HTTP"
       ]
+    },
+    {
+      "file": "web-dashboard/tests/browser/checks/kept-reason.check.mjs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
     },
     {
       "file": "web-dashboard/tests/browser/checks/live-updates.check.mjs",
