@@ -1313,15 +1313,25 @@ describe('push ci workflow coverage', () => {
     }
   });
 
-  test('the clock-ahead check asks its two halves beside each other and keeps the answer', () => {
+  test('the clock-ahead check asks four halves beside each other and keeps each answer', () => {
     const job = jobs['clock-ahead'];
     expect(job['runs-on']).toBe('ubuntu-latest');
-    expect(job.strategy?.matrix).toEqual({ half: ['workspace', 'scanner', 'js'] });
+    expect(job.strategy?.matrix).toEqual({
+      include: [
+        { name: 'workspace 1/2', slug: 'workspace-1', part: 'workspace', worker: '1/2' },
+        { name: 'workspace 2/2', slug: 'workspace-2', part: 'workspace', worker: '2/2' },
+        { name: 'scanner', slug: 'scanner', part: 'scanner', worker: '1/1' },
+        { name: 'js', slug: 'js', part: 'js', worker: '1/1' },
+      ],
+    });
+    expect(job.name).toBe('clock-ahead (${{ matrix.name }})');
     expect(job.steps.filter((candidate) => candidate.uses === './.github/actions/built-dist')).toEqual([]);
-    expect(commandsOf(job)).toContain('bash scripts/github/clock-ahead --part ${{ matrix.half }}');
+    expect(commandsOf(job)).toContain(
+      'bash scripts/github/clock-ahead --part ${{ matrix.part }} --worker ${{ matrix.worker }}'
+    );
     const keep = job.steps.find((candidate) => candidate.name === 'Keep the answer');
     expect(String(keep?.uses)).toStartWith('actions/upload-artifact@');
-    expect(keep?.with?.path).toBe('clock-ahead-${{ matrix.half }}.json');
+    expect(keep?.with?.path).toBe('clock-ahead-${{ matrix.slug }}.json');
   });
 
   test('the packaged-build targets run after the build', () => {

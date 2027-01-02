@@ -9,11 +9,13 @@ usage() {
 clock-ahead: ask once whether a test goes red in the days ahead, and answer as data.
 
   clock-ahead [--days N] [--part all|rust|js|workspace|scanner|pages|fast]
-              [--tree DIR] [--report FILE]
+              [--worker N/M] [--tree DIR] [--report FILE]
 
   --days N      how far ahead the clock is moved (45 when not given)
   --part WHAT   which programs to ask; all of rust and js when not given
                 rust is the workspace and the scanner; js is the page tests and test:fast
+  --worker N/M  the Nth of M parts of the Rust suite to ask (the whole suite when
+                not given); two computers take the workspace beside each other
   --tree DIR    the checkout to test (this script's checkout when not given)
   --report FILE where the JSON answer goes (clock-ahead-<part>.json when not given)
 
@@ -28,6 +30,7 @@ TEXT
 
 days=45
 part=all
+worker=1/1
 tree=$root
 report=
 shift_by=
@@ -36,6 +39,7 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --days) days=$2; shift 2 ;;
     --part) part=$2; shift 2 ;;
+    --worker) worker=$2; shift 2 ;;
     --tree) tree=$2; shift 2 ;;
     --report) report=$2; shift 2 ;;
     --help|-h) usage; exit 0 ;;
@@ -66,6 +70,16 @@ case "$part" in
   all|rust|js|workspace|scanner|pages|fast) ;;
   *) echo "clock-ahead: --part takes all, rust, js, workspace, scanner, pages or fast" >&2; exit 2 ;;
 esac
+case "$worker" in
+  [1-9]*/[1-9]*) ;;
+  *) echo "clock-ahead: --worker takes a part such as 1/2" >&2; exit 2 ;;
+esac
+worker_number=${worker%%/*}
+worker_parts=${worker##*/}
+case "$worker_number" in ''|*[!0-9]*) echo "clock-ahead: --worker takes a part such as 1/2" >&2; exit 2 ;; esac
+case "$worker_parts" in ''|*[!0-9]*) echo "clock-ahead: --worker takes a part such as 1/2" >&2; exit 2 ;; esac
+[ "$worker_number" -ge 1 ] && [ "$worker_number" -le "$worker_parts" ] \
+  || { echo "clock-ahead: --worker $worker is not a part of $worker_parts parts" >&2; exit 2; }
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
@@ -77,6 +91,13 @@ case "$part" in
     sudo -n systemctl stop chrony systemd-timesyncd >/dev/null 2>&1
     cat > "$work/clock-run.sh" <<'RUNNER'
 #!/usr/bin/env bash
+if [ -n "${CLOCK_AHEAD_WORKER:-}" ]; then
+  [ -x "$CLOCK_AHEAD_SPLITTER" ] || {
+    echo "clock-ahead: $CLOCK_AHEAD_SPLITTER is not here, so part $CLOCK_AHEAD_WORKER cannot be asked" >&2
+    exit 2
+  }
+  exec "$CLOCK_AHEAD_SELF" shift-run "${SHIFT_DAYS:-0}" -- "$CLOCK_AHEAD_SPLITTER" test-part "$CLOCK_AHEAD_WORKER" "$@"
+fi
 exec "$CLOCK_AHEAD_SELF" shift-run "${SHIFT_DAYS:-0}" -- "$@"
 RUNNER
     chmod +x "$work/clock-run.sh"
@@ -85,6 +106,12 @@ RUNNER
 esac
 if [ "$part" = rust ] || [ "$part" = workspace ] || [ "$part" = scanner ]; then
   export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER=$work/clock-run.sh
+fi
+if [ "$part" = rust ] || [ "$part" = workspace ]; then
+  if [ "$worker" != 1/1 ]; then
+    export CLOCK_AHEAD_WORKER=$worker
+    export CLOCK_AHEAD_SPLITTER=$tree/target/debug/aac-xtask
+  fi
 fi
 
 rust_reds() {
@@ -169,7 +196,7 @@ run_fast() {
   printf 'CLOCK_AHEAD_RAN js-fast %s ran %s red %s\n' "$shift" "${ran:-0}" "$(wc -l < "$work/js-fast-$shift.red")"
 }
 
-echo "=== clock-ahead on $(uname -s) $(uname -m), $days days ahead, $tree"
+echo "=== clock-ahead on $(uname -s) $(uname -m), $days days ahead, part $part $worker, $tree"
 echo "=== head $(cd "$tree" && git rev-parse HEAD 2>/dev/null || echo 'no git here')"
 
 compile_rust() {
@@ -218,13 +245,13 @@ case "$part" in
   js|fast) run_fast 0; run_fast "$days" ;;
 esac
 
-python3 - "$work" "$days" "$part" "$report" "$tree" <<'PY'
+python3 - "$work" "$days" "$part" "$report" "$tree" "$worker" <<'PY'
 import json
 import pathlib
 import sys
 import time
 
-work, days, part, report, tree = sys.argv[1], int(sys.argv[2]), sys.argv[3], sys.argv[4], sys.argv[5]
+work, days, part, report, tree, worker = sys.argv[1], int(sys.argv[2]), sys.argv[3], sys.argv[4], sys.argv[5], sys.argv[6]
 programs = {}
 named = []
 for ahead_file in sorted(pathlib.Path(work).glob(f"*-{days}.red")):
@@ -247,6 +274,7 @@ for line in named:
 answer = {
     "tree": tree,
     "part": part,
+    "worker": worker,
     "days": days,
     "programs": programs,
     "named": named,

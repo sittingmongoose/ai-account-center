@@ -77,6 +77,12 @@ test('a tree whose tests all outlast the clock answers with no name', async () =
   expect(answer(report).named).toEqual([]);
 });
 
+test('a worker that is not a part of its suite is refused before anything runs', async () => {
+  const run = await runChecked(tool, ['--part', 'pages', '--worker', '3/2'], { cwd: repoRoot, allowFailure: true });
+  expect(run.status).toBe(2);
+  expect(run.stderr).toContain('is not a part of 2 parts');
+});
+
 test('the workspace half asks the tests its neighbour asks, skipping the six that need the built dashboard', () => {
   const workflow = fs.readFileSync(path.join(repoRoot, '.github/workflows/push-ci.yml'), 'utf8');
   const start = workflow.indexOf('Test this part of the Rust workspace');
