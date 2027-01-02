@@ -659,7 +659,11 @@ fn rev2_a_link_that_leaves_a_home_behind_a_link_is_not_read() {
     std::os::unix::fs::symlink(&outside, h.join("nest/hop")).unwrap();
     std::os::unix::fs::symlink(h.join("nest/hop"), h.join("leaves-by-a-hop")).unwrap();
     let (codex, _, _) = discover::signature_homes(&h);
-    assert!(codex.is_empty(), "{codex:?}");
+    assert_eq!(
+        codex,
+        vec![h.join("nest/codex-ish")],
+        "the home inside is read and the three links that leave it are not"
+    );
 }
 
 #[test]
