@@ -15,7 +15,6 @@ pub fn host_label(account: &Value) -> String {
 }
 
 pub fn row_status(
-    provider: &str,
     account: &Value,
     registry: Option<&Value>,
     clock: &Clock,
@@ -90,10 +89,15 @@ pub fn row_status(
     } else {
         String::new()
     };
+    let reason = account
+        .as_object()
+        .and_then(|account| aac_views::home::details::kept_reason(account).ok())
+        .unwrap_or_default();
+    let in_line = reason.strip_suffix('.').unwrap_or(&reason).to_owned();
     let (sampled, why, tip) = match sampled_at {
         Some(at) => (
             format!("sampled {}", words::relative_ms((clock.now - at) as i64)),
-            String::new(),
+            in_line,
             format!(
                 "Last reading {}{}",
                 super::format_ms(clock, at, super::DATE_TIME),
@@ -104,15 +108,13 @@ pub fn row_status(
                 }
             ),
         ),
-        None => match text(account, "message") {
-            message if provider == "codex" && status == "unavailable" && !message.is_empty() => {
-                (String::new(), message.into(), message.into())
-            }
-            _ => (
+        None => match reason {
+            reason if reason.is_empty() => (
                 "no reading yet".into(),
                 String::new(),
                 "No reading has arrived yet".into(),
             ),
+            reason => (String::new(), in_line, reason),
         },
     };
     (word, sampled, why, tip)
@@ -1060,6 +1062,7 @@ mod tests {
         match value {
             "2026-11-14T11:55:00Z" => Some(1_763_121_540_000.0),
             "2026-11-14T11:30:00Z" => Some(1_763_118_700_000.0),
+            "2026-11-14T08:51:00Z" => Some(1_763_112_660_000.0),
             _ => None,
         }
     }
@@ -1092,13 +1095,13 @@ mod tests {
             "status": "needs_sign_in", "badge": "New key needed",
             "message": "The provider no longer accepts the key saved in OpenCode; replace it there."
         });
-        let (word, _, _, _) = row_status("opencode-go", &key, None, &clock(1_763_121_600_000.0));
+        let (word, _, _, _) = row_status(&key, None, &clock(1_763_121_600_000.0));
         assert_eq!(word, "New key needed");
         let sign_in = json!({ "status": "needs_sign_in", "badge": "Sign-in needed" });
-        let (word, _, _, _) = row_status("codex", &sign_in, None, &clock(1_763_121_600_000.0));
+        let (word, _, _, _) = row_status(&sign_in, None, &clock(1_763_121_600_000.0));
         assert_eq!(word, "Sign-in needed");
         let older = json!({ "status": "needs_sign_in" });
-        let (word, _, _, _) = row_status("codex", &older, None, &clock(1_763_121_600_000.0));
+        let (word, _, _, _) = row_status(&older, None, &clock(1_763_121_600_000.0));
         assert_eq!(
             word, "Sign-in needed",
             "an older dashboard row keeps today word"
@@ -1111,14 +1114,12 @@ mod tests {
             "id": "codex:work", "provider": "codex", "status": "ok",
             "sampledAt": "2026-11-14T11:55:00Z"
         });
-        let (word, sampled, why, tip) =
-            row_status("codex", &account, None, &clock(1_763_121_600_000.0));
+        let (word, sampled, why, tip) = row_status(&account, None, &clock(1_763_121_600_000.0));
         assert_eq!(word, "");
         assert_eq!(sampled, "sampled 1m ago");
         assert_eq!(why, "");
         assert!(tip.starts_with("Last reading 1763121540000"));
         let (word, _, _, _) = row_status(
-            "codex",
             &json!({
                 "status": "ok", "sampledAt": "2026-11-14T11:30:00Z"
             }),
@@ -1132,18 +1133,13 @@ mod tests {
     fn the_three_lifecycle_states_and_the_cached_pasted_session_say_their_own_words() {
         let pending =
             json!({ "status": "needs_sign_in", "lifecycle": { "state": "pending_sign_in" } });
-        let (word, sampled, _, _) =
-            row_status("codex", &pending, None, &clock(1_763_121_600_000.0));
+        let (word, sampled, _, _) = row_status(&pending, None, &clock(1_763_121_600_000.0));
         assert_eq!(word, "Needs sign-in");
         assert_eq!(sampled, "waiting for the first reading");
         let running = json!({ "status": "needs_sign_in" });
         let registry = json!({ "lifecycle": { "state": "signing_in" } });
-        let (word, sampled, _, _) = row_status(
-            "codex",
-            &running,
-            Some(&registry),
-            &clock(1_763_121_600_000.0),
-        );
+        let (word, sampled, _, _) =
+            row_status(&running, Some(&registry), &clock(1_763_121_600_000.0));
         assert_eq!(
             (word.as_str(), sampled.as_str()),
             ("Signing in", "sign-in running")
@@ -1152,32 +1148,97 @@ mod tests {
             "status": "needs_sign_in", "source": "Pasted console session",
             "sampledAt": "2026-11-14T11:55:00Z", "windows": [{}]
         });
-        let (word, _, _, tip) = row_status("qwen", &pasted, None, &clock(1_763_121_600_000.0));
+        let (word, _, _, tip) = row_status(&pasted, None, &clock(1_763_121_600_000.0));
         assert_eq!(word, "Needs sign-in \u{b7} cached");
         assert!(tip.ends_with(", from the cache"));
         let claude = json!({ "status": "ok", "provider": "claude", "signInNeeded": ["windows"] });
-        let (word, _, _, _) = row_status("claude", &claude, None, &clock(1_763_121_600_000.0));
+        let (word, _, _, _) = row_status(&claude, None, &clock(1_763_121_600_000.0));
         assert_eq!(word, "Sign-in needed on Windows");
     }
 
     #[test]
-    fn an_unavailable_codex_row_shows_why_its_fallback_check_failed() {
-        for message in [
-            "The list of fallback computers for Codex could not be read.",
-            "Codex logins could not be checked on these fallback computers: Nas1, Lab (lab-b).",
-        ] {
-            let account = json!({
-                "id": "codex:work", "provider": "codex", "platform": "ubuntu",
-                "source": "Codex T3 login on Ubuntu", "status": "unavailable",
-                "message": message, "windows": [], "fetchedAt": null, "sampledAt": null
+    fn an_unavailable_row_shows_why_its_check_failed_for_every_provider() {
+        for provider in ["codex", "qwen", "muse", "cursor"] {
+            for message in [
+                "The list of fallback computers for Codex could not be read.",
+                "Codex logins could not be checked on these fallback computers: Nas1, Lab (lab-b).",
+            ] {
+                let account = json!({
+                    "id": "codex:work", "provider": provider, "platform": "ubuntu",
+                    "source": "Codex T3 login on Ubuntu", "status": "unavailable",
+                    "message": message, "windows": [], "fetchedAt": null, "sampledAt": null
+                });
+                let (word, sampled, why, tip) =
+                    row_status(&account, None, &clock(1_763_121_600_000.0));
+                let in_line = message.strip_suffix('.').unwrap_or(message);
+                assert_eq!(
+                    (word.as_str(), sampled.as_str(), why.as_str(), tip.as_str()),
+                    ("Unavailable", "", in_line, message),
+                    "{provider}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_kept_reading_says_why_it_is_not_fresh_behind_its_age() {
+        let with_words = json!({
+            "id": "qwen:work", "provider": "qwen", "status": "cached",
+            "sampledAt": "2026-11-14T08:51:00Z",
+            "message": "The provider answered 503; the last reading is kept."
+        });
+        let (word, sampled, why, tip) = row_status(&with_words, None, &clock(1_763_121_600_000.0));
+        assert_eq!(
+            (word.as_str(), sampled.as_str(), why.as_str()),
+            (
+                "Stale",
+                "sampled 2h 29m ago",
+                "The provider answered 503; the last reading is kept"
+            ),
+            "the age stays and the account's own words stand behind it"
+        );
+        assert!(tip.starts_with("Last reading "));
+
+        let live = json!({
+            "id": "qwen:live", "provider": "qwen", "status": "ok",
+            "sampledAt": "2026-11-14T08:51:00Z"
+        });
+        let (_, sampled, why, _) = row_status(&live, None, &clock(1_763_121_600_000.0));
+        assert_eq!((sampled.as_str(), why.as_str()), ("sampled 2h 29m ago", ""));
+    }
+
+    #[test]
+    fn a_kept_reading_with_nothing_of_its_own_keeps_its_age_alone() {
+        for provider in ["claude", "codex", "antigravity", "muse", "cursor", "qwen"] {
+            let silent = json!({
+                "id": "kept:work", "provider": provider, "status": "cached",
+                "sampledAt": "2026-11-14T08:51:00Z"
             });
-            let (word, sampled, why, tip) =
-                row_status("codex", &account, None, &clock(1_763_121_600_000.0));
+            let (word, sampled, why, _) = row_status(&silent, None, &clock(1_763_121_600_000.0));
             assert_eq!(
-                (word.as_str(), sampled.as_str(), why.as_str(), tip.as_str()),
-                ("Unavailable", "", message, message)
+                (word.as_str(), sampled.as_str(), why.as_str()),
+                ("Stale", "sampled 2h 29m ago", ""),
+                "{provider}: the status word and the age already say it"
             );
         }
+    }
+
+    #[test]
+    fn a_sentence_drawn_inside_the_line_loses_its_closing_full_stop() {
+        let message = "Nas1 did not answer.";
+        let account = json!({
+            "id": "codex:work", "provider": "codex", "status": "unavailable", "message": message
+        });
+        let (_, _, why, tip) = row_status(&account, None, &clock(1_763_121_600_000.0));
+        assert_eq!(why, "Nas1 did not answer", "no full stop before the line's next part");
+        assert_eq!(tip, message, "the tip keeps the account's sentence whole");
+
+        let no_stop = json!({
+            "id": "qwen:work", "provider": "qwen", "status": "unavailable",
+            "message": "Nas1 did not answer"
+        });
+        let (_, _, why, _) = row_status(&no_stop, None, &clock(1_763_121_600_000.0));
+        assert_eq!(why, "Nas1 did not answer", "a sentence with no full stop is drawn as it is");
     }
 
     #[test]

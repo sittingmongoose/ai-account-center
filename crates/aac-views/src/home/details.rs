@@ -283,6 +283,19 @@ const READING_WORDS: [(&str, &str); 5] = [
     ("Unavailable", "AAC has no reading for this account."),
 ];
 
+/// Details' sentence for a reading: what the account says, else what its status says.
+pub fn reading_rest<'a>(status: &str, message: &'a str) -> R<&'a str> {
+    if !message.is_empty() {
+        return Ok(message);
+    }
+    Ok(lookup(&READING_WORDS, status)?.unwrap_or(""))
+}
+
+/// The words a row draws behind a reading's age: the account's own, and nothing else.
+pub fn kept_reason(account: Acc) -> R<String> {
+    Ok(text(account.get("message")).to_owned())
+}
+
 fn names_computer(source: &str, computer: &str) -> bool {
     let source = source.to_lowercase();
     let named = format!(" on {}", computer.to_lowercase());
@@ -344,14 +357,7 @@ pub fn reading_group(cx: &Ctx, account: Acc, profile: &str) -> R<FactGroup> {
             Some(sampled) => sample_words(cx, sampled)?,
         },
         lead: format!("{status}."),
-        rest: {
-            let message = text(account.get("message"));
-            if message.is_empty() {
-                lookup(&READING_WORDS, &status)?.unwrap_or("").into()
-            } else {
-                message.into()
-            }
-        },
+        rest: reading_rest(&status, text(account.get("message")))?.into(),
         rows,
     })
 }
