@@ -2886,7 +2886,7 @@ fn fleet_extra_rows(fleet: &Json) -> FleetRead {
         }
         let name = machine["name"].as_str().map(str::trim).unwrap_or_default();
         let mut row_problems = Vec::new();
-        let named = match machine["aacId"] {
+        let named = match &machine["aacId"] {
             serde_json::Value::Null => name,
             serde_json::Value::String(aac_id) if plain_fleet_name(aac_id.trim()) => {
                 aac_id.trim()
