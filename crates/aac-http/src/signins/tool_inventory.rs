@@ -140,6 +140,7 @@ pub(crate) fn project(answer: &Value, provider: ToolProvider, now: i64) -> Optio
                 location: Location::AntigravityCli,
                 ends_at: None,
                 changed_at: None,
+                renewable: false,
             },
         );
     }
