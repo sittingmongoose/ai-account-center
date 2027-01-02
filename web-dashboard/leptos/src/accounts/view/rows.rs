@@ -1161,23 +1161,72 @@ mod tests {
     }
 
     #[test]
-    fn an_unavailable_codex_row_shows_why_its_fallback_check_failed() {
-        for message in [
-            "The list of fallback computers for Codex could not be read.",
-            "Codex logins could not be checked on these fallback computers: Nas1, Lab (lab-b).",
-        ] {
-            let account = json!({
-                "id": "codex:work", "provider": "codex", "platform": "ubuntu",
-                "source": "Codex T3 login on Ubuntu", "status": "unavailable",
-                "message": message, "windows": [], "fetchedAt": null, "sampledAt": null
+    fn an_unavailable_row_shows_why_its_check_failed_for_every_provider() {
+        for provider in ["codex", "qwen", "muse", "cursor"] {
+            for message in [
+                "The list of fallback computers for Codex could not be read.",
+                "Codex logins could not be checked on these fallback computers: Nas1, Lab (lab-b).",
+            ] {
+                let account = json!({
+                    "id": "codex:work", "provider": provider, "platform": "ubuntu",
+                    "source": "Codex T3 login on Ubuntu", "status": "unavailable",
+                    "message": message, "windows": [], "fetchedAt": null, "sampledAt": null
+                });
+                let (word, sampled, why, tip) =
+                    row_status(provider, &account, None, &clock(1_763_121_600_000.0));
+                assert_eq!(
+                    (word.as_str(), sampled.as_str(), why.as_str(), tip.as_str()),
+                    ("Unavailable", "", message, message),
+                    "{provider}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_kept_reading_says_why_it_is_not_fresh_behind_its_age() {
+        let with_words = json!({
+            "id": "qwen:work", "provider": "qwen", "status": "cached",
+            "sampledAt": "2026-11-14T08:51:00Z",
+            "message": "The provider answered 503; the last reading is kept."
+        });
+        let (word, sampled, why, tip) =
+            row_status("qwen", &with_words, None, &clock(1_763_121_600_000.0));
+        assert_eq!(
+            (word.as_str(), sampled.as_str(), why.as_str()),
+            (
+                "Stale",
+                "sampled 2h 29m ago",
+                "The provider answered 503; the last reading is kept."
+            ),
+            "the age stays and the account's own words stand behind it"
+        );
+        assert!(tip.starts_with("Last reading "));
+
+        for provider in ["claude", "codex", "antigravity", "muse", "cursor", "qwen"] {
+            let silent = json!({
+                "id": "kept:work", "provider": provider, "status": "cached",
+                "sampledAt": "2026-11-14T08:51:00Z"
             });
-            let (word, sampled, why, tip) =
-                row_status("codex", &account, None, &clock(1_763_121_600_000.0));
+            let (word, sampled, why, _) =
+                row_status(provider, &silent, None, &clock(1_763_121_600_000.0));
             assert_eq!(
-                (word.as_str(), sampled.as_str(), why.as_str(), tip.as_str()),
-                ("Unavailable", "", message, message)
+                (word.as_str(), sampled.as_str(), why.as_str()),
+                (
+                    "Stale",
+                    "sampled 2h 29m ago",
+                    "This is the last successful reading."
+                ),
+                "{provider} says the same words Details uses"
             );
         }
+
+        let live = json!({
+            "id": "qwen:live", "provider": "qwen", "status": "ok",
+            "sampledAt": "2026-11-14T08:51:00Z"
+        });
+        let (_, sampled, why, _) = row_status("qwen", &live, None, &clock(1_763_121_600_000.0));
+        assert_eq!((sampled.as_str(), why.as_str()), ("sampled 2h 29m ago", ""));
     }
 
     #[test]
