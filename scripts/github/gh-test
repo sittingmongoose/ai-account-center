@@ -127,7 +127,7 @@ def gh(*words):
 
 
 def need_own(addresses):
-    foreign = [re.sub(r"//[^/@]*@", "//...@", address) for address in addresses if not OWN_ADDRESS.fullmatch(address)]
+    foreign = [re.sub(r"//[^/]*@", "//...@", address) for address in addresses if not OWN_ADDRESS.fullmatch(address)]
     if foreign or not addresses:
         refuse(f"this checkout pushes to another place than {REPO} on GitHub: {', '.join(foreign) or 'it has no origin'}")
 
@@ -138,9 +138,11 @@ def own_remote():
     need_own(addresses)
     name = f"gh-test-{secrets.token_hex(8)}"
     held = int(os.environ.get("GIT_CONFIG_COUNT") or 0)
-    settings = {"GIT_CONFIG_COUNT": str(held + 2),
+    settings = {"GIT_CONFIG_COUNT": str(held + 3),
                 f"GIT_CONFIG_KEY_{held}": f"remote.{name}.url", f"GIT_CONFIG_VALUE_{held}": addresses[0],
-                f"GIT_CONFIG_KEY_{held + 1}": f"remote.{name}.pushurl", f"GIT_CONFIG_VALUE_{held + 1}": addresses[0]}
+                f"GIT_CONFIG_KEY_{held + 1}": f"remote.{name}.pushurl", f"GIT_CONFIG_VALUE_{held + 1}": addresses[0],
+                f"GIT_CONFIG_KEY_{held + 2}": f"url.{addresses[0]}.insteadOf",
+                f"GIT_CONFIG_VALUE_{held + 2}": addresses[0]}
     need_own(git("ls-remote", "--get-url", name, extra=settings).splitlines())
     return name, settings
 
