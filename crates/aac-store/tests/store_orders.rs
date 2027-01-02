@@ -1061,3 +1061,96 @@ fn an_analytics_day_waits_for_the_same_files() {
         );
     }
 }
+
+fn day_readings(world: &World) -> Vec<u64> {
+    world
+        .points("day")
+        .unwrap()
+        .iter()
+        .map(|p| p[5].as_u64().unwrap())
+        .collect()
+}
+
+#[test]
+fn rev_store_a_file_held_since_the_last_start_is_not_accepted_as_lost() {
+    let mut world = run_new(&after_two_files(&[
+        Backup { with_database: false },
+        LoseDatabase { clean: true },
+        Held(0),
+    ]));
+    let held = file_name(&world.away[0].path);
+    let there = world.away[0].path.exists();
+    let answer = call(world.engine(), "acceptLoss", json!({ "file": held }));
+    println!("RESULT held file on disk {there}: accept-loss answered {answer:?}");
+    let closed = world.close_day().unwrap();
+    println!("RESULT held file: close after it {}", closed["closed"]);
+    world.back(0);
+    let world = run(world, &[Restart]);
+    match &world {
+        Ok(world) => println!(
+            "RESULT held file free again and restarted: day readings {:?}, sums {:?}, state {:?}",
+            day_readings(world),
+            world.sums_are_right(),
+            world.status().0
+        ),
+        Err(why) => println!("RESULT held file free again and restarted: {why}"),
+    }
+    assert!(answer.as_ref().is_err_and(|e| e.contains("held")), "{answer:?}");
+}
+
+#[test]
+fn rev_store_a_damaged_file_that_is_here_is_not_accepted_as_missing() {
+    let world = run_new(&after_two_files(&[
+        Backup { with_database: false },
+        Damaged(0),
+        LoseDatabase { clean: true },
+    ]));
+    let here = file_name(&world.away[0].path);
+    let answer = call(world.engine(), "acceptLoss", json!({ "file": here }));
+    println!(
+        "RESULT damaged file on disk {}: accept-loss answered {answer:?}",
+        world.away[0].path.exists()
+    );
+    assert!(answer.as_ref().is_err_and(|e| e.contains("not_lost")), "{answer:?}");
+}
+
+#[test]
+fn rev_store_neighbour_a_held_file_nobody_accepted_gives_its_day_whole() {
+    let mut world = run_new(&after_two_files(&[
+        Backup { with_database: false },
+        LoseDatabase { clean: true },
+        Held(0),
+    ]));
+    let closed = world.close_day().unwrap();
+    println!("RESULT held, not accepted: {}", closed["closed"]);
+    world.back(0);
+    let mut world = run(world, &[Restart]).unwrap();
+    world.close_day().unwrap();
+    println!(
+        "RESULT held, not accepted, free again: day readings {:?}",
+        day_readings(&world)
+    );
+    world.sums_are_right().unwrap();
+}
+
+#[test]
+fn rev_store_neighbour_a_gone_file_is_accepted() {
+    let world = run_new(&after_two_files(&[Backup { with_database: false }, Gone(0), Restart]));
+    let gone = file_name(&world.away[0].path);
+    call(world.engine(), "acceptLoss", json!({ "file": gone })).unwrap();
+}
+
+#[test]
+fn accept_loss_after_the_tables_are_rebuilt_takes_the_files_own_word() {
+    for (fault, word) in [(Damaged(0), "not_lost"), (Held(0), "held")] {
+        let steps = after_two_files(&[Backup { with_database: false }, LoseDatabase { clean: true }, fault]);
+        let world = run_new(&steps);
+        let file = file_name(&world.away[0].path);
+        let refused = call(world.engine(), "acceptLoss", json!({ "file": file })).unwrap_err();
+        println!("RESULT rebuilt tables, {word} expected: {refused}");
+        assert!(
+            refused.starts_with(&format!("acceptLoss: {word}: ")),
+            "a rebuilt store still finds the file where it lies: {steps:?} {refused}"
+        );
+    }
+}

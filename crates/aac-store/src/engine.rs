@@ -1272,7 +1272,8 @@ impl Engine {
     pub fn accept_loss(&self, file: &str, note: &str) -> Result<Json> {
         let filled_without = self.with_db(|db| readings_filled_without(&db.begin_read()?.open_table(db::META)?))?;
         let mut logs = self.lock_logs()?;
-        let Some(entry) = logs.peek(LogId::Readings).segment_named(file) else {
+        let log = logs.peek(LogId::Readings);
+        let Some(entry) = log.segment_named(file) else {
             fail!("no_such_file", "{file} is not a readings file of this store");
         };
         if let Some(already) = &entry.accepted {
@@ -1280,7 +1281,7 @@ impl Engine {
                 json!({ "file": file, "already": true, "acceptedAt": already.at_ms, "startSeq": entry.start_seq, "endSeq": entry.end_seq }),
             );
         }
-        match entry.content(&self.dir) {
+        match entry.content(log.dir()) {
             Content::Gone => {}
             Content::NotNow(error) => fail!("held", "{file} is only held right now, not lost: {}", error.message),
             _ => fail!("not_lost", "{file} is here, not lost"),
