@@ -613,6 +613,124 @@ describe('the rehearsal of Push CI', () => {
   });
 });
 
+const CLOCK_AHEAD = `name: Clock ahead
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: clock-ahead-$\{\{ github.ref \}\}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Build the dashboard the page tests read
+        run: echo built
+
+  ask:
+    needs: [build]
+    runs-on: ubuntu-latest
+    name: clock-ahead ($\{\{ matrix.name \}\})
+    timeout-minutes: 55
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: workspace 1/2
+            slug: workspace-1
+            part: workspace
+            worker: 1/2
+          - name: workspace 2/2
+            slug: workspace-2
+            part: workspace
+            worker: 2/2
+          - name: scanner
+            slug: scanner
+            part: scanner
+            worker: 1/1
+          - name: js
+            slug: js
+            part: js
+            worker: 1/1
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Ask whether a test goes red in the next 45 days
+        run: echo "asked $\{\{ matrix.slug \}\}"
+
+  report:
+    needs: [ask]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      matrix:
+        os: [ubuntu-latest]
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Say the names it found, and how many tests it asked
+        run: echo "CLOCK_AHEAD_REPORT 0 named, asked 9151 tests"
+`;
+
+describe('the clock-ahead check the release calls', () => {
+  test('the four halves and the report are asked on their own computers, and the answer is printed', async () => {
+    const lab = makeLab();
+    addWorkflow(lab, 'clock-ahead.yml', CLOCK_AHEAD);
+    const done = await runTool(lab, 'clock-ahead');
+    expect(done.status, done.stderr).toBe(0);
+    expect(done.results).toEqual([
+      'RESULT build: PASSED',
+      'RESULT clock-ahead (workspace 1/2): PASSED',
+      'RESULT clock-ahead (workspace 2/2): PASSED',
+      'RESULT clock-ahead (scanner): PASSED',
+      'RESULT clock-ahead (js): PASSED',
+      'RESULT report: PASSED',
+    ]);
+    expect(done.stdout).toContain('CLOCK_AHEAD_REPORT 0 named, asked 9151 tests');
+    expect(branchesOf(lab)).toBe('');
+  });
+
+  test('a half that fails ends 1 and the answer is still read', async () => {
+    const lab = makeLab();
+    addWorkflow(lab, 'clock-ahead.yml', CLOCK_AHEAD);
+    const done = await runTool(lab, 'clock-ahead', { conclusions: { ask: 'failure' } });
+    expect(done.status).toBe(1);
+    expect(done.results).toContain('RESULT clock-ahead (js): FAILED (exit 1)');
+  });
+
+  test('a clock-ahead check that starts by itself is refused, and one file at a time is asked', async () => {
+    const lab = makeLab();
+    addWorkflow(lab, 'clock-ahead.yml', CLOCK_AHEAD.replace('on:\n  workflow_dispatch:', "on:\n  push:\n    branches: ['main']"));
+    const done = await runTool(lab, 'clock-ahead');
+    expect(done.status, done.stderr).toBe(2);
+    expect(done.stderr).toContain('is started by hand only');
+    expect(branchesOf(lab)).toBe('');
+    const script = path.join(lab.root, 'lane.sh');
+    fs.writeFileSync(script, 'true');
+    const both = await runChecked(tool, ['fu-lab', '--logs', lab.logs, '--clock-ahead', script], {
+      cwd: lab.checkout,
+      allowFailure: true,
+      env: { PATH: `${path.join(lab.root, 'bin')}:${process.env.PATH}`, HOME: lab.root },
+    });
+    expect(both.status).toBe(2);
+    expect(both.stderr).toContain('give one of a script, --push-ci or --clock-ahead');
+  });
+});
+
 describe('which pushes start a workflow', () => {
   const startedByPush = (sources: Record<string, string>) =>
     Object.fromEntries(

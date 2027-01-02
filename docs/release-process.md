@@ -53,13 +53,23 @@ experiment was carried out, and the outcome is in the `RESULT` lines it prints a
 in its exit code (0 passed, 1 failed, 2 not carried out). Before a head is checked
 for landing, `scripts/github/gh-test fu-<name> --push-ci --logs <folder>` rehearses
 every Push CI job except the gate on that exact head, and every job must be
-`PASSED`. The rehearsal writes no status and does not replace the check. Four of those jobs are the
-clock-ahead check: `scripts/github/clock-ahead` runs the Rust programs and the page tests twice,
-once with the clock as it is and once 45 days ahead, and names only the tests that are red ahead
-and green today. The workspace suite is the longest, so two computers ask its two parts beside each
-other (`--worker 1/2` and `--worker 2/2`). It answers as data in `clock-ahead-<half>.json` (kept as
-an artifact) and never as a red run, so a date that would stop a release is known before the
-release, not by it. To check a branch before
+`PASSED`. The rehearsal writes no status and does not replace the check.
+One question is asked once per release rather
+than with every push: whether a test goes red in the next 45 days, so that a
+date cannot stop a release by surprise. [Clock ahead](../.github/workflows/clock-ahead.yml)
+builds the dashboard, then asks the four halves of the suite beside each other,
+one computer each: `scripts/github/clock-ahead` runs the Rust programs and the
+page tests twice, once with the clock as it is and once 45 days ahead, and names
+only the tests that are red ahead and green today. The workspace suite is the
+longest, so two computers ask its two parts beside each other (`--worker 1/2`
+and `--worker 2/2`). It answers as data in `clock-ahead-<half>.json` (kept as an
+artifact) and never as a red run, so a date that would stop a release is known
+before the release, not by it; its last job says the names that go red ahead, or
+`0 named`, how many tests could not be asked and how many were asked. It is
+started by hand only, so no push and no rehearsal pays a minute for it, and the
+release asks it through `scripts/github/gh-test fu-<name> --clock-ahead --logs
+<folder>`, which runs the same four halves on any branch (a hand-started
+workflow can be dispatched only once its file is on `main`). To check a branch before
 landing, push it as `ci/<name>`: the [CI request workflow](../.github/workflows/ci-request.yml)
 runs on `ci/**` pushes and dispatches Push CI and docs parity on that same ref
 with the workflow token, so the pre-land checks are triggered by the bot rather

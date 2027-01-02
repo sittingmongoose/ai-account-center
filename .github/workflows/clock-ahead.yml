@@ -1,0 +1,191 @@
+name: Clock ahead
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: clock-ahead-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    name: build
+    env:
+      BUN_INSTALL_CACHE_DIR: ${{ github.workspace }}/.bun/install/cache
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Restore the build libraries
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: ${{ runner.os }}-rust-build-v2-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'crates/*/Cargo.toml', 'web-dashboard/leptos/Cargo.lock', 'web-dashboard/leptos/Cargo.toml', 'rust-toolchain.toml') }}
+          restore-keys: ${{ github.ref != 'refs/heads/main' && format('{0}-rust-build-v2-', runner.os) || '' }}
+
+      - name: Setup JavaScript tooling
+        uses: ./.github/actions/setup-js
+
+      - name: Setup pinned Rust browser toolchain
+        uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de
+        with:
+          toolchain: '1.99.1'
+          targets: wasm32-unknown-unknown
+
+      - name: Install pinned wasm-pack
+        shell: bash
+        run: |
+          set -euo pipefail
+          archive='wasm-pack-v0.15.1-x86_64-unknown-linux-musl.tar.gz'
+          curl --fail --silent --show-error --location --retry 5 --retry-all-errors --output "$RUNNER_TEMP/$archive" \
+            "https://github.com/rustwasm/wasm-pack/releases/download/v0.15.1/$archive"
+          echo "410101009739b9d01c7d5affaaad6e9c9a24b4cba6791a4805db8e89b9bf7af2  $RUNNER_TEMP/$archive" | sha256sum --check
+          mkdir -p "$HOME/.local/bin"
+          tar -xzf "$RUNNER_TEMP/$archive" --strip-components=1 -C "$HOME/.local/bin" "wasm-pack-v0.15.1-x86_64-unknown-linux-musl/wasm-pack"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          "$HOME/.local/bin/wasm-pack" --version
+
+      - name: Build the dashboard the page tests read
+        run: bun run build:all
+
+      - name: Keep the built dashboard for the four halves
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: dist
+          path: dist/
+          retention-days: 1
+          if-no-files-found: error
+
+  ask:
+    needs: [build]
+    runs-on: ubuntu-latest
+    name: clock-ahead (${{ matrix.name }})
+    timeout-minutes: 55
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: workspace 1/2
+            slug: workspace-1
+            part: workspace
+            worker: 1/2
+          - name: workspace 2/2
+            slug: workspace-2
+            part: workspace
+            worker: 2/2
+          - name: scanner
+            slug: scanner
+            part: scanner
+            worker: 1/1
+          - name: js
+            slug: js
+            part: js
+            worker: 1/1
+    env:
+      BUN_INSTALL_CACHE_DIR: ${{ github.workspace }}/.bun/install/cache
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Restore the workspace test libraries
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: ${{ runner.os }}-rust-tests-v3-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'crates/*/Cargo.toml', 'rust-toolchain.toml') }}
+          restore-keys: ${{ github.ref != 'refs/heads/main' && format('{0}-rust-tests-v3-', runner.os) || '' }}
+
+      - name: Fetch the built dashboard
+        uses: ./.github/actions/built-dist
+
+      - name: Setup JavaScript tooling
+        uses: ./.github/actions/setup-js
+
+      - name: Setup pinned Rust toolchain
+        uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de
+        with:
+          toolchain: '1.99.1'
+
+      - name: Let the restart tests number their own processes
+        if: ${{ matrix.part == 'workspace' }}
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+
+      - name: Ask whether a test goes red in the next 45 days
+        run: >-
+          bash scripts/github/clock-ahead --part ${{ matrix.part }} --worker ${{ matrix.worker }}
+          --report clock-ahead-${{ matrix.slug }}.json
+
+      - name: Keep the answer
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: clock-ahead-${{ matrix.slug }}
+          path: clock-ahead-${{ matrix.slug }}.json
+          if-no-files-found: warn
+
+  report:
+    needs: [ask]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    name: report
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Fetch the four answers
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          pattern: clock-ahead-*
+          path: answers/
+
+      - name: Say the names it found, and how many tests it asked
+        run: |
+          python3 - answers <<'PY'
+          import json
+          import pathlib
+          import sys
+
+          answers = sorted(pathlib.Path(sys.argv[1]).glob("clock-ahead-*/*.json"))
+          named = []
+          unasked = []
+          asked = 0
+          for file in answers:
+              answer = json.loads(file.read_text(encoding="utf-8"))
+              asked += answer["asked"]
+              named += answer["named"]
+              unasked += answer["couldNotAsk"]
+              print(f"CLOCK_AHEAD_REPORT {answer['part']} {answer['worker']}: asked {answer['asked']}, {len(answer['named'])} named, {len(answer['couldNotAsk'])} could not be asked")
+          for line in unasked:
+              print(f"CLOCK_AHEAD_REPORT could not ask {line}")
+          for line in named:
+              print(f"CLOCK_AHEAD_REPORT ahead {line}")
+          if not named:
+              print("CLOCK_AHEAD_REPORT 0 named")
+          print(f"CLOCK_AHEAD_REPORT asked {asked} tests, {len(named)} named, {len(unasked)} could not be asked")
+          if len(answers) != 4:
+              print(f"CLOCK_AHEAD_REPORT {len(answers)} answers, not 4: the four halves did not all answer")
+              sys.exit(1)
+          PY

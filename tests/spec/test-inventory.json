@@ -4198,6 +4198,13 @@
       "behaviourTest": "uncovered"
     },
     {
+      "file": "tests/unit/scripts/github/clock-ahead-workflow.test.ts",
+      "kind": "table",
+      "evidence": [
+        "table"
+      ]
+    },
+    {
       "file": "tests/unit/scripts/github/clock-ahead.test.ts",
       "kind": "internal",
       "evidence": [],

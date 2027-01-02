@@ -86,13 +86,13 @@ exit 1
 
 export async function runTool(
   lab: Lab,
-  what: { script: string; on?: string; keep?: string } | 'push-ci',
+  what: { script: string; on?: string; keep?: string } | 'push-ci' | 'clock-ahead',
   plan: StandInPlan = {},
   env: Record<string, string> = {}
 ): Promise<Outcome> {
   const args = ['fu-lab', '--logs', lab.logs];
-  if (what === 'push-ci') {
-    args.push('--push-ci');
+  if (what === 'push-ci' || what === 'clock-ahead') {
+    args.push(`--${what}`);
   } else {
     const file = path.join(lab.root, 'lane.sh');
     fs.writeFileSync(file, what.script);

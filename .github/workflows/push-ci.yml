@@ -399,83 +399,6 @@ jobs:
             target
           key: ${{ steps.cache.outputs.cache-primary-key }}
 
-  clock-ahead:
-    needs: [landed]
-    if: >-
-      needs.landed.outputs.proven != 'true' &&
-      (github.event_name != 'pull_request' ||
-      contains(fromJSON('["COLLABORATOR","MEMBER","OWNER"]'), github.event.pull_request.author_association))
-    runs-on: ubuntu-latest
-    name: clock-ahead (${{ matrix.name }})
-    timeout-minutes: 55
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - name: workspace 1/2
-            slug: workspace-1
-            part: workspace
-            worker: 1/2
-          - name: workspace 2/2
-            slug: workspace-2
-            part: workspace
-            worker: 2/2
-          - name: scanner
-            slug: scanner
-            part: scanner
-            worker: 1/1
-          - name: js
-            slug: js
-            part: js
-            worker: 1/1
-    env:
-      BUN_INSTALL_CACHE_DIR: ${{ github.workspace }}/.bun/install/cache
-      CARGO_INCREMENTAL: '0'
-      CARGO_PROFILE_DEV_DEBUG: '0'
-      CARGO_PROFILE_TEST_DEBUG: '0'
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          persist-credentials: false
-
-      - name: Restore the workspace test libraries
-        id: cache
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
-        with:
-          path: |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
-            ~/.cargo/git/db
-            target
-          key: ${{ runner.os }}-rust-tests-v3-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'crates/*/Cargo.toml', 'rust-toolchain.toml') }}
-          restore-keys: ${{ github.ref != 'refs/heads/main' && format('{0}-rust-tests-v3-', runner.os) || '' }}
-          lookup-only: ${{ needs.landed.outputs.proven == 'true' }}
-
-      - name: Setup JavaScript tooling
-        if: ${{ needs.landed.outputs.proven != 'true' }}
-        uses: ./.github/actions/setup-js
-
-      - name: Setup pinned Rust toolchain
-        if: ${{ needs.landed.outputs.proven != 'true' }}
-        uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de
-        with:
-          toolchain: '1.99.1'
-
-      - name: Ask whether a test goes red in the next 45 days
-        if: ${{ needs.landed.outputs.proven != 'true' }}
-        run: >-
-          bash scripts/github/clock-ahead --part ${{ matrix.part }} --worker ${{ matrix.worker }}
-          --report clock-ahead-${{ matrix.slug }}.json
-
-      - name: Keep the answer
-        if: ${{ !cancelled() && needs.landed.outputs.proven != 'true' }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: clock-ahead-${{ matrix.slug }}
-          path: clock-ahead-${{ matrix.slug }}.json
-          if-no-files-found: warn
-
   rust-feature-tests:
     needs: [landed]
     if: >-
@@ -1202,7 +1125,7 @@ jobs:
 
   ci-gate:
     if: always()
-    needs: [landed, validate, build, copied-dist, test, rust-tests, clock-ahead, rust-feature-tests, rust-dist-tests, rust-memory, rust-native, store-check, windows-tests, windows-store-tests, windows-agent-tests, windows-native-tests, mac-tests, mac-tray-checks, windows-tray-checks]
+    needs: [landed, validate, build, copied-dist, test, rust-tests, rust-feature-tests, rust-dist-tests, rust-memory, rust-native, store-check, windows-tests, windows-store-tests, windows-agent-tests, windows-native-tests, mac-tests, mac-tray-checks, windows-tray-checks]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     name: ${{ github.event_name == 'pull_request' && !contains(fromJSON('["COLLABORATOR","MEMBER","OWNER"]'), github.event.pull_request.author_association) && 'CI Gate (untrusted fork, not run)' || 'CI Gate' }}

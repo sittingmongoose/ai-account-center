@@ -338,6 +338,31 @@ def rehearsal(head, branch):
     return written, computers, limits
 
 
+def clock_ahead(head, branch):
+    text = git("show", f"{head}:.github/workflows/clock-ahead.yml") + "\n"
+    file = load_workflow(text, "clock-ahead.yml")
+    events = file.get(True, file.get("on"))
+    if events != {"workflow_dispatch": None}:
+        refuse(f"clock-ahead.yml is started by hand only: its events are {events}")
+    body = text[text.index("\njobs:\n") + 1:]
+    names = re.findall(r"^  ([\w-]+):$", body, re.M)
+    pieces = re.split(r"^  (?=[\w-]+:$)", body, flags=re.M)[1:]
+    computers = sum(computers_of(job) for job in pieces)
+    body, marked = re.subn(r"^    runs-on: .*$", r"\g<0>\n    continue-on-error: true", body, flags=re.M)
+    body, pinned = re.subn(r"^( +)persist-credentials: false$", rf"\g<0>\n\1ref: {head}", body, flags=re.M)
+    body, limited = re.subn(r"^    timeout-minutes: .*$", f"    timeout-minutes: {REHEARSAL_MINUTES}", body, flags=re.M)
+    body, steps = limit_every_step(body)
+    if not names or marked != len(names) or pinned < len(names) or limited != len(names):
+        refuse(f"clock-ahead.yml changed its shape: {len(names)} jobs, {marked} runners, "
+               f"{pinned} checkouts, {limited} limits")
+    if steps != len(re.findall(r"^      - ", body, re.M)):
+        refuse(f"clock-ahead.yml changed its shape: {steps} steps limited out of "
+               f"{len(re.findall(r'^      - ', body, re.M))}")
+    written = (f"name: {branch}\n\non:\n  push:\n    branches: ['{branch}']\n\n"
+               f"permissions:\n  contents: read\n\n{body}")
+    return written, computers
+
+
 def pattern_matches(pattern, branch):
     if re.search(r"[\[+?\\]", pattern):
         return None
@@ -456,6 +481,11 @@ def main():
                         help="instead of a script: every job of HEAD's push-ci.yml, as a rehearsal: the jobs run "
                              f"with a larger limit ({REHEARSAL_MINUTES} minutes) and gh-test judges the limit itself. "
                              "Every job must be PASSED on exactly the head that is to become main")
+    parser.add_argument("--clock-ahead", action="store_true",
+                        help="instead of a script: the four halves of HEAD's clock-ahead.yml, started by hand: "
+                             "one computer each for the workspace's two parts, the scanner and the page programs, "
+                             "and the report says the names that go red ahead or that could not be asked. "
+                             f"The jobs run with a larger limit ({REHEARSAL_MINUTES} minutes)")
     parser.add_argument("--on", default="linux", help="comma list of linux, windows, mac")
     parser.add_argument("--logs", required=True, help="folder for the logs")
     parser.add_argument("--keep", metavar="FOLDER",
@@ -464,12 +494,13 @@ def main():
     args = parser.parse_args()
     if not re.fullmatch(r"fu-[a-z0-9-]+", args.name):
         refuse("the name must start with fu- and hold only small letters, digits and dashes")
-    if bool(args.script) == args.push_ci:
-        refuse("give either a script or --push-ci")
-    if args.keep and (args.push_ci or not re.fullmatch(r"(?!/)(?!.*\.\.)[\w./-]+", args.keep)):
+    if bool(args.script) + args.push_ci + args.clock_ahead != 1:
+        refuse("give one of a script, --push-ci or --clock-ahead")
+    if args.keep and (args.push_ci or args.clock_ahead
+                      or not re.fullmatch(r"(?!/)(?!.*\.\.)[\w./-]+", args.keep)):
         refuse("--keep takes a folder inside the checkout, together with a script")
     runners = [RUNNERS[word] for word in args.on.split(",")]
-    script = None if args.push_ci else pathlib.Path(args.script).read_text(encoding="utf-8")
+    script = None if (args.push_ci or args.clock_ahead) else pathlib.Path(args.script).read_text(encoding="utf-8")
     if git("status", "--porcelain", "--untracked-files=no"):
         refuse("commit first: the run tests HEAD, and this checkout has uncommitted changes")
     head = git("rev-parse", "HEAD")
@@ -479,6 +510,9 @@ def main():
     refuse_other_runs(head, branch)
     if args.push_ci:
         workflow, expected, limits = rehearsal(head, branch)
+        files = {workflow_path(branch): workflow}
+    elif args.clock_ahead:
+        workflow, expected = clock_ahead(head, branch)
         files = {workflow_path(branch): workflow}
     else:
         workflow, expected = WORKFLOW.format(branch=branch, runners=", ".join(runners), head=head, ticket=ticket,
@@ -515,6 +549,9 @@ def main():
                 verdict = "FAILED (exit 1)"
             else:
                 verdict = "NOT CARRIED OUT"
+        elif args.clock_ahead:
+            verdict = ("PASSED" if job["conclusion"] == "success" else "FAILED (exit 1)"
+                       if job["conclusion"] == "failure" else "NOT CARRIED OUT")
         else:
             result = lane_result(out, ticket) if code == 0 else None
             verdict = "NOT CARRIED OUT" if result is None else "PASSED" if result == "0" else f"FAILED (exit {result})"
@@ -524,6 +561,9 @@ def main():
             print(close)
         for line in re.findall(r"test result: .*", out):
             print("  " + line)
+        if args.clock_ahead:
+            for line in re.findall(r"CLOCK_AHEAD_REPORT .*", out):
+                print("  " + line.strip())
         if args.keep:
             target = logs / f"{args.name}-{run}-{label}-kept"
             reason = bring_back(run, f"kept-{ticket}-{job['name']}", target)
