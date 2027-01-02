@@ -26,6 +26,7 @@ fn snapshot(profile: &str) -> Snapshot {
             usable: true,
             variant: None,
             words: None,
+            refills: None,
         }],
         windows: std::collections::BTreeMap::from([("primary".into(), 100.0)]),
         executor_ready: true,

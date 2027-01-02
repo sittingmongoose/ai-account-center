@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use aac_store::claude_copies::{Copies, HISTORY_OWNERS, LIVE_OWNERS, Owners};
-use aac_store::collect::{self, Pricing, PricingResolution, Rates};
+use aac_store::collect::{self, Pricing, PricingResolution};
 use aac_store::scan_row::{Interner, ScanMessage, ScanRow};
 use aac_store::{activity, analytics_cache, contract, ops, report};
 use serde_json::{Value, json};
@@ -128,14 +128,9 @@ impl Pricing for Pricer {
         }
         let mut resolver = self.resolver.lock().unwrap_or_else(|p| p.into_inner());
         let resolution = resolver.get_model_pricing_with_source(model, provider, None);
-        let rates = resolution.pricing.rates;
+        let price = collect::price_of(&resolution.pricing.holdings_of_four());
         let found = PricingResolution {
-            rates: Rates {
-                input: rates.input_per_million,
-                output: rates.output_per_million,
-                cache_creation: rates.cache_creation_per_million,
-                cache_read: rates.cache_read_per_million,
-            },
+            price,
             source: resolution.source.as_str().to_string(),
         };
         self.resolved
@@ -490,4 +485,31 @@ pub fn run(args: &[String]) -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_price_reimport_files_keeps_every_moment_it_holds_from() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let pricing = Pricer {
+            resolver: Mutex::new(aac_views::pricing::Resolver::new(root.path())),
+            resolved: Mutex::new(HashMap::new()),
+        };
+        let price = pricing.resolve("gemini-3.8-flash", None).price;
+        let december = aac_num::ecma::parse_instant("2026-12-01T00:00:00Z").expect("an instant");
+        let january = aac_num::ecma::parse_instant("2027-01-02T00:00:00Z").expect("an instant");
+        assert_eq!(
+            price.at(december).input,
+            0.75,
+            "December keeps the December price"
+        );
+        assert_eq!(
+            price.at(january).input,
+            1.5,
+            "January keeps the January price"
+        );
+    }
 }

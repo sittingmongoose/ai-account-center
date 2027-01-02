@@ -1,4 +1,4 @@
-use crate::reset_rules::rules;
+use crate::reset_rules::{Claim, End, rules};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -24,6 +24,11 @@ fn opaque(s: &str) -> bool {
 }
 
 pub use crate::reset_inventory::{Grant, Identity, ReadTicket, Snapshot};
+impl Identity {
+    pub(crate) fn lock_key(&self) -> Result<String> {
+        Ok(hash(&encode(&(&self.provider, &self.account, &self.organization))?))
+    }
+}
 impl ReadTicket {
     fn order(&self) -> Option<i64> {
         self.sequence
@@ -32,7 +37,18 @@ impl ReadTicket {
             .filter(|n| *n > 0 && n.to_string() == self.sequence && opaque(&self.route_key))
     }
 }
+#[derive(Clone, Copy)]
+struct Sent {
+    at_ms: i64,
+    read_order: i64,
+}
 impl Snapshot {
+    fn order(&self) -> Option<i64> {
+        self.read_ticket
+            .as_ref()
+            .filter(|ticket| ticket.capture_version == 1)
+            .and_then(ReadTicket::order)
+    }
     fn validate(&self, now: i64) -> Result<()> {
         if self.account_label.len() > 254 || self.account_label.chars().any(|c| c.is_control()) {
             return Err("shape");
@@ -106,7 +122,7 @@ fn blocked(s: &Snapshot, g: &Grant, now: i64) -> Option<&'static str> {
         return Some("grant-unavailable");
     }
     if !g.usable {
-        return Some(r.unusable_reason());
+        return Some(r.unusable_reason(g));
     }
     r.blocked(s, g)
 }
@@ -115,7 +131,12 @@ fn public(s: &Snapshot, g: &Grant, key: &str, now: i64) -> Value {
     let (label, text) = kind.unwrap_or(("Other reset", "AAC does not know what this refills yet."));
     let known = kind.is_some();
     let words = if known { None } else { g.words.as_deref() };
-    json!({"grantKey":key,"kind":if known{g.kind.as_str()}else{"unknown"},"label":label,"refillsText":text,"providerWords":words,"resetsLeft":g.left,"expiresAtMs":g.expires_at_ms,"claimable":blocked(s,g,now).is_none(),"claimBlockedReason":blocked(s,g,now)})
+    let named = rules(&s.identity.provider).and_then(|r| r.label(g));
+    let mut row = json!({"grantKey":key,"kind":if known{g.kind.as_str()}else{"unknown"},"label":named.unwrap_or(label),"refillsText":text,"providerWords":words,"resetsLeft":g.left,"expiresAtMs":g.expires_at_ms,"claimable":blocked(s,g,now).is_none(),"claimBlockedReason":blocked(s,g,now)});
+    if let Some(refills) = &g.refills {
+        row["refills"] = json!(refills);
+    }
+    row
 }
 fn public_used(g: &Grant, key: &str, at: i64, source: &str) -> Value {
     let kind = rules("zai").and_then(|r| r.kind(g));
@@ -244,6 +265,7 @@ impl Store {
             CREATE TABLE IF NOT EXISTS confirmations(token TEXT PRIMARY KEY, caller TEXT NOT NULL, account TEXT NOT NULL, target TEXT NOT NULL, fingerprint TEXT NOT NULL, expires INTEGER NOT NULL);
             CREATE TABLE IF NOT EXISTS attempts(key TEXT PRIMARY KEY, account TEXT NOT NULL, target TEXT NOT NULL, before_json TEXT NOT NULL, grant_json TEXT NOT NULL, outcome TEXT NOT NULL, pending INTEGER NOT NULL, created INTEGER NOT NULL, lock_key TEXT NOT NULL, provider_success INTEGER NOT NULL DEFAULT 0);
             CREATE TABLE IF NOT EXISTS zai_sends(attempt TEXT PRIMARY KEY, started_ms INTEGER NOT NULL);
+            CREATE TABLE IF NOT EXISTS agy_sends(attempt TEXT PRIMARY KEY, started_ms INTEGER NOT NULL, read_order INTEGER NOT NULL);
             CREATE UNIQUE INDEX IF NOT EXISTS pending_account ON attempts(lock_key) WHERE pending=1;
             CREATE TABLE IF NOT EXISTS holds(account TEXT PRIMARY KEY, until_ms INTEGER NOT NULL);
             CREATE TABLE IF NOT EXISTS history(seq INTEGER PRIMARY KEY, at_ms INTEGER NOT NULL, account_hash TEXT NOT NULL, event TEXT NOT NULL, target_hash TEXT NOT NULL, outcome TEXT NOT NULL, details TEXT NOT NULL DEFAULT '{}');
@@ -427,19 +449,16 @@ impl Store {
     fn capture_lease(db_path: &Path, account: &str) -> Result<aac_files::FileLease> {
         let dir = db_path.parent().ok_or("storage-unavailable")?;
         let lock = dir.join(format!("reset-capture-{}.lock", hash(account)));
-        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(100);
-        loop {
-            match aac_files::try_lock_file(&lock) {
-                Ok(lease) => return Ok(lease),
-                Err(failure) if failure.cause == aac_core::Cause::Busy => {
-                    if std::time::Instant::now() >= deadline {
-                        return Err("already-running");
-                    }
-                    std::thread::sleep(std::time::Duration::from_millis(5));
-                }
-                Err(_) => return Err("storage-unavailable"),
+        aac_files::wait_while_busy(std::time::Duration::from_millis(100), || {
+            aac_files::try_lock_file(&lock)
+        })
+        .map_err(|failure| {
+            if failure.cause == aac_core::Cause::Busy {
+                "already-running"
+            } else {
+                "storage-unavailable"
             }
-        }
+        })
     }
 
     fn capture_inner<T>(
@@ -495,13 +514,21 @@ impl Store {
         sql(tx.commit())
     }
 
-    pub fn mark_zai_send(&mut self, write: &Value, now: i64) -> Result<()> {
+    pub fn mark_send(&mut self, write: &Value, now: i64) -> Result<()> {
         let attempt = write["attemptKey"].as_str().filter(|key| opaque(key)).ok_or("shape")?;
         let account = write["routeAccount"].as_str().ok_or("shape")?;
         let tx = sql(self
             .db
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate))?;
         let now = (self.clock)(now)?;
+        let sent: bool = sql(tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM zai_sends WHERE attempt=?1 UNION ALL SELECT 1 FROM agy_sends WHERE attempt=?1)",
+            [attempt],
+            |r| r.get(0),
+        ))?;
+        if sent {
+            return Err("already-sent");
+        }
         let (before, grant, created): (String, String, i64) = sql(tx.query_row(
             "SELECT before_json,grant_json,created FROM attempts WHERE key=? AND account=? AND pending=1",
             params![attempt, account],
@@ -510,7 +537,7 @@ impl Store {
         let before: Snapshot = serde_json::from_str(&before).map_err(|_| "shape")?;
         let grant: Grant = serde_json::from_str(&grant).map_err(|_| "shape")?;
         let exact = Write::new(&before, &grant, attempt)?;
-        if before.identity.provider != "zai"
+        if !matches!(before.identity.provider.as_str(), "zai" | crate::reset_agy::PROVIDER)
             || now < created
             || exact.method != write["method"]
             || exact.body != write["body"]
@@ -521,7 +548,14 @@ impl Store {
         {
             return Err("grant-changed");
         }
-        sql(tx.execute("INSERT INTO zai_sends VALUES(?,?)", params![attempt, now]))?;
+        let mark = if before.identity.provider == crate::reset_agy::PROVIDER {
+            "INSERT INTO agy_sends SELECT ?,?,value FROM source_read_clock WHERE singleton=1"
+        } else {
+            "INSERT INTO zai_sends VALUES(?,?)"
+        };
+        if sql(tx.execute(mark, params![attempt, now]))? != 1 {
+            return Err("storage-unavailable");
+        }
         sql(tx.commit())
     }
 
@@ -541,7 +575,7 @@ impl Store {
         {
             return Err("identity-unconfirmed");
         }
-        let canonical = Self::canonical_identity(identity)?;
+        let canonical = identity.lock_key()?;
         let previous = Self::account_canonical_from(db, account)?;
         if let CapturePolicy::Fallback { expected } = policy {
             if let Some((expected_account, expected_organization)) = expected
@@ -772,6 +806,7 @@ impl Store {
             usable: false,
             words: None,
             variant: None,
+            refills: None,
         }
     }
     fn adopt_zai_route_rows(db: &Connection, account: &str, customer: &str) -> Result<()> {
@@ -935,14 +970,7 @@ impl Store {
         Ok(json!(rows))
     }
     fn canonical(s: &Snapshot) -> Result<String> {
-        Self::canonical_identity(&s.identity)
-    }
-    fn canonical_identity(identity: &Identity) -> Result<String> {
-        Ok(hash(&encode(&(
-            &identity.provider,
-            &identity.account,
-            &identity.organization,
-        ))?))
+        s.identity.lock_key()
     }
     fn account_canonical(&self, account: &str) -> Result<Option<String>> {
         Self::account_canonical_from(&self.db, account)
@@ -1308,6 +1336,11 @@ impl Store {
         if let Some(at) = details["weeklyResetAtMs"].as_i64() {
             receipt["weeklyResetAtMs"] = json!(at);
         }
+        for told in ["answerLost", "stillLeft"] {
+            if !details[told].is_null() {
+                receipt[told] = details[told].clone();
+            }
+        }
         if !unobserved.is_empty() {
             receipt["unobservedWindows"] = json!(unobserved);
         }
@@ -1368,15 +1401,15 @@ impl Store {
         let before: Snapshot = serde_json::from_str(&before).map_err(|_| "shape")?;
         let g: Grant = serde_json::from_str(&g).map_err(|_| "shape")?;
         let provider_said_spent = previous_success || matches!(outcome, Outcome::Reset | Outcome::PriorSuccess);
-        let sent_at: Option<i64> = if before.identity.provider == "zai" {
-            sql(tx
-                .query_row("SELECT started_ms FROM zai_sends WHERE attempt=?", [attempt], |r| {
-                    r.get(0)
-                })
-                .optional())?
+        let agy = before.identity.provider == crate::reset_agy::PROVIDER;
+        let sent = if agy {
+            Self::agy_sent(&tx, attempt)?
+        } else if before.identity.provider == "zai" {
+            Self::zai_sent(&tx, attempt)?
         } else {
             None
         };
+        let never_sent = agy && sent.is_none();
         let after = if before.identity.provider == "zai" {
             let current: Option<i64> = sql(tx
                 .query_row(
@@ -1389,41 +1422,54 @@ impl Store {
             let route = hash(account);
             after.filter(|a| {
                 same_account
-                    && sent_at.is_some_and(|sent| a.observed_at_ms >= sent)
+                    && sent.is_some_and(|sent| a.observed_at_ms >= sent.at_ms)
                     && a.read_ticket.as_ref().is_some_and(|ticket| {
                         ticket.route_key == route && ticket.order().is_some_and(|order| Some(order) == current)
                     })
             })
         } else {
-            after
+            after.filter(|a| !agy || sent.is_some_and(|sent| a.order() > Some(sent.read_order)))
         };
-        let verified = matches!(outcome, Outcome::Reset | Outcome::Ambiguous | Outcome::PriorSuccess)
-            && after.is_some_and(|a| verify(&before, &g, a, now, provider_said_spent));
-        let unspent = matches!(outcome, Outcome::Ambiguous)
-            && !provider_said_spent
-            && sent_at.zip(after).is_some_and(|(sent, a)| {
-                newer_snapshot(&before, a, now)
-                    && rules(&before.identity.provider)
-                        .is_some_and(|r| r.unspent(&before, &g, a, a.observed_at_ms.saturating_sub(sent)))
-            });
-        let (result, pending) = if verified {
-            ("claimed", false)
-        } else if unspent {
-            ("not-applied", false)
+        let end = after
+            .filter(|_| matches!(outcome, Outcome::Reset | Outcome::Ambiguous | Outcome::PriorSuccess))
+            .filter(|a| newer_snapshot(&before, a, now))
+            .zip(rules(&before.identity.provider))
+            .map_or(Ok(End::Open), |(a, r)| -> Result<End> {
+                let claim = Claim {
+                    before: &before,
+                    grant: &g,
+                    said_yes: provider_said_spent,
+                    waited_ms: sent.map_or(0, |sent| a.observed_at_ms.saturating_sub(sent.at_ms)),
+                    missed_at_ms: if agy {
+                        Self::missed_before(&tx, attempt, a)?
+                    } else {
+                        None
+                    },
+                };
+                Ok(r.end(&claim, a))
+            })?;
+        let (result, pending) = if never_sent {
+            ("not-sent", false)
         } else {
-            match outcome {
-                Outcome::Reset | Outcome::Ambiguous => ("claimed-unconfirmed", true),
-                Outcome::Nothing => ("nothing-to-reset", false),
-                Outcome::NoCredit => ("no-credit", false),
-                Outcome::AlreadyUsed => ("already-used", false),
-                Outcome::PriorSuccess => ("claimed-unconfirmed", true),
-                Outcome::Cooldown => ("cooldown", false),
-                Outcome::RateLimited => ("rate-limited", false),
-                Outcome::SignedOut => ("signed-out", false),
-                Outcome::IdentityChanged => ("identity-changed", false),
-                Outcome::Unavailable => ("unavailable", false),
-                Outcome::NotSent if previous_success => ("claimed-unconfirmed", true),
-                Outcome::NotSent => ("not-sent", false),
+            match end {
+                End::Claimed { .. } => ("claimed", false),
+                End::NotApplied { .. } => ("not-applied", false),
+                End::Used { .. } => ("already-used", false),
+                End::Expired => ("no-credit", false),
+                End::Open | End::Missed => match outcome {
+                    Outcome::Reset | Outcome::Ambiguous => ("claimed-unconfirmed", true),
+                    Outcome::Nothing => ("nothing-to-reset", false),
+                    Outcome::NoCredit => ("no-credit", false),
+                    Outcome::AlreadyUsed => ("already-used", false),
+                    Outcome::PriorSuccess => ("claimed-unconfirmed", true),
+                    Outcome::Cooldown => ("cooldown", false),
+                    Outcome::RateLimited => ("rate-limited", false),
+                    Outcome::SignedOut => ("signed-out", false),
+                    Outcome::IdentityChanged => ("identity-changed", false),
+                    Outcome::Unavailable => ("unavailable", false),
+                    Outcome::NotSent if previous_success => ("claimed-unconfirmed", true),
+                    Outcome::NotSent => ("not-sent", false),
+                },
             }
         };
         let provider_success = provider_said_spent;
@@ -1438,11 +1484,25 @@ impl Store {
         }
         if matches!(outcome, Outcome::Cooldown | Outcome::RateLimited) {
             let delay = retry_after_ms.unwrap_or(60_000).clamp(1_000, 86_400_000);
-            sql(tx.execute("INSERT INTO holds VALUES(?,?) ON CONFLICT(account) DO UPDATE SET until_ms=max(until_ms,excluded.until_ms)",params![hash(&encode(&(&before.identity.provider,&before.identity.account,&before.identity.organization))?),now+delay]))?;
+            sql(tx.execute("INSERT INTO holds VALUES(?,?) ON CONFLICT(account) DO UPDATE SET until_ms=max(until_ms,excluded.until_ms)",params![before.identity.lock_key()?,now+delay]))?;
         }
         Self::audit(&tx, now, account, "verification", attempt, result, {
-            let mut details = json!({"provider":before.identity.provider,"kind":g.kind,"grantHash":hash(g.id.as_deref().unwrap_or("")),"idempotencyHash":hash(attempt),"providerSuccess":provider_success,"providerOutcome":outcome.word(),"verified":verified,"beforeCount":g.left,"afterCount":after.and_then(|a|a.grants.iter().find(|n|n.id==g.id).map(|n|n.left)),"beforeWindows":before.windows,"afterWindows":after.map(|a|&a.windows)});
-            if verified
+            let mut details = json!({"provider":before.identity.provider,"kind":g.kind,"grantHash":hash(g.id.as_deref().unwrap_or("")),"idempotencyHash":hash(attempt),"providerSuccess":provider_success,"providerOutcome":outcome.word(),"verified":matches!(end, End::Claimed { still_left: None }),"beforeCount":g.left,"afterCount":after.and_then(|a|a.grants.iter().find(|n|n.id==g.id).map(|n|n.left)),"beforeWindows":before.windows,"afterWindows":after.map(|a|&a.windows)});
+            match end {
+                End::Missed => {
+                    details["goneOrder"] = json!(after.and_then(Snapshot::order));
+                    details["goneAtMs"] = json!(after.map(|a| a.observed_at_ms));
+                }
+                End::Used { .. } | End::Expired => details["answerLost"] = json!(true),
+                _ => {}
+            }
+            if let End::Claimed { still_left: Some(left) }
+            | End::NotApplied { still_left: Some(left) }
+            | End::Used { still_left: Some(left) } = end
+            {
+                details["stillLeft"] = json!(left);
+            }
+            if matches!(end, End::Claimed { .. })
                 && before.identity.provider == "zai"
                 && let Some(at) = after.and_then(|a| a.weekly_reset_at_ms)
             {
@@ -1458,6 +1518,45 @@ impl Store {
         let response = Self::committed_result(&tx, account, attempt)?;
         sql(tx.commit())?;
         Ok(response)
+    }
+    fn zai_sent(tx: &Connection, attempt: &str) -> Result<Option<Sent>> {
+        sql(tx
+            .query_row("SELECT started_ms FROM zai_sends WHERE attempt=?", [attempt], |r| {
+                Ok(Sent {
+                    at_ms: r.get(0)?,
+                    read_order: 0,
+                })
+            })
+            .optional())
+    }
+    fn agy_sent(tx: &Connection, attempt: &str) -> Result<Option<Sent>> {
+        sql(tx
+            .query_row(
+                "SELECT MIN(s.started_ms,COALESCE((SELECT MIN(at_ms) FROM history WHERE event='verification' AND target_hash=?2),s.started_ms)),s.read_order FROM agy_sends s WHERE s.attempt=?1",
+                params![attempt, hash(attempt)],
+                |r| {
+                    Ok(Sent {
+                        at_ms: r.get(0)?,
+                        read_order: r.get(1)?,
+                    })
+                },
+            )
+            .optional())
+    }
+    fn missed_before(tx: &Connection, attempt: &str, after: &Snapshot) -> Result<Option<i64>> {
+        let mut rows =
+            sql(tx.prepare("SELECT details FROM history WHERE event='verification' AND target_hash=? ORDER BY seq"))?;
+        let stored = sql(rows.query_map([hash(attempt)], |r| r.get::<_, String>(0)))?;
+        for details in stored {
+            let details: Value = serde_json::from_str(&sql(details)?).map_err(|_| "shape")?;
+            if details["goneOrder"]
+                .as_i64()
+                .is_some_and(|earlier| Some(earlier) < after.order())
+            {
+                return Ok(details["goneAtMs"].as_i64());
+            }
+        }
+        Ok(None)
     }
     pub fn pending(&self, account: &str, now: i64) -> Result<Value> {
         let tx = sql(rusqlite::Transaction::new_unchecked(
@@ -1879,6 +1978,16 @@ fn refusal_reason(provider: &Value, reason: &str) -> bool {
                     | "reset-ineligible-other"
             )
         || provider == "zai" && matches!(reason, "claim-unproven" | "grant-changed" | "identity-changed")
+        || provider == crate::reset_agy::PROVIDER
+            && matches!(
+                reason,
+                "already-running"
+                    | "grant-changed"
+                    | "identity-changed"
+                    | "grant-unavailable"
+                    | "agy-too-old"
+                    | "credential-host-unavailable"
+            )
         || provider == "codex"
             && matches!(
                 reason,
@@ -1927,24 +2036,16 @@ impl Write {
         })
     }
 }
-fn verify(before: &Snapshot, g: &Grant, after: &Snapshot, now: i64, provider_said_spent: bool) -> bool {
-    newer_snapshot(before, after, now)
-        && rules(&before.identity.provider).is_some_and(|r| r.verify(before, g, after, provider_said_spent))
-}
-
 fn newer_snapshot(before: &Snapshot, after: &Snapshot, now: i64) -> bool {
-    let after_order = after
-        .read_ticket
-        .as_ref()
-        .filter(|ticket| ticket.capture_version == 1)
-        .and_then(ReadTicket::order);
     let before_order = before
         .read_ticket
         .as_ref()
         .filter(|ticket| ticket.capture_version == 1)
         .map_or(Some(0), ReadTicket::order);
-    let newer = matches!((before_order, after_order), (Some(before), Some(after)) if after > before);
-    after.validate(now).is_ok() && after.identity == before.identity && newer
+    let newer = matches!((before_order, after.order()), (Some(before), Some(after)) if after > before);
+    after.validate(now).is_ok()
+        && rules(&before.identity.provider).is_some_and(|r| r.same_account(&before.identity, &after.identity))
+        && newer
 }
 
 fn wall_now() -> Result<i64> {

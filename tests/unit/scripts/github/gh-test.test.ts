@@ -1,128 +1,31 @@
-import { afterEach, describe, expect, setDefaultTimeout, test } from 'bun:test';
-import { spawnSync } from 'node:child_process';
+import { describe, expect, test } from 'bun:test';
 import * as fs from 'node:fs';
-import * as os from 'node:os';
 import * as path from 'node:path';
-import { TEST_TIMEOUT_MS, installProcessGroupCleanup, runChecked } from './bounded-subprocess';
-import { type StandInPlan, type StandInRun, type StandInWorkflow, computersOf } from './github-stand-in';
+import { runChecked } from './bounded-subprocess';
+import {
+  type Lab,
+  type Outcome,
+  addWorkflow,
+  branchesOf,
+  git,
+  installLabs,
+  makeLab,
+  pushCiSource,
+  runTool,
+  tool,
+  workflowDirectory,
+} from './gh-test-lab';
+import { type StandInWorkflow, computersOf } from './github-stand-in';
 
-const repoRoot = path.resolve(import.meta.dir, '../../../..');
-const tool = path.join(repoRoot, 'scripts/github/gh-test');
-const standIn = path.join(import.meta.dir, 'github-stand-in.ts');
-const workflowDirectory = path.join(repoRoot, '.github/workflows');
-const pushCiSource = fs.readFileSync(path.join(workflowDirectory, 'push-ci.yml'), 'utf8');
+installLabs();
 
 type AnyJob = Record<string, unknown> & { steps: { uses?: string; with?: Record<string, unknown> }[] };
 type AnyWorkflow = {
   on: Record<string, null | { branches?: string[]; paths?: string[] }>;
   jobs: Record<string, AnyJob>;
 };
-type Lab = { root: string; checkout: string; remote: string; state: string; logs: string; head: string };
-type Outcome = { status: number | null; stdout: string; stderr: string; results: string[]; run?: StandInRun };
-
-const labs: string[] = [];
-setDefaultTimeout(TEST_TIMEOUT_MS);
-installProcessGroupCleanup();
-afterEach(() => {
-  for (const root of labs.splice(0)) fs.rmSync(root, { recursive: true, force: true });
-});
-
-function git(cwd: string, ...args: string[]): string {
-  const done = spawnSync('git', args, { cwd, encoding: 'utf8' });
-  if (done.status !== 0) throw new Error(`git ${args.join(' ')}: ${done.stderr}`);
-  return done.stdout.trim();
-}
-
-function makeLab(pushCi = pushCiSource): Lab {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'aac-gh-test-'));
-  labs.push(root);
-  const lab = {
-    root,
-    checkout: path.join(root, 'checkout'),
-    remote: path.join(root, 'remote.git'),
-    state: path.join(root, 'state'),
-    logs: path.join(root, 'logs'),
-    head: '',
-  };
-  fs.mkdirSync(path.join(lab.checkout, '.github/workflows'), { recursive: true });
-  fs.mkdirSync(path.join(root, 'bin'));
-  fs.mkdirSync(lab.state);
-  fs.writeFileSync(path.join(root, 'bin/gh'), `#!/bin/sh\nexec '${process.execPath}' '${standIn}' "$@"\n`, {
-    mode: 0o755,
-  });
-  fs.writeFileSync(
-    path.join(root, 'bin/ssh'),
-    `#!/bin/sh
-for asked; do :; done
-case "$asked" in
-  "git-receive-pack 'sittingmongoose/ai-account-center.git'" | "git-receive-pack '/sittingmongoose/ai-account-center.git'")
-    case " $* " in
-      *" git@github.com $asked "* | *" github.com $asked "* | *" -p 22 git@github.com $asked "* | *" -p 443 git@ssh.github.com $asked "*)
-        exec git receive-pack '${lab.remote}' ;;
-    esac ;;
-esac
-echo "no such repository: $asked" >&2
-exit 1
-`,
-    { mode: 0o755 }
-  );
-  fs.writeFileSync(path.join(lab.checkout, '.github/workflows/push-ci.yml'), pushCi);
-  git(root, 'init', '--quiet', '--bare', lab.remote);
-  git(lab.checkout, 'init', '--quiet');
-  git(lab.checkout, 'remote', 'add', 'origin', 'git@github.com:sittingmongoose/ai-account-center.git');
-  git(lab.checkout, 'config', 'user.name', 'lab');
-  git(lab.checkout, 'config', 'user.email', 'lab@example.test');
-  git(lab.checkout, 'add', '.');
-  git(lab.checkout, 'commit', '--quiet', '-m', 'the head under test');
-  lab.head = git(lab.checkout, 'rev-parse', 'HEAD');
-  return lab;
-}
-
-async function runTool(
-  lab: Lab,
-  what: { script: string; on?: string; keep?: string } | 'push-ci',
-  plan: StandInPlan = {},
-  env: Record<string, string> = {}
-): Promise<Outcome> {
-  const args = ['fu-lab', '--logs', lab.logs];
-  if (what === 'push-ci') {
-    args.push('--push-ci');
-  } else {
-    const file = path.join(lab.root, 'lane.sh');
-    fs.writeFileSync(file, what.script);
-    args.push('--on', what.on ?? 'linux', file);
-    if (what.keep) args.push('--keep', what.keep);
-  }
-  const done = await runChecked(tool, args, {
-    cwd: lab.checkout,
-    allowFailure: true,
-    timeoutMs: 20_000,
-    env: {
-      PATH: `${path.join(lab.root, 'bin')}:${process.env.PATH}`,
-      HOME: lab.root,
-      GH_TEST_POLL_SECONDS: '0',
-      STAND_IN_STATE: lab.state,
-      STAND_IN_REMOTE: lab.remote,
-      STAND_IN_PLAN: JSON.stringify(plan),
-      GIT_ALLOW_PROTOCOL: 'file:ssh',
-      ...env,
-    },
-  });
-  const record = path.join(lab.state, 'run.json');
-  return {
-    status: done.status,
-    stdout: done.stdout,
-    stderr: done.stderr,
-    results: done.stdout
-      .split('\n')
-      .filter((line) => line.startsWith('RESULT '))
-      .map((line) => line.replace(/, log .*/, '')),
-    run: fs.existsSync(record) ? (JSON.parse(fs.readFileSync(record, 'utf8')) as StandInRun) : undefined,
-  };
-}
 
 const pushesTo = (lab: Lab, address: string) => git(lab.checkout, 'remote', 'set-url', 'origin', address);
-const branchesOf = (lab: Lab) => git(lab.remote, 'for-each-ref', '--format=%(refname)');
 function makeForeign(lab: Lab): { foreign: string; arrived: () => boolean } {
   const foreign = path.join(lab.root, 'foreign.git');
   const sign = path.join(lab.root, 'arrived');
@@ -439,6 +342,38 @@ describe('an outdated run', () => {
   });
 });
 
+describe('the workflows that start by themselves', () => {
+  const another = (branches: string) =>
+    [
+      'name: Another',
+      'on:',
+      '  push:',
+      `    branches: ${branches}`,
+      'jobs:',
+      '  work:',
+      '    runs-on: ubuntu-latest',
+      '    steps:',
+      "      - run: 'true'",
+      '',
+    ].join('\n');
+
+  test('refuses a commit whose own workflow would also start on the lane, before anything is pushed', async () => {
+    const lab = addWorkflow(makeLab(), 'lab-start.yml', another("['**']"));
+    const done = await runTool(lab, 'push-ci');
+    expect(done.status, done.stdout).toBe(2);
+    expect(done.stderr).toContain('GitHub would also start lab-start.yml of this commit on the lane');
+    expect(done.run, 'nothing was pushed').toBeUndefined();
+    expect(branchesOf(lab).split('\n').filter((ref) => ref.includes('/lane/'))).toEqual([]);
+  });
+
+  test('lets a workflow that starts only on main be, and runs as usual', async () => {
+    const lab = addWorkflow(makeLab(), 'lab-main.yml', another('[main]'));
+    const done = await runTool(lab, 'push-ci');
+    expect(done.status, done.stderr).toBe(0);
+    expect(done.results.filter((line) => !line.endsWith('PASSED'))).toEqual([]);
+  });
+});
+
 describe('the rehearsal of Push CI', () => {
   const official = Bun.YAML.parse(pushCiSource) as AnyWorkflow;
   const officialJobs = Object.keys(official.jobs).filter((name) => name !== 'ci-gate');
@@ -471,10 +406,52 @@ describe('the rehearsal of Push CI', () => {
       }
       const officialJob = structuredClone(official.jobs[name]);
       delete officialJob['timeout-minutes'];
+      for (const step of officialJob.steps as unknown as { 'timeout-minutes'?: number }[]) {
+        delete step['timeout-minutes'];
+      }
+      for (const step of job.steps as unknown as { 'timeout-minutes'?: number }[]) {
+        delete step['timeout-minutes'];
+      }
       expect(job, name).toEqual(officialJob);
     }
     expect(done.run!.workflow.on).toEqual({ push: { branches: [done.run!.branch] } });
     expect(done.run!.workflow.permissions).toEqual({ contents: 'read' });
+  });
+
+  test('every step of the rehearsal ends by a limit of its own, 120 minutes unless it asks for less', async () => {
+    const done = await runTool(makeLab(), 'push-ci');
+    expect(done.status, done.stderr).toBe(0);
+    const rehearsed = done.run!.workflow as unknown as AnyWorkflow;
+    let counted = 0;
+    for (const [name, job] of Object.entries(rehearsed.jobs)) {
+      const source = official.jobs[name];
+      expect(job.steps.length, name).toBe(source.steps.length);
+      job.steps.forEach((step, at) => {
+        counted += 1;
+        const own = (source.steps[at] as unknown as { 'timeout-minutes'?: number })['timeout-minutes'];
+        expect(step['timeout-minutes'], `${name} step ${at}`).toBe(Math.min(own ?? 120, 120));
+      });
+      expect(job['timeout-minutes'], `${name} keeps the rehearsal limit`).toBe(350);
+    }
+    expect(counted, 'the whole workflow is covered').toBeGreaterThan(30);
+  });
+
+  test('a step that asks for more than 120 minutes is held to 120, and one that asks for less keeps its own', async () => {
+    const edited = pushCiSource
+      .replace('      - name: Checkout code\n', '      - name: Checkout code\n        timeout-minutes: 7\n')
+      .replace(
+        '      - name: Setup pinned Rust toolchain\n',
+        '      - name: Setup pinned Rust toolchain\n        timeout-minutes: 400\n'
+      );
+    const done = await runTool(makeLab(edited), 'push-ci');
+    expect(done.status, done.stderr).toBe(0);
+    const steps = Object.values((done.run!.workflow as unknown as AnyWorkflow).jobs).flatMap(
+      (job) => job.steps as unknown as { 'timeout-minutes'?: number }[]
+    );
+    expect(steps.filter((step) => step['timeout-minutes'] === 7).length, 'the small one stays').toBe(1);
+    expect(steps.filter((step) => step['timeout-minutes'] === 400).length, 'none escapes 120').toBe(0);
+    expect(steps.every((step) => (step['timeout-minutes'] ?? 0) > 0)).toBe(true);
+    expect(steps.every((step) => (step['timeout-minutes'] ?? 0) <= 120)).toBe(true);
   });
 
   test('a job that fails leaves the run green and ends 1; one that never ran ends 2', async () => {
@@ -507,12 +484,17 @@ describe('the rehearsal of Push CI', () => {
     for (const unreadable of [
       'include: ${{ fromJSON(vars.parts) }}',
       "part: ${{ fromJSON(github.ref == 'x' && '[one]' || '[one, two]') }}",
-      "part: [one, two]') }}",
     ]) {
       const refused = await runTool(makeLab(named.replace('part: [one, two]', unreadable)), 'push-ci');
       expect(refused.stderr, unreadable).toContain('cannot count the matrix line');
       expect(refused.status, unreadable).toBe(2);
     }
+    const doesNotLoad = await runTool(
+      makeLab(named.replace('part: [one, two]', "part: [one, two]') }}")),
+      'push-ci'
+    );
+    expect(doesNotLoad.stderr).toContain('push-ci.yml of this commit does not load as YAML');
+    expect(doesNotLoad.status).toBe(2);
   });
 
   test('an include matrix counts one computer per entry', async () => {
@@ -635,7 +617,13 @@ describe('which pushes start a workflow', () => {
   const startedByPush = (sources: Record<string, string>) =>
     Object.fromEntries(
       Object.entries(sources)
-        .map(([file, source]) => [file, (Bun.YAML.parse(source) as AnyWorkflow).on] as const)
+        .map(([file, source]) => {
+          try {
+            return [file, (Bun.YAML.parse(source) as AnyWorkflow).on] as const;
+          } catch {
+            return [file, { push: null }] as const;
+          }
+        })
         .filter(([, on]) => 'push' in on)
         .map(([file, on]) => [file, on.push?.branches ?? 'every branch'])
     );
@@ -662,5 +650,63 @@ describe('which pushes start a workflow', () => {
     expect(startedByPush({ ...sources, 'lane-fu-x.yml': lane })).not.toEqual(allowed);
     expect(startedByPush({ ...sources, 'any.yml': 'on:\n  push:\njobs: {}\n' })).not.toEqual(allowed);
     expect(startedByPush({ ...sources, 'nightly.yml': 'on:\n  workflow_dispatch:\njobs: {}\n' })).toEqual(allowed);
+  });
+
+  test('a workflow that does not parse counts as one that would start, never as one that would not', () => {
+    const broken = 'on:\n  push:\njobs: [\n';
+    expect(startedByPush({ ...sources, 'broken.yml': broken })).not.toEqual(allowed);
+  });
+});
+
+describe('a rehearsal refuses a workflow it would then break', () => {
+  const refused = (done: Outcome) => {
+    expect(done.status, done.stdout).toBe(2);
+    expect(done.run, 'nothing was pushed').toBeUndefined();
+    expect(done.stderr.trim().split('\n'), 'one line').toHaveLength(1);
+  };
+  const shapes: [string, (source: string) => string][] = [
+    [
+      'a step whose first key is timeout-minutes',
+      (source) =>
+        source.replace(
+          '      - name: Checkout code\n',
+          '      - timeout-minutes: 5\n        name: Checkout code\n'
+        ),
+    ],
+    [
+      'needs written as a block list',
+      (source) => source.replace('    needs: [landed]\n', '    needs:\n      - landed\n'),
+    ],
+    [
+      'a job key after steps',
+      (source) =>
+        source.replace(
+          '      - name: Checkout code\n        uses: actions/checkout@',
+          '      - name: Checkout code\n        uses: actions/checkout@'
+        ) +
+        '\n  tail-job:\n    runs-on: ubuntu-latest\n    timeout-minutes: 5\n    name: tail-job\n    steps:\n      - name: Checkout code\n        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7\n        with:\n          persist-credentials: false\n    env:\n      AFTER: \'1\'\n',
+    ],
+    [
+      'a limit written as an expression',
+      (source) => source.replace(/^ {8}timeout-minutes: \d+$/m, '        timeout-minutes: ${{ 5 }}'),
+    ],
+  ];
+
+  for (const [what, craft] of shapes) {
+    test(`refuses ${what} before anything is pushed`, async () => {
+      const crafted = craft(pushCiSource);
+      expect(crafted, what).not.toBe(pushCiSource);
+      const done = await runTool(makeLab(crafted), 'push-ci');
+      refused(done);
+    });
+  }
+
+  test('refuses a workflow of the commit that does not parse, with its own sentence', async () => {
+    const lab = addWorkflow(makeLab(), 'broken.yml', 'on:\n  push:\njobs: [\n');
+    const done = await runTool(lab, { script: 'echo "lane-result-00000000: 0"' });
+    expect(done.status, done.stdout).toBe(2);
+    expect(done.stderr).toContain('does not load as YAML');
+    expect(done.stderr).toContain('broken.yml');
+    expect(done.run, 'nothing was pushed').toBeUndefined();
   });
 });

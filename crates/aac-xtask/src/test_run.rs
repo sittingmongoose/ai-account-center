@@ -25,6 +25,7 @@ const SLOW_TESTS: &[&str] = &[
     "tests/unit/foundation/npm-rust-files.test.ts",
     "tests/unit/scripts/github/clock-ahead.test.ts",
     "tests/unit/scripts/github/gh-test.test.ts",
+    "tests/unit/scripts/github/rev2.test.ts",
     "tests/unit/scripts/github/push-ci-workflow.test.ts",
     "tests/unit/scripts/github/release-programs.test.ts",
     "tests/unit/scripts/pre-commit.test.ts",

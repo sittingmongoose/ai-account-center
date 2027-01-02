@@ -3,6 +3,8 @@ use serde_json::{Value, json};
 
 /// The step a Windows Claude Desktop login needs after its key store changed.
 pub const CLAUDE_DESKTOP_UNREADABLE_STEP: &str = "Open Claude desktop on that computer once";
+/// The one line a sign-in writes when its private staged home could not be removed.
+pub const LEFT_STAGED_HOME: &str = "a sign-in clean-up did not finish here; its private staged home stays until the next sign-in sweeps it";
 
 /// The job error codes (`SignInJobErrorCode`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -47,6 +49,8 @@ pub enum ErrorCode {
     AgyLoginsUnreadable,
     /// The computer's login was renewed but the dashboard's saved copy was not.
     SavedCopyNotUpdated,
+    /// The record could not be told apart from another program, so nothing was ended.
+    EndUnconfirmed,
     /// A sign-in tool wrote its own new login and AAC could not confirm whose it is.
     SignInUnconfirmed,
 }
@@ -75,6 +79,7 @@ impl ErrorCode {
             Self::AccountUnconfirmed,
             Self::AgyLoginsUnreadable,
             Self::SavedCopyNotUpdated,
+            Self::EndUnconfirmed,
             Self::SignInUnconfirmed,
         ]
         .into_iter()
@@ -104,6 +109,7 @@ impl ErrorCode {
             ErrorCode::AccountUnconfirmed => "account_unconfirmed",
             ErrorCode::AgyLoginsUnreadable => "agy_logins_unreadable",
             ErrorCode::SavedCopyNotUpdated => "saved_copy_not_updated",
+            ErrorCode::EndUnconfirmed => "end_unconfirmed",
             ErrorCode::SignInUnconfirmed => "sign_in_unconfirmed",
         }
     }
@@ -176,6 +182,9 @@ impl ErrorCode {
             ErrorCode::SavedCopyNotUpdated => format!(
                 "The login on {computer} was renewed, but the saved copy here was not. Sign in again."
             ),
+            ErrorCode::EndUnconfirmed => {
+                "AAC can't tell whether it still runs; it was not ended.".into()
+            }
             ErrorCode::SignInUnconfirmed => format!(
                 "The sign-in tool has replaced the login on {computer}, and AAC could not confirm whose it is. Check the account before signing in again."
             ),

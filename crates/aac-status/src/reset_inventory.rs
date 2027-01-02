@@ -22,6 +22,8 @@ pub struct Grant {
     pub words: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub variant: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refills: Option<String>,
 }
 
 pub fn provider_words(raw: &str) -> Option<String> {
@@ -169,6 +171,7 @@ pub fn claude(cedar: &Value, expiries: &[Option<i64>]) -> Result<Vec<Grant>> {
                 usable: usable && !paused,
                 variant: None,
                 words,
+                refills: None,
             })
         })
         .collect()
@@ -193,6 +196,7 @@ pub fn codex(details: &Value, expiries: &[Option<i64>], known_type: &str, clears
                 left: if status == "available" { 1 } else { 0 },
                 expires_at_ms: expiries[i],
                 usable: status == "available",
+                refills: None,
             })
         })
         .collect()

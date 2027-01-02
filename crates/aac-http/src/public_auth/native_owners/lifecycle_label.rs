@@ -269,6 +269,8 @@ fn unknown_account() -> Reply {
 pub(super) enum SaveError {
     Missing,
     Write,
+    Busy,
+    Stopped(aac_core::Cause),
 }
 
 fn commit_discovered(
@@ -501,23 +503,20 @@ fn commit_codex(root: &Path, name: &str, label: Option<String>) -> Result<Value,
     )
 }
 
+const REGISTRY_BUSY_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
+
 pub(super) fn claim_registry(
     root: &Path,
     owners: &Owners,
 ) -> Result<(aac_files::OwnedStore, Vec<sources::Source>), SaveError> {
     let rows = registry::rows().map_err(|_| SaveError::Write)?;
-    let until = std::time::Instant::now() + std::time::Duration::from_secs(3);
-    let writer = loop {
-        match owners.claim(rows, "account-registry", root, None) {
-            Ok(writer) => break writer,
-            Err(error)
-                if error.cause == aac_core::Cause::Busy && std::time::Instant::now() < until =>
-            {
-                std::thread::sleep(std::time::Duration::from_millis(15));
-            }
-            Err(_) => return Err(SaveError::Write),
-        }
-    };
+    let writer = aac_files::wait_while_busy(REGISTRY_BUSY_WAIT, || {
+        owners.claim(rows, "account-registry", root, None)
+    })
+    .map_err(|failure| match failure.cause {
+        aac_core::Cause::Busy => SaveError::Busy,
+        cause => SaveError::Stopped(cause),
+    })?;
     let accounts = match sources::read_registry(root).map_err(|_| SaveError::Write)? {
         sources::Sources::V2(accounts) => accounts,
         sources::Sources::Legacy => {
@@ -557,7 +556,7 @@ pub(super) fn save_registry(
     sources::parse_registry(&bytes).map_err(|_| SaveError::Write)?;
     writer
         .replace_settings(&bytes)
-        .map_err(|_| SaveError::Write)
+        .map_err(|failure| SaveError::Stopped(failure.cause))
 }
 
 fn account_view(root: &Path, source: &sources::Source, secure: bool) -> Option<Value> {
@@ -710,7 +709,7 @@ mod tests {
         let guard = owners.claim(rows, "account-registry", &root, None).unwrap();
         assert_eq!(
             commit(&root, &owners, "zai:usage", &clear),
-            Err(SaveError::Write)
+            Err(SaveError::Busy)
         );
         drop(guard);
         let renamed = commit(&root, &owners, "zai:usage", &clear).unwrap();
@@ -1835,5 +1834,71 @@ mod tests {
         assert_eq!(status, 401);
 
         jobs.stop().await;
+    }
+
+    #[test]
+    fn the_account_list_is_waited_out_for_three_seconds() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let rows = registry::rows().unwrap();
+        let files = rows
+            .iter()
+            .map(|row| {
+                let owner = if row.id == "account-registry" {
+                    registry::Role::RustService
+                } else {
+                    row.owner
+                };
+                (row.id.clone(), owner.word().to_owned())
+            })
+            .collect();
+        let owners = Owners::from_boot(rows, &files).unwrap();
+        let held = owners
+            .claim(registry::rows().unwrap(), "account-registry", &root, None)
+            .unwrap();
+        let releaser = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(2500));
+            drop(held);
+        });
+        let started = std::time::Instant::now();
+        let claimed = claim_registry(&root, &owners);
+        let waited = started.elapsed();
+        releaser.join().unwrap();
+        println!("REV2 account list held: waited {waited:?} {claimed:?}");
+        assert!(
+            claimed.is_ok(),
+            "the account list is waited out for three seconds, it waited {waited:?}: {claimed:?}"
+        );
+        assert!(
+            waited >= std::time::Duration::from_millis(2500),
+            "it waited for the holder, {waited:?}"
+        );
+    }
+
+    #[test]
+    fn neighbour_a_free_account_list_is_claimed_at_once() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let rows = registry::rows().unwrap();
+        let files = rows
+            .iter()
+            .map(|row| {
+                let owner = if row.id == "account-registry" {
+                    registry::Role::RustService
+                } else {
+                    row.owner
+                };
+                (row.id.clone(), owner.word().to_owned())
+            })
+            .collect();
+        let owners = Owners::from_boot(rows, &files).unwrap();
+        let started = std::time::Instant::now();
+        let claimed = claim_registry(&root, &owners);
+        let waited = started.elapsed();
+        assert!(claimed.is_ok(), "{claimed:?}");
+        assert!(
+            waited < std::time::Duration::from_millis(300),
+            "a free account list is claimed at once, {waited:?}"
+        );
     }
 }

@@ -711,7 +711,7 @@ fn the_action_seam_is_the_pages_own_vocabulary() {
     for kind in ["refresh", "update-apps", "navigate", "theme", "logout"] {
         assert!(!handles(kind), "{kind} is not a page action");
     }
-    assert_eq!(MUTATING_ACTIONS.len(), 33);
+    assert_eq!(MUTATING_ACTIONS.len(), 34);
     assert!(!is_mutating("flow-cancel"));
     assert!(is_mutating("remove-commit"));
 }

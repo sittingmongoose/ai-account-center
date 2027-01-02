@@ -2,7 +2,7 @@ use crate::scan_row::{Interner, ScanMessage, ScanRow};
 use aac_num::ecma::{parse_instant, to_iso_string};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 const HOUR: i64 = 3_600_000;
@@ -88,7 +88,7 @@ fn is_hex16(text: &str) -> bool {
     text.len() == 16 && text.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Rates {
     pub input: f64,
     pub output: f64,
@@ -96,9 +96,23 @@ pub struct Rates {
     pub cache_read: f64,
 }
 
+/// The price a model holds from each moment, the endless rate first.
+pub type Price = aac_num::holds::Holds<Rates>;
+
+/// The filing price of the segments a resolver answers, each segment's four rates in the order
+/// input, output, cache creation and cache read.
+pub fn price_of(holds: &aac_num::holds::Holds<[f64; 4]>) -> Price {
+    holds.clone().map(|rate| Rates {
+        input: rate[0],
+        output: rate[1],
+        cache_creation: rate[2],
+        cache_read: rate[3],
+    })
+}
+
 #[derive(Clone, Debug)]
 pub struct PricingResolution {
-    pub rates: Rates,
+    pub price: Price,
     pub source: String,
 }
 
@@ -204,6 +218,7 @@ pub fn not_noted_by_their_hours(messages_ahead: &BTreeMap<i64, u64>, rows: &[&Sc
 
 struct Slot {
     hour: String,
+    hour_ms: i64,
     session_key: Option<String>,
     route: usize,
     tokens: [u64; 4],
@@ -219,22 +234,7 @@ fn assemble_cells<T>(
     pricing: &dyn Pricing,
     mut output: impl FnMut(Slot, &str, &str, f64, f64) -> T,
 ) -> (Vec<T>, u64) {
-    let mut legacy_sessions: HashMap<&str, Option<&str>> = HashMap::new();
-    for row in srows {
-        if let Some(session) = row.session.as_deref()
-            && !row.file.is_empty()
-            && !session.is_empty()
-        {
-            legacy_sessions
-                .entry(&row.file)
-                .and_modify(|only| {
-                    if *only != Some(session) {
-                        *only = None;
-                    }
-                })
-                .or_insert(Some(session));
-        }
-    }
+    let only_of_file = crate::scan_row::only_session_of_file(srows.iter().copied());
     let limit = now + FUTURE_SLACK_MS;
     let mut hours: HashMap<&str, Option<i64>> = HashMap::new();
     let mut labels: HashMap<(&str, &str, Option<&str>), usize> = HashMap::new();
@@ -271,15 +271,12 @@ fn assemble_cells<T>(
                         routes.len() - 1
                     })
             });
-        let session = row
-            .session
-            .as_deref()
-            .or_else(|| legacy_sessions.get(&*row.file).copied().flatten())
-            .filter(|key| is_hex16(key));
+        let session = crate::scan_row::session_of_hour(row, &only_of_file).filter(|key| is_hex16(key));
         let hour_ms = at.div_euclid(HOUR) * HOUR;
         let index = *slots.entry((hour_ms, session, route)).or_insert_with(|| {
             order.push(Slot {
                 hour: iso(hour_ms),
+                hour_ms,
                 session_key: session.map(str::to_string),
                 route,
                 tokens: [0; 4],
@@ -311,7 +308,7 @@ fn assemble_cells<T>(
             let provider = if route.is_empty() { None } else { Some(route.as_str()) };
             pricing.resolve(model_raw, provider)
         });
-        let listed = listed(slot.unlogged, resolution.rates);
+        let listed = listed(slot.unlogged, resolution.price.at(slot.hour_ms));
         if slot.tokens.iter().sum::<u64>() == 0 && slot.logged == 0.0 {
             continue;
         }
@@ -368,7 +365,7 @@ pub fn scanner_rows_for_report(
             }
         });
     let mut sessions = Ok(crate::report::SessionsOf::new(now + crate::report::FUTURE_SLACK_MS));
-    each_session(srows, pricing, |session| {
+    each_session(rows, srows, pricing, |session| {
         if let Ok(held) = &mut sessions
             && let Err(error) = held.push_typed(&session)
         {
@@ -387,6 +384,114 @@ struct ModelSlot {
     tokens: [u64; 4],
     logged: f64,
     unlogged: [f64; 4],
+    first_ms: i64,
+    last_ms: i64,
+}
+
+#[derive(Default)]
+struct PricedHours {
+    weights: [f64; 4],
+    rates: [f64; 4],
+    last_at: i64,
+}
+
+/// The unlogged tokens the hours still in the cache cover, and the ones they do not.
+fn covered_by_hours(unlogged: [f64; 4], hours: Option<&PricedHours>) -> ([f64; 4], [f64; 4]) {
+    let Some(hours) = hours else {
+        return ([0.0; 4], unlogged);
+    };
+    let mut covered = [0.0; 4];
+    let mut rest = [0.0; 4];
+    for index in 0..4 {
+        covered[index] = hours.weights[index].min(unlogged[index]);
+        rest[index] = unlogged[index] - covered[index];
+    }
+    (covered, rest)
+}
+
+fn weighted_rates(hours: &PricedHours, last: Rates) -> Rates {
+    let last = [last.input, last.output, last.cache_creation, last.cache_read];
+    let mut out = [0.0; 4];
+    for (((out, sum), weight), last) in out.iter_mut().zip(hours.rates).zip(hours.weights).zip(last) {
+        *out = if weight > 0.0 { sum / weight } else { last };
+    }
+    Rates {
+        input: out[0],
+        output: out[1],
+        cache_creation: out[2],
+        cache_read: out[3],
+    }
+}
+
+fn unlogged_by_hour(
+    rows: &[&ScanRow],
+    srows: &[&ScanRow],
+    pricing: &dyn Pricing,
+    resolved: &mut HashMap<(Option<String>, Arc<str>), PricingResolution>,
+    by_hour: &mut HashMap<(String, (Option<String>, Arc<str>)), PricedHours>,
+) {
+    let only_of_file = crate::scan_row::only_session_of_file(srows.iter().copied());
+    let mut hours: HashMap<&str, Option<i64>> = HashMap::new();
+    let mut dated: HashMap<(&str, &str, Option<&str>), Option<(Option<String>, Arc<str>)>> = HashMap::new();
+    let mut dated_models: HashSet<&str> = HashSet::new();
+    for row in srows {
+        let dated = dated
+            .entry((&row.kind, &row.model, row.provider.as_deref()))
+            .or_insert_with(|| {
+                let provider = scan_provider(&row.kind, Some(&row.model), row.provider.as_deref());
+                let provider = normalize_provider(Some(routing(row, &provider)));
+                let key: (Option<String>, Arc<str>) = (provider, Arc::clone(&row.model));
+                resolved
+                    .entry(key.clone())
+                    .or_insert_with(|| pricing.resolve(&row.model, key.0.as_deref()))
+                    .price
+                    .changed()
+                    .then_some(key)
+            });
+        if dated.is_some() {
+            dated_models.insert(&row.model);
+        }
+    }
+    if dated_models.is_empty() {
+        return;
+    }
+    for row in rows {
+        if !dated_models.contains(&*row.model) || known_cost(row) {
+            continue;
+        }
+        let session = crate::scan_row::session_of_hour(row, &only_of_file);
+        let Some(session) = session else {
+            continue;
+        };
+        let label = row.hour.as_deref().unwrap_or("");
+        let at = *hours.entry(label).or_insert_with(|| hour_start(label));
+        let Some(at) = at else {
+            continue;
+        };
+        let Some(key) = dated
+            .get(&(&row.kind, &row.model, row.provider.as_deref()))
+            .and_then(|key| key.clone())
+        else {
+            continue;
+        };
+        let rates = resolved
+            .get(&key)
+            .expect("the hour's model was just resolved")
+            .price
+            .at(at);
+        let tokens = entry_tokens(row).map(|value| value as f64);
+        let priced = by_hour.entry((session.to_owned(), key)).or_default();
+        for (((weight, sum), tokens), rate) in priced.weights.iter_mut().zip(priced.rates.iter_mut()).zip(tokens).zip([
+            rates.input,
+            rates.output,
+            rates.cache_creation,
+            rates.cache_read,
+        ]) {
+            *weight += tokens;
+            *sum += tokens * rate;
+        }
+        priced.last_at = priced.last_at.max(at);
+    }
 }
 
 struct SessionBucket {
@@ -396,13 +501,16 @@ struct SessionBucket {
     target: Arc<str>,
 }
 
-fn sessions_from_rows(srows: &[&ScanRow], pricing: &dyn Pricing) -> Vec<Value> {
+fn sessions_from_rows(rows: &[&ScanRow], srows: &[&ScanRow], pricing: &dyn Pricing) -> Vec<Value> {
     let mut sessions = Vec::new();
-    each_session(srows, pricing, |session| sessions.push(session));
+    each_session(rows, srows, pricing, |session| sessions.push(session));
     sessions
 }
 
-fn each_session(srows: &[&ScanRow], pricing: &dyn Pricing, mut each: impl FnMut(Value)) {
+fn each_session(rows: &[&ScanRow], srows: &[&ScanRow], pricing: &dyn Pricing, mut each: impl FnMut(Value)) {
+    let mut by_hour: HashMap<(String, (Option<String>, Arc<str>)), PricedHours> = HashMap::new();
+    let mut resolved: HashMap<(Option<String>, Arc<str>), PricingResolution> = HashMap::new();
+    unlogged_by_hour(rows, srows, pricing, &mut resolved, &mut by_hour);
     let mut order: Vec<SessionBucket> = Vec::new();
     let mut ids: Vec<&str> = Vec::new();
     let mut sessions: HashMap<&str, usize> = HashMap::new();
@@ -447,6 +555,8 @@ fn each_session(srows: &[&ScanRow], pricing: &dyn Pricing, mut each: impl FnMut(
                     tokens: [0; 4],
                     logged: 0.0,
                     unlogged: [0.0; 4],
+                    first_ms: first,
+                    last_ms: last,
                 });
                 bucket.models.last_mut().expect("model just pushed")
             }
@@ -455,6 +565,8 @@ fn each_session(srows: &[&ScanRow], pricing: &dyn Pricing, mut each: impl FnMut(
         for (total, value) in model.tokens.iter_mut().zip(tokens) {
             *total += value;
         }
+        model.first_ms = model.first_ms.min(first);
+        model.last_ms = model.last_ms.max(last);
         if known_cost(row) {
             model.logged += row.cost;
         } else {
@@ -463,7 +575,6 @@ fn each_session(srows: &[&ScanRow], pricing: &dyn Pricing, mut each: impl FnMut(
             }
         }
     }
-    let mut resolved: HashMap<(Option<String>, Arc<str>), PricingResolution> = HashMap::new();
     let mut sorted: Vec<(String, &str, SessionBucket)> = ids
         .into_iter()
         .zip(order)
@@ -477,8 +588,20 @@ fn each_session(srows: &[&ScanRow], pricing: &dyn Pricing, mut each: impl FnMut(
             let resolution = resolved
                 .entry(model.key.clone())
                 .or_insert_with(|| pricing.resolve(name, provider.as_deref()));
-            let listed = listed(model.unlogged, resolution.rates);
-            let cost = model.logged + listed;
+            let hours = by_hour.get(&(session_id.to_owned(), model.key.clone()));
+            let at = hours.map_or(model.last_ms, |hours| hours.last_at);
+            let late = resolution.price.at(at);
+            let (covered, rest) = covered_by_hours(model.unlogged, hours);
+            let mut unlogged_cost = listed(rest, resolution.price.at(model.first_ms));
+            if let Some(hours) = hours {
+                unlogged_cost += listed(covered, weighted_rates(hours, late));
+            }
+            let cost = model.logged + unlogged_cost;
+            let fallback = if resolution.source == "fallback" {
+                unlogged_cost
+            } else {
+                0.0
+            };
             let mut breakdown = Map::new();
             breakdown.insert("modelName".into(), json!(&**name));
             if let Some(provider) = provider {
@@ -488,8 +611,8 @@ fn each_session(srows: &[&ScanRow], pricing: &dyn Pricing, mut each: impl FnMut(
                 breakdown.insert((*field).into(), json!(value));
             }
             breakdown.insert("cost".into(), json!(cost));
-            if resolution.source == "fallback" && listed > 0.0 {
-                breakdown.insert("fallbackCost".into(), json!(listed));
+            if fallback > 0.0 {
+                breakdown.insert("fallbackCost".into(), json!(fallback));
             }
             breakdowns.push((cost, Value::Object(breakdown)));
         }
@@ -509,7 +632,7 @@ fn each_session(srows: &[&ScanRow], pricing: &dyn Pricing, mut each: impl FnMut(
 
 pub fn worker_from_rows(rows: &[&ScanRow], srows: &[&ScanRow], host: &str, now: i64, pricing: &dyn Pricing) -> Value {
     let (cells, future) = cells_from_rows(rows, srows, now, pricing);
-    let session = sessions_from_rows(srows, pricing);
+    let session = sessions_from_rows(rows, srows, pricing);
     let mut result = Map::new();
     result.insert("hourly".into(), json!([]));
     result.insert("cells".into(), Value::Array(cells));
@@ -525,7 +648,7 @@ pub fn worker_for_report(rows: &[&ScanRow], srows: &[&ScanRow], host: &str, now:
     let (cells, future) = cells_from_rows(rows, srows, now, pricing);
     let limit = now + crate::report::FUTURE_SLACK_MS;
     let mut sessions = crate::report::SessionsOf::new(limit);
-    each_session(srows, pricing, |session| sessions.push(&session));
+    each_session(rows, srows, pricing, |session| sessions.push(&session));
     let mut result = Map::new();
     result.insert("hourly".into(), json!([]));
     result.insert("cells".into(), Value::Array(cells));
@@ -615,7 +738,7 @@ pub fn each_report_message(
         let listed = if logged > 0.0 {
             0.0
         } else {
-            listed(tokens.map(|v| v as f64), resolution.rates)
+            listed(tokens.map(|v| v as f64), resolution.price.at(at))
         };
         let cost_usd = logged + listed;
         let fallback_usd = if resolution.source == "fallback" { listed } else { 0.0 };
@@ -678,20 +801,389 @@ mod oracle;
 mod tests {
     use super::*;
 
+    fn rates(input: f64, output: f64) -> Rates {
+        Rates {
+            input,
+            output,
+            cache_creation: 0.0,
+            cache_read: 0.0,
+        }
+    }
+
     struct FixedPricing;
 
     impl Pricing for FixedPricing {
         fn resolve(&self, _model: &str, _provider: Option<&str>) -> PricingResolution {
             PricingResolution {
-                rates: Rates {
-                    input: 2.0,
-                    output: 0.0,
-                    cache_creation: 0.0,
-                    cache_read: 0.0,
-                },
+                price: Price::one(rates(2.0, 0.0)),
                 source: "fallback".to_owned(),
             }
         }
+    }
+
+    struct StepChange {
+        from: i64,
+    }
+
+    impl Pricing for StepChange {
+        fn resolve(&self, _model: &str, _provider: Option<&str>) -> PricingResolution {
+            PricingResolution {
+                price: Price::new(rates(1.0, 0.0), vec![(self.from, rates(2.0, 0.0))]),
+                source: "builtin".to_owned(),
+            }
+        }
+    }
+
+    struct InputOnlyStep {
+        from: i64,
+    }
+
+    impl Pricing for InputOnlyStep {
+        fn resolve(&self, _model: &str, _provider: Option<&str>) -> PricingResolution {
+            PricingResolution {
+                price: Price::new(rates(1.0, 5.0), vec![(self.from, rates(2.0, 5.0))]),
+                source: "builtin".to_owned(),
+            }
+        }
+    }
+
+    struct Counted {
+        calls: std::cell::Cell<usize>,
+        price: Price,
+    }
+
+    impl Pricing for Counted {
+        fn resolve(&self, _model: &str, _provider: Option<&str>) -> PricingResolution {
+            self.calls.set(self.calls.get() + 1);
+            PricingResolution {
+                price: self.price.clone(),
+                source: "builtin".to_owned(),
+            }
+        }
+    }
+
+    const CHANGE: i64 = 1_798_790_400_000;
+
+    fn hour_row(at: i64, tokens: [u64; 4]) -> ScanRow {
+        let label = iso(at.div_euclid(HOUR) * HOUR)[..16].replace('T', " ");
+        ScanRow {
+            kind: Arc::from("agy"),
+            model: Arc::from("a-model-whose-price-changed"),
+            file: Arc::from("a".repeat(64)),
+            session: Some(Arc::from("0123456789abcdef")),
+            tokens,
+            events: 1,
+            hour: Some(label.into()),
+            ..ScanRow::default()
+        }
+    }
+
+    fn changed_hour(at: i64) -> ScanRow {
+        hour_row(at, [1_000_000, 0, 0, 0])
+    }
+
+    #[test]
+    fn price_of_keeps_every_segment_the_resolver_answers() {
+        let holds = aac_num::holds::Holds::new([1.0, 5.0, 0.0, 0.1], vec![(CHANGE, [2.0, 5.0, 0.0, 0.1])]);
+        let price = price_of(&holds);
+        assert_eq!(price.at(CHANGE - 1).input, 1.0, "before the change");
+        assert_eq!(price.at(CHANGE).input, 2.0, "from the change");
+        assert_eq!(price.at(CHANGE).output, 5.0);
+        assert_eq!(price.at(CHANGE).cache_read, 0.1);
+    }
+
+    #[test]
+    fn each_hour_costs_the_price_of_its_own_hour() {
+        let rows = [changed_hour(CHANGE - HOUR), changed_hour(CHANGE)];
+        let refs: Vec<&ScanRow> = rows.iter().collect();
+        let worker = worker_from_rows(&refs, &[], "ubuntu", CHANGE + 30 * HOUR, &StepChange { from: CHANGE });
+        let mut costs: Vec<f64> = worker["cells"]
+            .as_array()
+            .expect("cells")
+            .iter()
+            .map(|cell| cell["costUsd"].as_f64().expect("a finite cost"))
+            .collect();
+        costs.sort_by(|a, b| a.partial_cmp(b).expect("finite"));
+        assert_eq!(costs, vec![1.0, 2.0]);
+    }
+
+    #[test]
+    fn a_record_filed_late_costs_its_own_hour() {
+        let rows = [changed_hour(CHANGE - HOUR)];
+        let refs: Vec<&ScanRow> = rows.iter().collect();
+        let on_the_day = worker_from_rows(&refs, &[], "ubuntu", CHANGE - HOUR, &StepChange { from: CHANGE });
+        let a_month_later = worker_from_rows(
+            &refs,
+            &[],
+            "ubuntu",
+            CHANGE + 30 * 24 * HOUR,
+            &StepChange { from: CHANGE },
+        );
+        assert_eq!(on_the_day, a_month_later);
+        assert_eq!(on_the_day["cells"][0]["costUsd"], 1.0);
+    }
+
+    #[test]
+    fn a_session_that_spans_a_change_is_priced_by_its_hourly_rows() {
+        let rows = [changed_hour(CHANGE - HOUR), changed_hour(CHANGE)];
+        let refs: Vec<&ScanRow> = rows.iter().collect();
+        let session = ScanRow {
+            first: Some(CHANGE - HOUR),
+            last: Some(CHANGE + 60_000),
+            hour: None,
+            tokens: [2_000_000, 0, 0, 0],
+            ..changed_hour(CHANGE)
+        };
+        let worker = worker_from_rows(
+            &refs,
+            &[&session],
+            "ubuntu",
+            CHANGE + 30 * HOUR,
+            &StepChange { from: CHANGE },
+        );
+        let breakdown = &worker["session"][0]["modelBreakdowns"][0];
+        assert_eq!(breakdown["inputTokens"], 2_000_000);
+        assert_eq!(breakdown["cost"], 3.0);
+    }
+
+    struct StepFor {
+        from: i64,
+        stepped: &'static str,
+    }
+
+    impl Pricing for StepFor {
+        fn resolve(&self, model: &str, _provider: Option<&str>) -> PricingResolution {
+            let price = if model == self.stepped {
+                Price::new(rates(1.0, 0.0), vec![(self.from, rates(2.0, 0.0))])
+            } else {
+                Price::one(rates(1.0, 0.0))
+            };
+            PricingResolution {
+                price,
+                source: "builtin".to_owned(),
+            }
+        }
+    }
+
+    fn session_row(model: &'static str, first: i64, last: i64) -> ScanRow {
+        ScanRow {
+            model: Arc::from(model),
+            first: Some(first),
+            last: Some(last),
+            hour: None,
+            tokens: [1_000_000, 0, 0, 0],
+            ..changed_hour(CHANGE)
+        }
+    }
+
+    #[test]
+    fn a_session_prices_each_model_from_its_own_first_hour() {
+        let pricing = StepFor {
+            from: CHANGE,
+            stepped: "b-model",
+        };
+        let costs = |second: ScanRow| -> Vec<(String, f64)> {
+            let rows = [session_row("a-model", CHANGE - 20 * HOUR, CHANGE + 20 * HOUR), second];
+            let srows: Vec<&ScanRow> = rows.iter().collect();
+            let worker = worker_from_rows(&[], &srows, "ubuntu", CHANGE + 30 * HOUR, &pricing);
+            let mut out: Vec<(String, f64)> = worker["session"][0]["modelBreakdowns"]
+                .as_array()
+                .expect("the session's models")
+                .iter()
+                .map(|model| {
+                    (
+                        model["modelName"].as_str().expect("a model").to_owned(),
+                        model["cost"].as_f64().expect("a cost"),
+                    )
+                })
+                .collect();
+            out.sort_by(|a, b| a.0.cmp(&b.0));
+            out
+        };
+        assert_eq!(
+            costs(session_row("b-model", CHANGE + HOUR, CHANGE + 2 * HOUR)),
+            vec![("a-model".to_owned(), 1.0), ("b-model".to_owned(), 2.0)],
+            "a model begun after the change pays the changed price"
+        );
+        assert_eq!(
+            costs(session_row("b-model", CHANGE - 2 * HOUR, CHANGE + 2 * HOUR)),
+            vec![("a-model".to_owned(), 1.0), ("b-model".to_owned(), 1.0)],
+            "a model begun before it pays the old one"
+        );
+    }
+
+    #[test]
+    fn a_change_in_one_token_type_leaves_the_other_types_alone() {
+        let rows = [
+            hour_row(CHANGE - HOUR, [4_000_000, 0, 0, 0]),
+            hour_row(CHANGE, [0, 1_000_000, 0, 0]),
+        ];
+        let refs: Vec<&ScanRow> = rows.iter().collect();
+        let session = ScanRow {
+            first: Some(CHANGE - HOUR),
+            last: Some(CHANGE + 60_000),
+            hour: None,
+            tokens: [4_000_000, 1_000_000, 0, 0],
+            ..changed_hour(CHANGE)
+        };
+        let worker = worker_from_rows(
+            &refs,
+            &[&session],
+            "ubuntu",
+            CHANGE + 30 * HOUR,
+            &InputOnlyStep { from: CHANGE },
+        );
+        let breakdown = &worker["session"][0]["modelBreakdowns"][0];
+        assert_eq!(breakdown["cost"], 9.0);
+    }
+
+    const AWKWARD_HOURS: [[u64; 4]; 10] = [
+        [873_340, 823_020, 352_042, 199_882],
+        [514_406, 195_972, 372_877, 881_422],
+        [173_286, 305_777, 861_623, 32_968],
+        [618_160, 17_303, 204_929, 712_303],
+        [713_985, 182_565, 90_462, 744_132],
+        [368_032, 439_070, 261_441, 252_340],
+        [132_052, 683_477, 800_300, 571_637],
+        [899_152, 81_071, 74_212, 621_389],
+        [662_844, 48_703, 339_535, 529_759],
+        [89_839, 591_643, 685_910, 153_985],
+    ];
+
+    #[test]
+    fn a_session_of_a_model_without_a_dated_price_keeps_its_exact_cost() {
+        let rows: Vec<ScanRow> = AWKWARD_HOURS
+            .iter()
+            .enumerate()
+            .map(|(index, tokens)| hour_row(CHANGE + index as i64 * HOUR, *tokens))
+            .collect();
+        let refs: Vec<&ScanRow> = rows.iter().collect();
+        let mut totals = [0u64; 4];
+        for tokens in AWKWARD_HOURS {
+            for (total, value) in totals.iter_mut().zip(tokens) {
+                *total += value;
+            }
+        }
+        let session = ScanRow {
+            first: Some(CHANGE),
+            last: Some(CHANGE + 9 * HOUR + 60_000),
+            hour: None,
+            tokens: totals,
+            ..changed_hour(CHANGE)
+        };
+        let price = Price::one(Rates {
+            input: 3.0,
+            output: 15.0,
+            cache_creation: 3.75,
+            cache_read: 0.3,
+        });
+        let pricing = Counted {
+            calls: std::cell::Cell::new(0),
+            price,
+        };
+        let worker = worker_from_rows(&refs, &[&session], "ubuntu", CHANGE + 30 * HOUR, &pricing);
+        let cost = worker["session"][0]["modelBreakdowns"][0]["cost"]
+            .as_f64()
+            .expect("a cost");
+        let exact = (totals[0] as f64 / 1_000_000.0) * 3.0
+            + (totals[1] as f64 / 1_000_000.0) * 15.0
+            + (totals[2] as f64 / 1_000_000.0) * 0.3
+            + (totals[3] as f64 / 1_000_000.0) * 3.75;
+        assert_eq!(cost, exact);
+    }
+
+    #[test]
+    fn a_message_is_filed_at_its_own_hour_and_not_at_the_latest_one() {
+        let messages: Vec<ScanMessage> = [CHANGE - 2 * HOUR, CHANGE + 2 * HOUR]
+            .iter()
+            .enumerate()
+            .map(|(index, at)| ScanMessage {
+                kind: Arc::from("agy"),
+                file: Arc::from("a".repeat(64)),
+                key: Arc::from(format!("{index:016x}")),
+                at: Some(*at),
+                session: Some(Arc::from("0123456789abcdef")),
+                model: Arc::from("a-model-whose-price-changed"),
+                provider: Some(Arc::from("google")),
+                tokens: [1_000_000, 0, 0, 0],
+                cost: 0.0,
+            })
+            .collect();
+        let refs: Vec<&ScanMessage> = messages.iter().collect();
+        let pricing = StepChange { from: CHANGE };
+        let (filled, _) = report_messages(&refs, CHANGE + 30 * HOUR, &pricing);
+        let costs: Vec<f64> = filled
+            .iter()
+            .map(|message| message["costUsd"].as_f64().expect("a cost"))
+            .collect();
+        assert_eq!(costs, vec![1.0, 2.0], "each message keeps the price of its hour");
+    }
+
+    #[test]
+    fn one_lookup_prices_every_message_of_a_model_and_route() {
+        let messages: Vec<ScanMessage> = (0..200)
+            .map(|index| ScanMessage {
+                kind: Arc::from("agy"),
+                file: Arc::from("a".repeat(64)),
+                key: Arc::from(format!("{index:016x}")),
+                at: Some(CHANGE - HOUR + index * 60_000),
+                session: Some(Arc::from("0123456789abcdef")),
+                model: Arc::from("a-model-whose-price-changed"),
+                provider: Some(Arc::from("google")),
+                tokens: [1_000, 2_000, 0, 3_000],
+                cost: 0.0,
+            })
+            .collect();
+        let refs: Vec<&ScanMessage> = messages.iter().collect();
+        let pricing = Counted {
+            calls: std::cell::Cell::new(0),
+            price: Price::new(rates(1.0, 0.0), vec![(CHANGE, rates(2.0, 0.0))]),
+        };
+        let (filled, _) = report_messages(&refs, CHANGE + 30 * HOUR, &pricing);
+        assert_eq!(filled.len(), 200);
+        assert_eq!(pricing.calls.get(), 1);
+    }
+
+    #[test]
+    fn a_session_that_lies_on_one_side_of_a_change_is_exact() {
+        let rows = [changed_hour(CHANGE - 3 * HOUR), changed_hour(CHANGE - HOUR)];
+        let refs: Vec<&ScanRow> = rows.iter().collect();
+        let session = ScanRow {
+            first: Some(CHANGE - 3 * HOUR),
+            last: Some(CHANGE - 60_000),
+            hour: None,
+            tokens: [2_000_000, 0, 0, 0],
+            ..changed_hour(CHANGE - HOUR)
+        };
+        let worker = worker_from_rows(
+            &refs,
+            &[&session],
+            "ubuntu",
+            CHANGE + 30 * HOUR,
+            &StepChange { from: CHANGE },
+        );
+        let breakdown = &worker["session"][0]["modelBreakdowns"][0];
+        assert_eq!(breakdown["inputTokens"], 2_000_000);
+        assert_eq!(breakdown["cost"], 2.0);
+    }
+
+    #[test]
+    fn a_session_without_hourly_rows_is_priced_at_its_first_moment() {
+        let session = ScanRow {
+            first: Some(CHANGE - HOUR),
+            last: Some(CHANGE + 60_000),
+            hour: None,
+            ..changed_hour(CHANGE)
+        };
+        let worker = worker_from_rows(
+            &[],
+            &[&session],
+            "ubuntu",
+            CHANGE + 30 * HOUR,
+            &StepChange { from: CHANGE },
+        );
+        let breakdown = &worker["session"][0]["modelBreakdowns"][0];
+        assert_eq!(breakdown["cost"], 1.0);
     }
 
     #[test]
@@ -782,11 +1274,49 @@ mod tests {
         let unknown = row("unknown", "unknown", 5.0);
         let non_finite = row("non-finite", "stamped", f64::INFINITY);
         let zero = row("stamped-zero", "stamped", 0.0);
-        let sessions = sessions_from_rows(&[&unknown, &non_finite, &zero], &FixedPricing);
+        let sessions = sessions_from_rows(&[], &[&unknown, &non_finite, &zero], &FixedPricing);
         let costs: Vec<_> = sessions
             .iter()
             .map(|session| session["modelBreakdowns"][0]["cost"].clone())
             .collect();
         assert_eq!(costs, [json!(2.0), json!(2.0), json!(0.0)]);
+    }
+
+    mod sessions_over_a_change {
+        use super::*;
+
+        const DAY: i64 = 24 * HOUR;
+
+        fn session_cost(hours: &[i64], first: i64, last: i64) -> serde_json::Value {
+            let rows: Vec<ScanRow> = hours.iter().map(|at| changed_hour(*at)).collect();
+            let refs: Vec<&ScanRow> = rows.iter().collect();
+            let session = ScanRow {
+                first: Some(first),
+                last: Some(last),
+                hour: None,
+                tokens: [2_000_000, 0, 0, 0],
+                ..changed_hour(last)
+            };
+            let worker = worker_from_rows(
+                &refs,
+                &[&session],
+                "ubuntu",
+                last + 60_000,
+                &StepChange { from: CHANGE },
+            );
+            worker["session"][0]["modelBreakdowns"][0]["cost"].clone()
+        }
+
+        #[test]
+        fn a_session_older_than_its_hours_keeps_the_old_price_for_its_old_tokens() {
+            let (old, new) = (CHANGE - DAY, CHANGE + 40 * DAY);
+            assert_eq!(session_cost(&[new], old, new + 60_000), 3.0);
+        }
+
+        #[test]
+        fn a_session_with_all_its_hours_costs_both_prices() {
+            let (old, new) = (CHANGE - DAY, CHANGE + 20 * DAY);
+            assert_eq!(session_cost(&[old, new], old, new + 60_000), 3.0);
+        }
     }
 }

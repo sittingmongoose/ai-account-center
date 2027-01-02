@@ -53,6 +53,7 @@ type Step = {
   if?: string;
   'continue-on-error'?: boolean;
   'working-directory'?: string;
+  'timeout-minutes'?: number;
   with?: Record<string, unknown>;
   env?: Record<string, string>;
 };
@@ -274,9 +275,17 @@ const workflow = Bun.YAML.parse(source) as Workflow;
 const jobs = workflow.jobs;
 const sourceJobs = Object.entries(jobs).filter(([name]) => name !== 'ci-gate');
 const preLandJob = 'mac-tests';
-const appUpdates = [
+const macLimited = [
+  'cargo test --locked -p aac-agent --lib --no-fail-fast -- signin_session failover::table_tests',
+  'cargo test --locked -p aac-agent --test signin_cancel --test antigravity_verb --no-fail-fast',
+  'cargo test --locked -p aac-http --lib --no-fail-fast -- lifecycle_jobs signin_callbacks',
+  'cargo test --locked -p aac-files --lib profile_writes:: --no-fail-fast',
+  'cargo test --locked -p aac-http --test it --no-fail-fast -- config_settings_routes',
   'cargo test --locked -p aac-agent --lib apps:: --no-fail-fast',
   'cargo test --locked -p aac-agent --test apps_update --features parity-fixtures --no-fail-fast',
+  'cargo test --locked --manifest-path native/aac-usage/Cargo.toml --no-fail-fast',
+  'cargo clippy --locked -p aac-http --all-targets -- -D warnings',
+  'cargo clippy --locked --manifest-path native/aac-usage/Cargo.toml --all-targets -- -D warnings',
 ];
 const everyEventJobs = sourceJobs.filter(([name]) => name !== preLandJob);
 
@@ -1347,20 +1356,37 @@ describe('push ci workflow coverage', () => {
     expect(commandsOf(windows)).toContain('cargo test --locked -p aac-files');
   });
 
-  test('the sign-in and app update tests run on a Mac and gate the result', () => {
+  test('the sign-in, app update and scanner tests run on a Mac and gate the result', () => {
     const mac = jobs['mac-tests'];
     expect(mac['runs-on']).toBe('macos-latest');
     expect(jobs['ci-gate'].needs).toContain('mac-tests');
-    expect(commandsOf(mac).split('\n').map((line) => line.trim()).filter(Boolean)).toEqual([
-      'cargo test --locked -p aac-agent --lib signin_session --no-fail-fast',
-      'cargo test --locked -p aac-agent --test signin_cancel --test antigravity_verb --no-fail-fast',
-      'cargo test --locked -p aac-http --lib --no-fail-fast -- lifecycle_jobs signin_callbacks',
-      'cargo test --locked -p aac-http --test it --no-fail-fast -- config_settings_routes',
-      ...appUpdates,
-      'cargo test --locked --manifest-path native/aac-usage/Cargo.toml --no-fail-fast',
-      'cargo clippy --locked -p aac-http --all-targets -- -D warnings',
-      'cargo clippy --locked --manifest-path native/aac-usage/Cargo.toml --all-targets -- -D warnings',
-    ]);
+    expect(commandsOf(mac).split('\n').map((line) => line.trim()).filter(Boolean)).toEqual(
+      macLimited,
+    );
+  });
+
+  test('every step of the Mac job ends by a limit of its own, and the job can give each one its own', () => {
+    const mac = jobs['mac-tests'];
+    const jobLimit = mac['timeout-minutes'] ?? 0;
+    expect(jobLimit).toBeGreaterThan(0);
+    let asked = 0;
+    for (const candidate of mac.steps) {
+      if (!candidate.run) continue;
+      const limit = candidate['timeout-minutes'] ?? 0;
+      expect(limit, candidate.name).toBeGreaterThan(0);
+      expect(limit, candidate.name).toBeLessThanOrEqual(jobLimit);
+      asked += limit;
+    }
+    expect(asked, 'the job limit can meet every step at once').toBeLessThanOrEqual(jobLimit);
+    expect(commandsOf(mac)).not.toContain('test-limit.py');
+  });
+
+  test('a Mac step that ends at its limit leaves the steps after it to run', () => {
+    const steps = jobs['mac-tests'].steps.filter((candidate) => candidate.run);
+    expect(steps.length).toBeGreaterThan(1);
+    for (const candidate of steps.slice(1)) {
+      expect(candidate.if, candidate.name).toBe('${{ !cancelled() }}');
+    }
   });
 
   test('the Mac job runs in the land check and its rehearsal, never on main or a pull request', () => {
@@ -1763,16 +1789,7 @@ describe('the commands each job runs', () => {
       `${scanner} --no-fail-fast --test agy_paging`,
       `${scanner} --no-fail-fast --lib "\${tests[@]}"`,
     ],
-    'mac-tests': [
-      'cargo test --locked -p aac-agent --lib signin_session --no-fail-fast',
-      'cargo test --locked -p aac-agent --test signin_cancel --test antigravity_verb --no-fail-fast',
-      'cargo test --locked -p aac-http --lib --no-fail-fast -- lifecycle_jobs signin_callbacks',
-      'cargo test --locked -p aac-http --test it --no-fail-fast -- config_settings_routes',
-      ...appUpdates,
-      `${scanner} --no-fail-fast`,
-      'cargo clippy --locked -p aac-http --all-targets -- -D warnings',
-      `cargo clippy --locked --manifest-path native/aac-usage/Cargo.toml --all-targets -- -D warnings`,
-    ],
+    'mac-tests': macLimited,
   };
 
   test('every job runs exactly its commands, on every computer it uses', () => {
@@ -1862,7 +1879,7 @@ describe('the commands each job runs', () => {
       'windows-tray-checks': 30,
       'windows-agent-tests': 45,
       'windows-native-tests': 45,
-      'mac-tests': 45,
+      'mac-tests': 55,
       'ci-gate': 5,
     });
   });

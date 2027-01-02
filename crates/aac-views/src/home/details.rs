@@ -5,7 +5,7 @@
 //! sentences and label/value pairs the Details panel draws. The clock and the zone are the injected ones [`Ctx`]
 //! carries, so every group is testable off the browser. The view composer that draws them is PORT row 32.
 
-use super::windows::{Win, clears_text, status_word};
+use super::windows::{Win, clears_text, clears_text_by, status_word};
 use super::{Acc, Ctx};
 use crate::js::*;
 use serde_json::{Map, Value};
@@ -58,7 +58,7 @@ fn claude_grant(key: &str) -> Option<&'static str> {
     (!number.is_empty() && number.bytes().all(|b| b.is_ascii_digit())).then_some(state)
 }
 
-fn codex_banked(key: &str) -> bool {
+fn banked_key(key: &str) -> bool {
     let chars: Vec<char> = key.chars().collect();
     ci_at(&chars, 0, "banked")
         && (ci_at(&chars, 6, "resets")
@@ -70,10 +70,11 @@ fn zai_pack(key: &str) -> Option<&str> {
     aac_num::zai_windows::reset_pack_kind(key).map(aac_num::zai_windows::ResetPackKind::short)
 }
 
-/// reset-rows.mjs `resetsMode`.
-pub fn resets_mode(provider: &str) -> &'static str {
+/// reset-rows.mjs `resetsMode`. AAC claims an Antigravity reset only with a login of its own.
+pub fn resets_mode(provider: &str, own_login: bool) -> &'static str {
     match provider {
         "claude" | "codex" => "claim",
+        "antigravity" if own_login => "claim",
         "zai" => "zai",
         "qwen" => "qwen",
         _ => "",
@@ -85,7 +86,7 @@ pub fn is_reset_window(account: Acc, w: &Win) -> bool {
     let key = w.key().unwrap_or("");
     match text(account.get("provider")) {
         "claude" => key == "reset_credits_available" || claude_grant(key).is_some(),
-        "codex" => codex_banked(key),
+        "codex" | "antigravity" => banked_key(key),
         "zai" => zai_pack(key).is_some(),
         _ => false,
     }
@@ -109,13 +110,59 @@ fn expires(v: Option<&Value>) -> R<Option<f64>> {
 }
 
 fn refill_words(w: &Win) -> R<String> {
-    let words = clears_text(w)?;
-    let words = words.strip_prefix("refills ").unwrap_or(&words);
+    finish_refill_words(&clears_text(w)?)
+}
+
+/// The same words for a reset, with each bucket named by the limit this account carries under
+/// that key; a bucket the account does not carry keeps Google's words.
+fn refill_words_by_key(w: &Win, windows: &[Win]) -> R<String> {
+    let words = clears_text_by(w, |id| {
+        windows
+            .iter()
+            .find(|other| other.key() == Some(id))
+            .map(|other| text(other.get("label")).to_owned())
+            .filter(|label| !label.is_empty())
+    })?;
+    finish_refill_words(&words)
+}
+
+fn finish_refill_words(words: &str) -> R<String> {
+    let words = words.strip_prefix("refills ").unwrap_or(words);
     if words.is_empty() {
         return Ok(String::new());
     }
     let joined = words.split(" + ").collect::<Vec<_>>().join(", ");
     title_word(&joined)
+}
+
+fn banked_words(provider: &str) -> &'static str {
+    match provider {
+        "codex" => "Eligible Codex usage windows",
+        "antigravity" => "Eligible Antigravity usage windows",
+        _ => "",
+    }
+}
+
+/// What one Antigravity reset refills: its buckets by the names of the limits that carry them.
+fn antigravity_refills(w: &Win, windows: &[Win]) -> R<String> {
+    let granted = refill_words_by_key(w, windows)?;
+    Ok(if granted.is_empty() {
+        banked_words("antigravity").into()
+    } else {
+        granted
+    })
+}
+
+/// The same words for a reset and the limits of one fresh list, before they are an account's row.
+pub fn banked_refills(buckets: &Value, limits: &[Value]) -> R<String> {
+    let mut reset = serde_json::Map::new();
+    reset.insert("clears".into(), buckets.clone());
+    let limits: Vec<Win> = limits
+        .iter()
+        .filter_map(Value::as_object)
+        .map(super::windows::stand_in)
+        .collect();
+    antigravity_refills(&super::windows::stand_in(&reset), &limits)
 }
 
 /// reset-rows.mjs `resetRowsOf`: one row per reset the reading lists, `windows` being the account's visible ones.
@@ -155,17 +202,30 @@ pub fn reset_rows_of(account: Acc, windows: &[Win]) -> R<Vec<ResetRow>> {
                 sampled_at_ms,
                 sampled: String::new(),
             });
-        } else if provider == "codex" && codex_banked(key) {
+        } else if matches!(provider, "codex" | "antigravity") && banked_key(key) {
             let Some(left) = count(w.get("remaining")) else {
                 continue;
             };
             if left == 0 {
                 continue;
             }
+            let refills = if provider == "antigravity" {
+                antigravity_refills(w, windows)?
+            } else {
+                Some(refill_words(w)?)
+                    .filter(|granted| !granted.is_empty())
+                    .unwrap_or_else(|| banked_words(provider).into())
+            };
             rows.push(ResetRow {
                 key: format!("{id}|{key}"),
-                refills: "Eligible Codex usage windows".into(),
-                state: "ready".into(),
+                refills,
+                state: if provider == "antigravity"
+                    && w.get("claimable") != Some(&Value::Bool(true))
+                {
+                    "saved".into()
+                } else {
+                    "ready".into()
+                },
                 left,
                 count: left,
                 expires_at_ms: expires(w.get("expiresAt"))?,
@@ -831,11 +891,11 @@ mod tests {
 
     #[test]
     fn resets_work_differently_per_provider() {
-        assert_eq!(resets_mode("claude"), "claim");
-        assert_eq!(resets_mode("codex"), "claim");
-        assert_eq!(resets_mode("zai"), "zai");
-        assert_eq!(resets_mode("qwen"), "qwen");
-        assert_eq!(resets_mode("cursor"), "");
+        assert_eq!(resets_mode("claude", false), "claim");
+        assert_eq!(resets_mode("codex", false), "claim");
+        assert_eq!(resets_mode("zai", false), "zai");
+        assert_eq!(resets_mode("qwen", false), "qwen");
+        assert_eq!(resets_mode("cursor", false), "");
     }
 
     #[test]
@@ -980,6 +1040,56 @@ mod tests {
             acc(&json!({"id":"z","provider":"zai"})),
             &wins(&json!({"windows":[{"key":"5h"}]}))[0]
         ));
+    }
+
+    #[test]
+    fn antigravity_banked_resets_are_read_as_rows_with_their_own_refill_words() {
+        let account = json!({"id":"antigravity:b","provider":"antigravity","windows":[
+          {"key":"banked_resets","kind":"balance","remaining":2,"unit":"resets","claimable":true,
+           "clears":["weekly"],"expiresAt":"2026-11-16T14:47:00Z","sampledAt":"2026-11-09T14:47:00Z"},
+          {"key":"banked_resets_2","kind":"balance","remaining":1,"unit":"resets",
+           "reason":"usage-below-threshold"},
+          {"key":"gemini-5h","kind":"rate_limit","usedPercent":12.0}
+        ]});
+        let rows = reset_rows_of(acc(&account), &wins(&account)).expect("rows");
+        assert_eq!(rows.len(), 2, "{rows:?}");
+        assert_eq!(
+            (
+                rows[0].state.as_str(),
+                rows[0].left,
+                rows[0].refills.as_str()
+            ),
+            ("ready", 2, "Weekly")
+        );
+        assert_eq!(rows[0].expires_at_ms, Some(1_794_840_420_000.0));
+        assert_eq!(
+            (
+                rows[1].state.as_str(),
+                rows[1].refills.as_str(),
+                rows[1].expires_at_ms
+            ),
+            ("saved", "Eligible Antigravity usage windows", None)
+        );
+        assert!(is_reset_window(acc(&account), &wins(&account)[0]));
+        assert!(
+            !is_reset_window(acc(&account), &wins(&account)[2]),
+            "a meter is not a reset"
+        );
+    }
+
+    #[test]
+    fn an_antigravity_reset_names_the_limits_this_account_carries() {
+        let account = json!({"id":"antigravity:c","provider":"antigravity","windows":[
+          {"key":"banked_resets","kind":"balance","remaining":2,"unit":"resets","claimable":true,
+           "clears":["gemini-weekly","3p-5h"]},
+          {"key":"gemini-weekly","label":"Gemini Models · Weekly","kind":"rate_limit","usedPercent":32.0}
+        ]});
+        let rows = reset_rows_of(acc(&account), &wins(&account)).expect("rows");
+        assert_eq!(
+            rows[0].refills, "Gemini Models · Weekly, 3p 5h",
+            "the refill words are not this account's own names: {}",
+            rows[0].refills
+        );
     }
 
     #[test]

@@ -28,7 +28,7 @@ or null, so any signed-in session can Check again after a reload). Inventory als
 `canonicalAccountKey`: saved profile aliases for the same provider account and organization share
 pending discovery, history and the UI's spend lock. Check again still requires evidence matching
 the attempt's original profile, host and source binding to confirm settlement; another alias's
-evidence leaves it unconfirmed. A confirmed claim or check answers `windows`:
+evidence leaves it unconfirmed. Antigravity is the exception: there the account decides, as described below. A confirmed claim or check answers `windows`:
 each verified window's id and used percent from the verification read (empty unless confirmed; for Codex, only
 the windows whose used percent fell). A confirmed Claude full or Fable reset reports any refill without a comparable
 before and after reading in `unobservedWindows`. Prepare also answers `usage`: the id and used percent of each window the
@@ -69,6 +69,49 @@ Missing spent grants remain unconfirmed rather than inferring a zero count when
 no provider success is recorded (`reset.rs:1246-1247`). A Codex credit OpenAI
 itself answered `reset` or `alreadyRedeemed` for, gone from a newer same-identity
 read, settles as `claimed` (`reset.rs:1241-1248`; commit `f6ac26442`).
+
+### Antigravity
+
+Google's banked resets are read and claimed only through `agy`'s own local server, on the computer that
+holds the account's AAC sign-in. AAC never calls Google itself. Only an account signed in through AAC can
+use a reset; one that is read through another program's login has no login AAC could claim with.
+
+- **The entry** carries Google's own name, the limits it refills by the names the account's meters use, the
+  count and the expiry. When Google says it can't be used, the row says why: usage is still too low, only the
+  plan's manager can use it, or Google gives no reason.
+- **Reads.** The list is read at most once an hour for the account's card. Opening Details, prepare, claim and
+  Check again each read it live, every time from a server started for that one read, because a running
+  server repeats its first answer. Opening Details again within 30 seconds uses the read just made; nothing is
+  ever decided from it. The card takes over the newest list from these reads.
+- **One server at a time.** A read and a claim on one computer wait for each other for up to 8 seconds, then
+  answer that another one is running. Nothing is sent in that case.
+- **One claim.** The dashboard checks the saved login again just before the send and marks the attempt in
+  the ledger; a marked attempt is never sent a second time. The agent then reads the list and sends only
+  when the entry still has the confirmed count and expiry and is claimable. The request carries the attempt key
+  as its one request id. No answer is ever tried again.
+- **A computer that sleeps** between the agent's last look and the send can't send late. The agent notes the wall
+  clock when the request arrives and looks again directly before the send. Past the request's own time limit, or
+  when the clock went back, it sends nothing.
+- **Refusals** by Google or by AAC's own checks spend nothing and close the attempt.
+- **Never sent.** An attempt without its mark in the ledger never went out. The next check closes it as `not-sent`,
+  whatever the count shows.
+- **Whose read counts.** The claim locks the account, so any later read of that same account settles it, also under
+  another profile name after the account was removed and signed in again. A read of another account never does.
+- **How a claim ends.** Google's answer proves nothing by itself. A new server's read decides, and it counts only
+  when it began after the send, by the ledger's own order of reads. Until then the attempt is
+  `claimed-unconfirmed`, also after a restart of the dashboard, and blocks every other claim on that account.
+  Check again reads once more.
+
+| The exact entry in that read | Google accepted the claim | The answer was lost |
+| --- | --- | --- |
+| One less | `claimed` | `claimed` |
+| Two or more less | `claimed` | From three minutes: `already-used` |
+| The same count or more | From three minutes: `claimed`, with the count Google still shows | From three minutes: `not-applied`, with the count Google shows |
+| Gone | `claimed` | Two separate reads from three minutes on: `already-used`, or `no-credit` when it was first missed after its expiry |
+
+The three minutes run from the send on the dashboard's clock. When that clock went back since, they run from the
+first check after it. `already-used` and `no-credit` carry `answerLost`: this click or someone else used the reset, or
+nobody can tell. `stillLeft` is the count Google showed. An unreadable or failed read counts for nothing.
 
 ### Lost-answer recovery limits
 

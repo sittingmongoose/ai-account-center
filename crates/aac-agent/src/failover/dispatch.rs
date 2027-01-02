@@ -636,6 +636,27 @@ fn login_presence_uses_fixed_locations_and_the_recorded_change_date() {
     assert!(omp.get("endsAt").is_none(), "{omp}");
 }
 
+fn sorted_selectors(field: &Value) -> Option<Value> {
+    let listed = field.as_array()?;
+    let valid: BTreeSet<&str> = listed
+        .iter()
+        .filter_map(Value::as_str)
+        .filter(|s| {
+            *s == "*"
+                || matches(r"\A[A-Za-z0-9][A-Za-z0-9_.@-]{0,62}:\*\z", s)
+                || matches(r"\A[A-Za-z0-9][A-Za-z0-9:_.@-]{0,159}\z", s)
+        })
+        .collect();
+    if valid.is_empty() {
+        return None;
+    }
+    Some(if valid.len() > 128 {
+        json!(["*"])
+    } else {
+        json!(valid)
+    })
+}
+
 fn unread(raw: &Value, selectors: &Value, platform: &str) -> bool {
     raw["failed"] == true
         || raw["incompleteSelectors"]
@@ -775,6 +796,66 @@ pub(crate) async fn execute(request: &Value, adapter: &mut impl Adapter, now: i6
         if !logins.is_empty() {
             out["logins"] = json!(logins);
         }
+        if provider == "codex"
+            && let Some(homes) = before["homes"].as_array().filter(|list| list.len() <= 256)
+        {
+            let mut valid = vec![];
+            for home in homes {
+                if !digest(&home["key"]) || !digest(&home["locator"]) {
+                    continue;
+                }
+                let Some(kind) = home["kind"]
+                    .as_str()
+                    .filter(|kind| matches!(*kind, "terminal" | "t3"))
+                else {
+                    continue;
+                };
+                let Some(offers) = home["offers"].as_array().filter(|list| list.len() <= 8) else {
+                    continue;
+                };
+                let offers: Vec<Value> = offers
+                    .iter()
+                    .filter_map(|offer| {
+                        if !digest(&offer["identity"]) {
+                            return None;
+                        }
+                        let needs_sign_in = offer["needsSignIn"].as_bool()?;
+                        let proof = offer["proof"]
+                            .as_str()
+                            .filter(|proof| matches!(*proof, "login" | "memory"))?;
+                        Some(json!({
+                            "identity": offer["identity"],
+                            "needsSignIn": needs_sign_in,
+                            "proof": proof,
+                        }))
+                    })
+                    .collect();
+                valid.push(json!({
+                    "key": home["key"],
+                    "kind": kind,
+                    "locator": home["locator"],
+                    "offers": offers,
+                }));
+            }
+            if !valid.is_empty() {
+                out["homes"] = json!(valid);
+            }
+        }
+        if provider == "codex"
+            && let Some(unreadable) = before["unreadable"]
+                .as_array()
+                .filter(|list| list.len() <= 256)
+        {
+            let mut valid: Vec<Value> = Vec::new();
+            for key in unreadable.iter().filter(|key| digest(key)) {
+                if !valid.contains(key) {
+                    valid.push(key.clone());
+                }
+            }
+            if !valid.is_empty() {
+                out["unreadable"] = json!(valid);
+            }
+        }
         if provider == "claude"
             && let Some(statuses) = before["signInNeededSelectors"]
                 .as_array()
@@ -796,22 +877,9 @@ pub(crate) async fn execute(request: &Value, adapter: &mut impl Adapter, now: i6
                 out["signInNeededSelectors"] = json!(valid);
             }
         }
-        if let Some(incomplete) = before["incompleteSelectors"].as_array() {
-            let valid: BTreeSet<_> = incomplete
-                .iter()
-                .filter_map(Value::as_str)
-                .filter(|s| {
-                    *s == "*"
-                        || matches(r"\A[A-Za-z0-9][A-Za-z0-9_.@-]{0,62}:\*\z", s)
-                        || matches(r"\A[A-Za-z0-9][A-Za-z0-9:_.@-]{0,159}\z", s)
-                })
-                .collect();
-            if !valid.is_empty() {
-                out["incompleteSelectors"] = if valid.len() > 128 {
-                    json!(["*"])
-                } else {
-                    json!(valid)
-                };
+        for field in ["incompleteSelectors", "unconfirmedSelectors"] {
+            if let Some(listed) = sorted_selectors(&before[field]) {
+                out[field] = listed;
             }
         }
         if before["failed"] == true {
@@ -952,6 +1020,82 @@ mod race_tests {
             execute(&request(), &mut f, 0).await["failureCode"],
             "team_mismatch"
         );
+    }
+    #[tokio::test]
+    async fn the_inventory_answer_carries_the_homes_the_adapter_listed() {
+        let home = json!({
+            "key": "d".repeat(64),
+            "kind": "terminal",
+            "locator": "e".repeat(64),
+            "offers": [{"identity": "b".repeat(64), "needsSignIn": true, "proof": "login"}],
+        });
+        let mut f = fake(Ok(Value::Null));
+        f.inventories = [Ok(json!({
+            "candidates": [private()],
+            "homes": [
+                home.clone(),
+                json!({"key":"not-a-digest","kind":"terminal","locator":"e".repeat(64),"offers":[]}),
+                json!({"key":"f".repeat(64),"kind":"elsewhere","locator":"e".repeat(64),"offers":[]}),
+            ],
+        }))]
+        .into();
+        let request = json!({
+            "version":1,
+            "action":"inventory",
+            "provider":"codex",
+            "homeDir":"/synthetic-home",
+            "ccsDir":"/synthetic-ccs",
+        });
+
+        let out = execute(&request, &mut f, 0).await;
+
+        assert_eq!(out["homes"], json!([home]));
+    }
+    #[tokio::test]
+    async fn an_offer_without_its_proof_is_not_carried() {
+        let mut f = fake(Ok(Value::Null));
+        f.inventories = [Ok(json!({
+            "candidates": [private()],
+            "homes": [{
+                "key": "d".repeat(64),
+                "kind": "terminal",
+                "locator": "e".repeat(64),
+                "offers": [{"identity": "b".repeat(64), "needsSignIn": true}],
+            }],
+        }))]
+        .into();
+        let request = json!({
+            "version":1,
+            "action":"inventory",
+            "provider":"codex",
+            "homeDir":"/synthetic-home",
+            "ccsDir":"/synthetic-ccs",
+        });
+
+        let out = execute(&request, &mut f, 0).await;
+
+        assert_eq!(out["homes"][0]["offers"], json!([]));
+    }
+
+    #[tokio::test]
+    async fn the_inventory_answer_carries_the_unreadable_home_keys() {
+        let mut f = fake(Ok(Value::Null));
+        f.inventories = [Ok(json!({
+            "candidates": [private()],
+            "unreadable": ["d".repeat(64), "not-a-digest", "d".repeat(64)],
+        }))]
+        .into();
+        let request = json!({
+            "version":1,
+            "action":"inventory",
+            "provider":"codex",
+            "homeDir":"/synthetic-home",
+            "ccsDir":"/synthetic-ccs",
+        });
+
+        let out = execute(&request, &mut f, 0).await;
+
+        assert_eq!(out["unreadable"], json!(["d".repeat(64)]));
     }
     #[tokio::test]
     async fn unread_store_is_not_removed() {

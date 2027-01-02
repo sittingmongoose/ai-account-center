@@ -19,6 +19,7 @@ pub mod read_scoreboard;
 pub mod read_status;
 pub mod report_scan;
 pub mod reset;
+pub mod reset_agy;
 pub mod reset_claude_source;
 pub mod reset_inventory;
 pub mod reset_rules;

@@ -50,6 +50,7 @@ pub(super) enum Failure {
     Registry,
     Write,
     KeyStore,
+    Stopped(aac_core::Cause),
     Duplicate,
     Rejected,
     RollbackPending,
@@ -58,6 +59,13 @@ pub(super) enum Failure {
 }
 
 impl Failure {
+    pub(super) fn cause(self) -> Option<aac_core::Cause> {
+        match self {
+            Failure::Stopped(cause) => Some(cause),
+            _ => None,
+        }
+    }
+
     fn reply(self) -> Reply {
         use Failure::*;
         match self {
@@ -85,7 +93,7 @@ impl Failure {
                 "Account list could not be read safely.",
             ),
             Write => error(500, "write_failed", "The change could not be saved safely."),
-            KeyStore => error(
+            KeyStore | Stopped(_) => error(
                 500,
                 "key_store_unavailable",
                 "The key could not be stored safely.",
@@ -390,16 +398,20 @@ impl KeyStore<'_> {
         )
     }
 
-    fn local_writer(&self, id: &str) -> Result<OwnedStore, Failure> {
-        self.native
-            .owners
-            .claim(
-                registry::rows().map_err(|_| Failure::KeyStore)?,
-                "account-keys",
-                self.native.agents.root(),
-                Some(&format!("{}-{id}.json", self.source.provider)),
-            )
-            .map_err(|_| Failure::KeyStore)
+    async fn local_writer(&self, id: &str) -> Result<OwnedStore, Failure> {
+        let owners = self.native.owners.clone();
+        let root = self.native.agents.root().to_owned();
+        let provider = self.source.provider.clone();
+        let name = format!("{}-{id}.json", provider);
+        tokio::task::spawn_blocking(move || {
+            let rows = registry::rows().map_err(|_| Failure::KeyStore)?;
+            aac_files::wait_while_busy(aac_files::BUSY_WAIT, || {
+                owners.claim(rows, "account-keys", &root, Some(name.as_str()))
+            })
+            .map_err(|error| Failure::Stopped(error.cause))
+        })
+        .await
+        .map_err(|_| Failure::KeyStore)?
     }
 
     fn duplicate(&self, secret: &str, exclude: Option<&str>) -> Result<bool, Failure> {
@@ -454,7 +466,8 @@ impl KeyStore<'_> {
             let mut bytes = record.to_string().into_bytes();
             bytes.push(b'\n');
             return self
-                .local_writer(id)?
+                .local_writer(id)
+                .await?
                 .replace_settings(&bytes)
                 .map_err(|_| Failure::KeyStore);
         }
@@ -472,9 +485,10 @@ impl KeyStore<'_> {
     pub(super) async fn delete(&self, id: &str) -> Result<(), Failure> {
         if self.source.ssh_host.is_none() {
             return self
-                .local_writer(id)?
+                .local_writer(id)
+                .await?
                 .remove_settings()
-                .map_err(|_| Failure::KeyStore);
+                .map_err(|failure| Failure::Stopped(failure.cause));
         }
         self.remote("delete", id, None).await.map(|_| ())
     }
@@ -882,11 +896,14 @@ mod tests {
             native: &native,
             source,
         };
-        let lease = store.local_writer(key_id(source).unwrap()).unwrap();
-        assert!(matches!(
-            store.local_writer("deadbeef"),
-            Err(Failure::KeyStore)
-        ));
+        let lease = store.local_writer(key_id(source).unwrap()).await.unwrap();
+        assert!(
+            matches!(
+                store.local_writer("deadbeef").await,
+                Err(Failure::Stopped(_))
+            ),
+            "a claim that fails carries what stopped it"
+        );
         drop(lease);
         let files = std::fs::read_dir(root.join("account-usage/keys"))
             .unwrap()
@@ -1050,6 +1067,15 @@ mod tests {
                 .unwrap()
                 .iter()
                 .any(|e| e.id == "opencode-go:acct:dddddddd" && e.discovered_key.is_none())
+        );
+    }
+
+    #[test]
+    fn r3_only_a_failure_that_knows_its_cause_names_one() {
+        assert_eq!(Failure::KeyStore.cause(), None);
+        assert_eq!(
+            Failure::Stopped(aac_core::Cause::Busy).cause(),
+            Some(aac_core::Cause::Busy)
         );
     }
 }

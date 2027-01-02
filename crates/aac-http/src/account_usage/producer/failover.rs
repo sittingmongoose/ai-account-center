@@ -26,8 +26,8 @@ impl FailoverDeps for Effects {
     ) -> Pin<Box<dyn Future<Output = Result<Value, ()>> + Send + 'a>> {
         Box::pin(async move {
             let verb = match request.get("action").and_then(Value::as_str) {
-                Some("inventory") => "failover-inventory",
-                Some("collect") => "failover-collect",
+                Some("inventory") => &crate::collection::INVENTORY,
+                Some("collect") => &crate::collection::COLLECT,
                 _ => return Err(()),
             };
             self.collection
@@ -135,13 +135,8 @@ pub(super) fn claude_target(root: &Path, profile: &Value) -> Option<UsageFailove
     })
 }
 
-pub(super) fn additional_target(
-    root: &Path,
-    source: &crate::account_usage::sources::Source,
-    legacy: bool,
-) -> UsageFailoverTarget {
-    let (host, _) = source_host(&source.platform, source.ssh_host.as_deref());
-    let selector = match &source.credential {
+pub(super) fn selector_of(credential: &crate::account_usage::sources::Credential) -> String {
+    match credential {
         crate::account_usage::sources::Credential::Discover => "discover".to_owned(),
         crate::account_usage::sources::Credential::AacKey { key_id, .. } => {
             format!("aac-key:{key_id}")
@@ -155,7 +150,16 @@ pub(super) fn additional_target(
         crate::account_usage::sources::Credential::AntigravityProfile { profile_id, .. } => {
             format!("antigravity-profile:{profile_id}")
         }
-    };
+    }
+}
+
+pub(super) fn additional_target(
+    root: &Path,
+    source: &crate::account_usage::sources::Source,
+    legacy: bool,
+) -> UsageFailoverTarget {
+    let (host, _) = source_host(&source.platform, source.ssh_host.as_deref());
+    let selector = selector_of(&source.credential);
     let credential = if legacy {
         Value::Null
     } else {

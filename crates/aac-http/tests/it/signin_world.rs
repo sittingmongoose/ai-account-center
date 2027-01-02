@@ -7,11 +7,12 @@ use reqwest::{Client, StatusCode, header};
 use serde_json::{Value, json};
 use std::{
     fs,
-    io::Read,
+    io::{Read, Write},
     net::{Ipv4Addr, TcpListener},
     os::unix::fs::{DirBuilderExt, PermissionsExt},
     path::{Path, PathBuf},
     process::Stdio,
+    sync::Arc,
     time::Duration,
 };
 use tokio::{
@@ -25,6 +26,7 @@ use tokio_tungstenite::{
 };
 
 const LIMIT: Duration = Duration::from_secs(90);
+const ROUND_DONE: &str = "codex renewal round done";
 const USERNAME: &str = "fixture";
 const PASSWORD: &str = "fixture-password";
 const ACCOUNT: &str = "account-work";
@@ -134,6 +136,8 @@ if discards:
 sys.exit(status)
 "#;
 
+const USER_NAMESPACES_NEEDED: &str = "the dashboard was not ready: these restart tests give it its own process numbers, which need user namespaces; Linux allows them again with kernel.apparmor_restrict_unprivileged_userns=0, and a computer that forbids them fails here";
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Numbering {
     AsBefore,
@@ -177,11 +181,55 @@ struct Launch {
 }
 
 struct Dashboard {
+    rounds: std::sync::Arc<std::sync::Mutex<usize>>,
+    round_line: std::sync::Arc<tokio::sync::Notify>,
     process: Child,
     events: WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>,
     client: Client,
     base: String,
     cookie: String,
+    printed: Arc<Printed>,
+}
+
+struct Printed {
+    lines: std::sync::Mutex<Vec<String>>,
+    count: tokio::sync::watch::Sender<usize>,
+}
+
+impl Default for Printed {
+    fn default() -> Self {
+        Self {
+            lines: std::sync::Mutex::default(),
+            count: tokio::sync::watch::channel(0).0,
+        }
+    }
+}
+
+impl Printed {
+    fn note(&self, line: &str) {
+        let mut lines = self.lines.lock().unwrap_or_else(|error| error.into_inner());
+        lines.push(line.to_owned());
+        let count = lines.len();
+        self.count.send_replace(count);
+    }
+
+    async fn awaited(&self, wanted: &str) {
+        let mut count = self.count.subscribe();
+        loop {
+            let seen = self
+                .lines
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .iter()
+                .any(|line| line.contains(wanted));
+            if seen {
+                return;
+            }
+            if count.changed().await.is_err() {
+                return;
+            }
+        }
+    }
 }
 
 impl Launch {
@@ -225,25 +273,61 @@ impl Launch {
             .env("AAC_CURSOR_BILLING_ENABLED", "0")
             .env("CCS_MUSE_SIGNIN", "on")
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
+            .stderr(Stdio::piped())
             .kill_on_drop(true);
         if self.login_on == LoginOn::AnotherComputer {
             command.env("AAC_DASHBOARD_COMPUTER", "none");
         }
         let mut dashboard = command.spawn().unwrap();
+        let rounds = std::sync::Arc::new(std::sync::Mutex::new(0));
+        let round_line = std::sync::Arc::new(tokio::sync::Notify::new());
+        let sink = rounds.clone();
+        let told = round_line.clone();
         let mut lines = BufReader::new(dashboard.stdout.take().unwrap()).lines();
+        let mut errors = dashboard.stderr.take();
+        let printed = Arc::new(Printed::default());
+        let recording = Arc::clone(&printed);
         within("the listener and the first maintenance pass", async {
             let mut awaited = vec!["public listening on", "account maintenance pass done"];
+            let mut spoken: Vec<String> = Vec::new();
             while let Some(line) = lines.next_line().await.unwrap() {
+                recording.note(&line);
                 awaited.retain(|wanted| !line.contains(wanted));
                 if awaited.is_empty() {
                     return;
                 }
+                spoken.push(line);
             }
-            panic!("the dashboard ended before it was ready");
+            let mut said = String::new();
+            if let Some(pipe) = &mut errors {
+                let _ = tokio::io::AsyncReadExt::read_to_string(pipe, &mut said).await;
+            }
+            let namespaces = said.contains("unshare") || said.contains("user namespaces");
+            panic!(
+                "{}: the dashboard printed {spoken:?} and said {said:?}",
+                if namespaces {
+                    USER_NAMESPACES_NEEDED
+                } else {
+                    "the dashboard ended before it was ready"
+                }
+            );
         })
         .await;
-        tokio::spawn(async move { while let Ok(Some(_)) = lines.next_line().await {} });
+        tokio::spawn(async move {
+            while let Ok(Some(line)) = lines.next_line().await {
+                recording.note(&line);
+                if line.contains(ROUND_DONE) {
+                    *sink.lock().unwrap() += 1;
+                    told.notify_waiters();
+                }
+            }
+        });
+        tokio::spawn(async move {
+            if let Some(pipe) = &mut errors {
+                let mut said = String::new();
+                let _ = tokio::io::AsyncReadExt::read_to_string(pipe, &mut said).await;
+            }
+        });
 
         let base = format!("http://127.0.0.1:{port}");
         let client = Client::builder().no_proxy().timeout(LIMIT).build().unwrap();
@@ -275,11 +359,14 @@ impl Launch {
         let (events, _) = connect_async(socket).await.unwrap();
 
         Dashboard {
+            rounds,
+            round_line,
             process: dashboard,
             events,
             client,
             base,
             cookie,
+            printed,
         }
     }
 }
@@ -402,6 +489,10 @@ pub(crate) struct World {
 
 impl World {
     pub(crate) async fn open(login_on: LoginOn) -> Self {
+        Self::open_with(login_on, CODEX, login("old")).await
+    }
+
+    pub(crate) async fn open_with(login_on: LoginOn, codex: &str, instance_login: String) -> Self {
         let scope = tempfile::tempdir().unwrap();
         let root = scope.path().canonicalize().unwrap();
         let dashboard_home = root.join("dashboard");
@@ -456,7 +547,7 @@ impl World {
         folder(installed.parent().unwrap());
         fs::copy(&agent, &installed).unwrap();
 
-        program(&login_home.join(".local/bin/codex"), CODEX);
+        program(&login_home.join(".local/bin/codex"), codex);
         program(&login_home.join(".local/bin/muse"), MUSE);
         for name in ["approve", "alive"] {
             fifo(&login_home.join(name));
@@ -488,7 +579,7 @@ impl World {
                 )
             }
         };
-        private(&instance.join("auth.json"), &login("old"));
+        private(&instance.join("auth.json"), &instance_login);
         private(&login_home.join(".t3/userdata/settings.json"), &settings);
 
         let identity = aac_core::sha256_hex(
@@ -573,6 +664,19 @@ impl World {
         }
     }
 
+    pub(crate) async fn wait_for_round(&self, count: usize, waited: Duration) -> bool {
+        let deadline = tokio::time::Instant::now() + waited;
+        loop {
+            let told = self.dashboard.round_line.notified();
+            if *self.dashboard.rounds.lock().unwrap() >= count {
+                return true;
+            }
+            if tokio::time::timeout_at(deadline, told).await.is_err() {
+                return *self.dashboard.rounds.lock().unwrap() >= count;
+            }
+        }
+    }
+
     pub(crate) async fn stop_the_dashboard(&mut self) {
         if self.launch.numbering.is_none() {
             within("the dashboard's end", self.dashboard.process.kill())
@@ -595,6 +699,10 @@ impl World {
         .unwrap();
     }
 
+    pub(crate) fn dashboard_pid(&self) -> Option<u32> {
+        self.dashboard.process.id()
+    }
+
     pub(crate) async fn restart_as(&mut self, numbering: Numbering) {
         self.stop_the_dashboard().await;
         self.launch.numbering = Some(numbering);
@@ -603,6 +711,10 @@ impl World {
 
     pub(crate) async fn start_the_dashboard(&mut self) {
         self.dashboard = self.launch.start().await;
+    }
+
+    pub(crate) async fn until_printed(&self, wanted: &str) {
+        self.dashboard.printed.awaited(wanted).await;
     }
 
     pub(crate) fn stop_before_sending(&self, request: &str) -> HeldAnswer {
@@ -635,8 +747,50 @@ impl World {
         assert_eq!(body["state"], "verifying", "{body}");
     }
 
+    pub(crate) fn set_the_shared_login(&self, text: &str) {
+        private(&self.login_home.join(".codex/auth.json"), text);
+    }
+
+    pub(crate) fn agent_value(&self, verb: &str, args: Value) -> Value {
+        let request = json!({"protocol":1,"verb":verb,"id":"test","deadlineMs":30000,"args":args});
+        let mut child = std::process::Command::new(
+            self.login_home
+                .join(".cache/ai-account-center/bin/aac-agent"),
+        )
+        .env_clear()
+        .env("HOME", &self.login_home)
+        .env("PATH", "/usr/bin:/bin")
+        .env("CODEX_HOME", self.login_home.join(".codex"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+        writeln!(child.stdin.take().unwrap(), "{request}").unwrap();
+        let output = child.wait_with_output().unwrap();
+        let text = String::from_utf8(output.stdout).unwrap();
+        let event: Value = serde_json::from_str(text.lines().last().unwrap()).unwrap();
+        assert_eq!(event["type"], "result", "{event}");
+        event["value"].clone()
+    }
+
     pub(crate) async fn post(&self, path: &str) -> (StatusCode, Value) {
         self.send(path, json!({})).await
+    }
+
+    pub(crate) async fn get(&self, path: &str) -> (StatusCode, Value) {
+        let reply = self
+            .dashboard
+            .client
+            .get(format!("{}{path}", self.dashboard.base))
+            .header(header::ORIGIN, &self.dashboard.base)
+            .header(header::COOKIE, &self.dashboard.cookie)
+            .send()
+            .await
+            .unwrap();
+        let status = reply.status();
+        let body = reply.bytes().await.unwrap();
+        (status, serde_json::from_slice(&body).unwrap_or(Value::Null))
     }
 
     pub(crate) async fn send(&self, path: &str, body: Value) -> (StatusCode, Value) {

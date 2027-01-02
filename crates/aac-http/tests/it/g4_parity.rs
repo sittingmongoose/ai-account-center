@@ -5,7 +5,7 @@
 use aac_files::registry::{self, Owners};
 use aac_http::account_usage::coordinator::UsageIdentity;
 use aac_http::account_usage::coordinator::{
-    FailoverCoordinator, FailoverDeps, PrimarySource, UsageFailoverTarget, UsageHost,
+    FailoverCoordinator, FailoverDeps, FoundAccount, PrimarySource, UsageFailoverTarget, UsageHost,
     identity_cooldown_key,
 };
 use aac_test_support::tempfile;
@@ -665,9 +665,16 @@ async fn discovered_identities_list_each_stored_key_once() {
         .await
         .expect("readable stores");
     let id = |key: &str| identity(&json!({"kind":"opencode-go-credential","key":key.repeat(64)}));
+    let account = |key: &str, bound: bool| FoundAccount {
+        identity: id(key),
+        bound,
+        selector: "discover".to_owned(),
+        listed_under_the_source: true,
+        email: None,
+    };
     assert_eq!(
         found.found,
-        vec![(id("a"), true), (id("b"), false), (id("c"), false)]
+        vec![account("a", true), account("b", false), account("c", false)]
     );
     assert!(found.unread.is_empty());
     {
@@ -684,7 +691,14 @@ async fn discovered_identities_list_each_stored_key_once() {
         )
         .await
         .expect("readable stores");
-    assert_eq!(partial.unread, ["aac-key:2e034ec2"]);
+    assert_eq!(
+        partial
+            .unread
+            .iter()
+            .map(|gap| gap.selector.as_str())
+            .collect::<Vec<_>>(),
+        ["aac-key:2e034ec2"]
+    );
     {
         let mut fixture = state.lock().expect("fixture state");
         fixture.now += 31_000.0;
@@ -692,7 +706,24 @@ async fn discovered_identities_list_each_stored_key_once() {
             .incomplete
             .insert("ubuntu".to_owned(), vec!["*".to_owned()]);
     }
-    assert_eq!(coordinator.discovered_identities(&target, &[]).await, None);
+    let gap = coordinator
+        .discovered_identities(&target, &[])
+        .await
+        .expect("a gap is an answer of its own, never no answer");
+    assert_eq!(
+        gap.unread
+            .iter()
+            .map(|gap| gap.selector.as_str())
+            .collect::<Vec<_>>(),
+        ["*"],
+        "the whole store is the gap"
+    );
+    assert_eq!(
+        gap.found.len(),
+        3,
+        "what this read found stays, bound or not: {:?}",
+        gap.found
+    );
     assert!(
         state
             .lock()

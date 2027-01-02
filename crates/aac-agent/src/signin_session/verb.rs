@@ -9,10 +9,11 @@
 //! `complete` under its identity guards and registry lock, then settles the journal.
 
 use crate::signin_session::jobs::{self, ErrorCode, Kind, SessionEvent, Spec, State, valid_job_id};
-use crate::signin_session::journal::{Entry, Journal};
+use crate::signin_session::journal::{Begun, Entry, Journal};
 use crate::signin_session::process::{self, Command};
 use aac_core::{Cause, Failure, UtcMs};
 use aac_files::profile_writes::ProcessMark;
+use aac_files::profile_writes::Whereabouts;
 use aac_protocol::{Control, Event, PROTOCOL_VERSION, Request};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -365,20 +366,13 @@ fn new_job_id() -> String {
     use std::hash::{BuildHasher, Hasher};
     let now = UtcMs::now().map(|t| t.get()).unwrap_or(0);
     let pid = std::process::id();
-    let mut bytes = Vec::with_capacity(16);
-    for seed in 0..2u64 {
-        let state = RandomState::new();
-        let mut hasher = state.build_hasher();
-        hasher.write_u64(now);
-        hasher.write_u64(u64::from(pid));
-        hasher.write_u64(seed);
-        bytes.extend_from_slice(&hasher.finish().to_le_bytes());
-    }
-    let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
-    format!("job_{hex}")
+    let mut hasher = RandomState::new().build_hasher();
+    hasher.write_u64(now);
+    hasher.write_u64(u64::from(pid));
+    format!("job_{:016x}", hasher.finish())
 }
 
-fn now_ms() -> i64 {
+pub(super) fn now_ms() -> i64 {
     UtcMs::now().map(|t| t.get() as i64).unwrap_or(0)
 }
 
@@ -387,11 +381,11 @@ pub fn one_shot(action: Action) -> Result<Value, Failure> {
     match action {
         Action::Get { job_id, ccs } => {
             let journal = Journal::open(&ccs)?;
-            Ok(journal.get(&job_id, now_ms()))
+            journal.get(&job_id, now_ms())
         }
         Action::List { ccs } => {
             let journal = Journal::open(&ccs)?;
-            Ok(journal.list(now_ms()))
+            journal.list(now_ms())
         }
         Action::Cancel { job_id, ccs } => {
             let journal = Journal::open(&ccs)?;
@@ -418,6 +412,9 @@ fn cancel(journal: &Journal, job_id: &str) -> Result<Value, Failure> {
     if entry.finished() {
         return Ok(json!({"cancelled": false, "job": entry.job}));
     }
+    if entry.holder() == Whereabouts::CannotTell {
+        return journal.close_unended(job_id, now_ms());
+    }
     #[cfg(unix)]
     {
         kill_and_verify(journal, &entry);
@@ -427,26 +424,36 @@ fn cancel(journal: &Journal, job_id: &str) -> Result<Value, Failure> {
 
 #[cfg(unix)]
 fn kill_and_verify(journal: &Journal, entry: &Entry) {
-    use crate::signin_session::process::{STOP_ANSWER, group_alive, signal_group};
+    use crate::signin_session::process::{
+        STOP_ANSWER, group_alive, group_names_the_job, signal_group,
+    };
+    use aac_files::profile_writes::Whereabouts;
     let mut current = entry.clone();
     let wait_until = std::time::Instant::now() + std::time::Duration::from_millis(1_000);
     while current.relay.is_none() && std::time::Instant::now() < wait_until {
         std::thread::sleep(std::time::Duration::from_millis(50));
-        if let Some(fresh) = entry.job["id"].as_str().and_then(|id| journal.read(id)) {
+        if let Some(fresh) = entry.job["id"]
+            .as_str()
+            .and_then(|id| journal.glance(id).ok().flatten())
+        {
             current = fresh;
         }
     }
     let Some(relay) = current.relay.clone() else {
         return;
     };
-    let running = relay.still_runs();
+    let ours = |pid: u32| {
+        super::journal::job_of(&current)
+            .is_some_and(|job| group_names_the_job(pid, journal.root(), &job))
+    };
+    let ours_relay = ours(relay.pid) || relay.whereabouts() == Whereabouts::TheProgram;
     let cli = current.cli.clone().or_else(|| {
-        running
+        ours_relay
             .then(|| linux_children(relay.pid).into_iter().next())
             .flatten()
             .map(ProcessMark::of)
     });
-    if running && group_alive(relay.pid) {
+    if ours_relay {
         signal_group(relay.pid, nix::sys::signal::Signal::SIGTERM);
         let deadline = std::time::Instant::now() + STOP_ANSWER;
         while group_alive(relay.pid) && std::time::Instant::now() < deadline {
@@ -461,16 +468,18 @@ fn kill_and_verify(journal: &Journal, entry: &Entry) {
         }
     }
     if let Some(cli) = cli {
-        if cli.still_runs() {
+        if ours(cli.pid) || cli.whereabouts() == Whereabouts::TheProgram {
             signal_group(cli.pid, nix::sys::signal::Signal::SIGKILL);
             let deadline = std::time::Instant::now() + std::time::Duration::from_millis(500);
-            while cli.still_runs() && std::time::Instant::now() < deadline {
+            while cli.whereabouts() != Whereabouts::NotTheProgram
+                && std::time::Instant::now() < deadline
+            {
                 std::thread::sleep(std::time::Duration::from_millis(50));
             }
         }
-        let mut updated = current.clone();
-        updated.cli = Some(cli);
-        let _ = journal.record(&updated);
+        if let Some(id) = entry.job["id"].as_str() {
+            let _ = journal.name_cli(id, &cli);
+        }
     }
 }
 
@@ -490,6 +499,11 @@ fn linux_children(_pid: u32) -> Vec<u32> {
     Vec::new()
 }
 
+async fn write_down(journal: &Arc<Journal>, entry: &Entry) {
+    let (journal, entry) = (journal.clone(), entry.clone());
+    let _ = crate::blocking(move || journal.record(&entry)).await;
+}
+
 /// Run one interactive session, journaling every state change and forwarding each job
 /// snapshot on `progress`. Returns the terminal value and whether a cancel/transport stop
 /// ended it (the protocol then emits `cancelled`).
@@ -501,55 +515,9 @@ pub async fn run_session(
     controls: &mut tokio::sync::mpsc::UnboundedReceiver<Control>,
     progress: tokio::sync::mpsc::UnboundedSender<Value>,
 ) -> Result<(Value, bool), Failure> {
-    let journal = Journal::open(&ccs)?;
+    let journal = Arc::new(Journal::open(&ccs)?);
     let now = now_ms();
-    journal.recover(now);
-    journal.prune(now);
-
-    let running = journal.running(now);
-    if let Some(same) = running
-        .iter()
-        .find(|entry| entry.job["provider"].as_str() == Some(spec.provider.as_str()))
-    {
-        return Ok((
-            json!({"conflict": {"code": "job_running", "jobId": same.job["id"]}}),
-            false,
-        ));
-    }
-    if running.len() >= 3 {
-        return Ok((
-            json!({"conflict": {"code": "too_many_jobs", "jobId": Value::Null}}),
-            false,
-        ));
-    }
-
-    #[cfg(target_os = "linux")]
-    let _ = nix::sys::prctl::set_child_subreaper(true);
-
     let id = job_id.unwrap_or_else(new_job_id);
-    journal.issue(&id);
-    let pid_slot: Arc<Mutex<Option<u32>>> = Arc::new(Mutex::new(None));
-    let spawner: jobs::Spawner = {
-        let slot = pid_slot.clone();
-        Arc::new(move |command: &Command| {
-            let handle = process::spawn(command);
-            if let Ok(mut slot) = slot.lock() {
-                *slot = handle.pid();
-            }
-            handle
-        })
-    };
-    let stop_journal = Journal::open(&ccs)?;
-    let stop_id = id.clone();
-    let external_stop: jobs::StopRequest = Arc::new(move || {
-        let entry = stop_journal.read(&stop_id)?;
-        if entry.cancel_requested && !entry.finished() {
-            Some((State::Cancelled, None))
-        } else {
-            None
-        }
-    });
-
     let mut entry = Entry {
         job: json!({
             "id": id,
@@ -575,17 +543,48 @@ pub async fn run_session(
         cancel_requested: false,
         finished_at: None,
     };
-    let _ = journal.record(&entry);
+    let begun = {
+        let (journal, first) = (journal.clone(), entry.clone());
+        crate::blocking(move || journal.begin(&first, now)).await?
+    };
+    let conflict = match begun {
+        Begun::Started => None,
+        Begun::SameProvider(job_id) => Some(json!({"code": "job_running", "jobId": job_id})),
+        Begun::TooMany => Some(json!({"code": "too_many_jobs", "jobId": Value::Null})),
+    };
+    if let Some(conflict) = conflict {
+        return Ok((json!({ "conflict": conflict }), false));
+    }
+
+    let pid_slot: Arc<Mutex<Option<u32>>> = Arc::new(Mutex::new(None));
+    let spawner: jobs::Spawner = {
+        let slot = pid_slot.clone();
+        Arc::new(move |command: &Command| {
+            let handle = process::spawn(command);
+            if let Ok(mut slot) = slot.lock() {
+                *slot = handle.pid();
+            }
+            handle
+        })
+    };
+    let external_stop: jobs::StopRequest = {
+        let (journal, id) = (journal.clone(), id.clone());
+        Arc::new(move || {
+            let (journal, id) = (journal.clone(), id.clone());
+            Box::pin(async move {
+                crate::blocking(move || journal.read(&id))
+                    .await
+                    .ok()
+                    .flatten()
+                    .filter(|entry| entry.cancel_requested && !entry.finished())
+                    .map(|_| (State::Cancelled, None))
+            })
+        })
+    };
 
     let relayed = spec.command.starts_a_relay();
-    let (handle, mut events) = jobs::start(
-        id.clone(),
-        spec,
-        jobs::system_clock(),
-        spawner,
-        Some(external_stop),
-    );
-    let _ = journal.record(&entry);
+    let (handle, mut events) =
+        jobs::start(id, spec, jobs::system_clock(), spawner, Some(external_stop));
 
     let mut last_job = entry.job.clone();
     let mut stopped = false;
@@ -629,7 +628,7 @@ pub async fn run_session(
                     }
                 }
                 if changed {
-                    let _ = journal.record(&entry);
+                    write_down(&journal, &entry).await;
                 }
             }
             event = events.recv() => {
@@ -638,7 +637,7 @@ pub async fn run_session(
                     SessionEvent::Job(job) => {
                         entry.job = job.clone();
                         last_job = job.clone();
-                        let _ = journal.record(&entry);
+                        write_down(&journal, &entry).await;
                         let _ = progress.send(job);
                     }
                     SessionEvent::Result(value) => {
@@ -649,7 +648,7 @@ pub async fn run_session(
                         }
                         entry.job = value["job"].clone();
                         last_job = value["job"].clone();
-                        let _ = journal.record(&entry);
+                        write_down(&journal, &entry).await;
                         terminal = Some(value);
                         break;
                     }
@@ -657,7 +656,7 @@ pub async fn run_session(
                         stopped = true;
                         entry.finished_at = Some(now_ms());
                         entry.job = last_job.clone();
-                        let _ = journal.record(&entry);
+                        write_down(&journal, &entry).await;
                         break;
                     }
                 }
@@ -738,6 +737,9 @@ pub async fn interactive(
     else {
         return Err(refused("start is interactive"));
     };
+
+    #[cfg(target_os = "linux")]
+    let _ = nix::sys::prctl::set_child_subreaper(true);
 
     let (control_tx, mut controls) = tokio::sync::mpsc::unbounded_channel();
     let mut control_tx = Some(control_tx);
@@ -865,5 +867,338 @@ pub async fn interactive(
             write_event(writer, &event, cap).await?;
             Ok(1)
         }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeMap;
+
+    #[cfg(unix)]
+    fn private_dir() -> tempfile::TempDir {
+        tempfile::tempdir_in(aac_test_support::temp_root_without_links()).unwrap()
+    }
+
+    #[cfg(unix)]
+    fn record(journal: &Journal, id: &str, owner: aac_files::profile_writes::ProcessMark) {
+        record_as(journal, id, "codex", owner);
+    }
+
+    #[cfg(unix)]
+    fn record_as(
+        journal: &Journal,
+        id: &str,
+        provider: &str,
+        owner: aac_files::profile_writes::ProcessMark,
+    ) {
+        let entry = Entry {
+            job: json!({
+                "id": id,
+                "provider": provider,
+                "kind": "device-code",
+                "mode": "add",
+                "accountId": Value::Null,
+                "profileName": "work",
+                "platform": "ubuntu",
+                "state": "waiting",
+                "verification": Value::Null,
+                "result": Value::Null,
+                "error": Value::Null,
+                "startedAt": "2026-11-18T00:00:00.000Z",
+                "updatedAt": "2026-11-18T00:00:00.000Z",
+                "expiresAt": "2026-11-18T00:15:00.000Z",
+            }),
+            relay: None,
+            cli: None,
+            owner,
+            front_door: None,
+            install_pending: false,
+            cancel_requested: false,
+            finished_at: None,
+        };
+        journal.record(&entry).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    fn surely_running(journal: &Journal) -> usize {
+        journal.list(now_ms()).unwrap()["jobs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|job| {
+                let id = job["id"].as_str().unwrap();
+                journal.read(id).unwrap().unwrap().surely_runs()
+            })
+            .count()
+    }
+
+    #[cfg(unix)]
+    fn spec() -> Spec {
+        Spec {
+            provider: "codex".into(),
+            kind: Kind::DeviceCode,
+            mode: "add".into(),
+            account_id: None,
+            profile_name: Some("work".into()),
+            platform: "ubuntu".into(),
+            allowed_origins: Vec::new(),
+            timeout_ms: 1_000,
+            first_output_timeout_ms: 1_000,
+            command: Command {
+                file: "/nonexistent/aac-signin-test".into(),
+                args: Vec::new(),
+                env: BTreeMap::new(),
+                pty: false,
+            },
+        }
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn an_old_record_before_a_running_one_does_not_hide_it() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let old = aac_files::profile_writes::ProcessMark {
+                process_start: None,
+                ..aac_files::profile_writes::ProcessMark::of(std::process::id())
+            };
+            let running = aac_files::profile_writes::ProcessMark::of(std::process::id());
+            for (first, second) in [
+                ("job_0000000000000001", "job_0000000000000002"),
+                ("job_0000000000000002", "job_0000000000000001"),
+            ] {
+                let dir = private_dir();
+                let journal = Journal::open(dir.path()).unwrap();
+                let (old_id, running_id) = if first == "job_0000000000000001" {
+                    (first, second)
+                } else {
+                    (second, first)
+                };
+                record(&journal, old_id, old.clone());
+                record(&journal, running_id, running.clone());
+                let (_stop, mut controls) = tokio::sync::mpsc::unbounded_channel();
+                let (progress, _events) = tokio::sync::mpsc::unbounded_channel();
+                let answer = run_session(
+                    spec(),
+                    dir.path().to_path_buf(),
+                    None,
+                    None,
+                    &mut controls,
+                    progress,
+                )
+                .await
+                .unwrap();
+                assert_eq!(
+                    answer.0["conflict"]["code"], "job_running",
+                    "a sign-in that surely runs is not hidden by an old record first: {answer:?}"
+                );
+                assert_eq!(
+                    answer.0["conflict"]["jobId"], running_id,
+                    "the answer names the job that runs: {answer:?}"
+                );
+            }
+        });
+    }
+
+    #[cfg(target_os = "linux")]
+    fn a_record_that_names_no_start_time() -> aac_files::profile_writes::ProcessMark {
+        aac_files::profile_writes::ProcessMark {
+            process_start: None,
+            ..aac_files::profile_writes::ProcessMark::of(std::process::id())
+        }
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn records_that_cannot_be_told_apart_refuse_no_sign_in() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let dir = private_dir();
+            let journal = Journal::open(dir.path()).unwrap();
+            for (id, provider) in [
+                ("job_0000000000000001", "muse"),
+                ("job_0000000000000002", "opencode-go"),
+                ("job_0000000000000003", "antigravity"),
+            ] {
+                record_as(&journal, id, provider, a_record_that_names_no_start_time());
+            }
+            assert_eq!(
+                surely_running(&journal),
+                0,
+                "a record nobody can tell apart is no job that runs"
+            );
+            assert_eq!(
+                journal.get("job_0000000000000001", now_ms()).unwrap()["job"]["state"],
+                "waiting",
+                "a record nobody can tell apart is no record to end"
+            );
+            let (_stop, mut controls) = tokio::sync::mpsc::unbounded_channel();
+            let (progress, _events) = tokio::sync::mpsc::unbounded_channel();
+            let answer = run_session(
+                spec(),
+                dir.path().to_path_buf(),
+                None,
+                None,
+                &mut controls,
+                progress,
+            )
+            .await
+            .unwrap();
+            assert_ne!(
+                answer.0["conflict"]["code"], "too_many_jobs",
+                "three records nobody can tell apart refuse no sign-in: {:?}",
+                answer.0
+            );
+        });
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn sign_ins_that_surely_run_refuse_the_fourth() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let dir = private_dir();
+            let journal = Journal::open(dir.path()).unwrap();
+            let running = aac_files::profile_writes::ProcessMark::of(std::process::id());
+            for (id, provider) in [
+                ("job_0000000000000001", "muse"),
+                ("job_0000000000000002", "opencode-go"),
+                ("job_0000000000000003", "antigravity"),
+            ] {
+                record_as(&journal, id, provider, running.clone());
+            }
+            assert_eq!(
+                surely_running(&journal),
+                3,
+                "three records that surely run are three jobs"
+            );
+            let (_stop, mut controls) = tokio::sync::mpsc::unbounded_channel();
+            let (progress, _events) = tokio::sync::mpsc::unbounded_channel();
+            let answer = run_session(
+                spec(),
+                dir.path().to_path_buf(),
+                None,
+                None,
+                &mut controls,
+                progress,
+            )
+            .await
+            .unwrap();
+            assert_eq!(
+                answer.0["conflict"]["code"], "too_many_jobs",
+                "three sign-ins that surely run refuse the fourth: {:?}",
+                answer.0
+            );
+        });
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn cancel_closes_a_record_it_cannot_tell_apart_and_ends_no_program() {
+        let dir = private_dir();
+        let journal = Journal::open(dir.path()).unwrap();
+        record(
+            &journal,
+            "job_0000000000000001",
+            a_record_that_names_no_start_time(),
+        );
+
+        let answer = one_shot(Action::Cancel {
+            job_id: "job_0000000000000001".into(),
+            ccs: dir.path().to_path_buf(),
+        })
+        .unwrap();
+
+        assert_eq!(answer["cancelled"], true, "{answer}");
+        assert_eq!(answer["job"]["state"], "cancelled", "{answer}");
+        assert_eq!(
+            answer["job"]["error"]["code"], "end_unconfirmed",
+            "{answer}"
+        );
+        assert_eq!(
+            answer["job"]["error"]["message"],
+            "AAC can't tell whether it still runs; it was not ended.",
+            "{answer}"
+        );
+        let listed = journal.list(now_ms()).unwrap();
+        assert!(
+            listed["jobs"].as_array().is_some_and(Vec::is_empty),
+            "the page stops saying it waits: {listed}"
+        );
+        assert_eq!(
+            listed["ended"].as_array().map(Vec::len),
+            Some(1),
+            "the record is closed: {listed}"
+        );
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn cancel_leaves_a_record_that_surely_runs_to_its_owner() {
+        let dir = private_dir();
+        let journal = Journal::open(dir.path()).unwrap();
+        record(
+            &journal,
+            "job_0000000000000001",
+            aac_files::profile_writes::ProcessMark::of(std::process::id()),
+        );
+
+        let answer = one_shot(Action::Cancel {
+            job_id: "job_0000000000000001".into(),
+            ccs: dir.path().to_path_buf(),
+        })
+        .unwrap();
+
+        assert_eq!(answer["cancelled"], true, "{answer}");
+        assert_eq!(
+            answer["job"]["state"], "waiting",
+            "a record that surely runs is ended by the owner that holds it: {answer}"
+        );
+        assert_eq!(answer["job"]["error"], Value::Null, "{answer}");
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn an_old_record_alone_holds_no_sign_in() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let dir = private_dir();
+            let journal = Journal::open(dir.path()).unwrap();
+            let old = aac_files::profile_writes::ProcessMark {
+                process_start: None,
+                ..aac_files::profile_writes::ProcessMark::of(std::process::id())
+            };
+            record(&journal, "job_0000000000000001", old);
+            let (_stop, mut controls) = tokio::sync::mpsc::unbounded_channel();
+            let (progress, _events) = tokio::sync::mpsc::unbounded_channel();
+            let answer = run_session(
+                spec(),
+                dir.path().to_path_buf(),
+                None,
+                None,
+                &mut controls,
+                progress,
+            )
+            .await
+            .unwrap();
+            assert_ne!(
+                answer.0["conflict"]["code"], "job_running",
+                "a record that names no program refuses no sign-in: {answer:?}"
+            );
+        });
     }
 }

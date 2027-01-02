@@ -1,4 +1,4 @@
-use aac_core::{Cause, Failure, UtcMs};
+use aac_core::{Cause, Failure};
 use aac_files::antigravity_store::{UbuntuFileStore, execute_native_packet, runtime_health};
 use serde_json::Value;
 use std::path::PathBuf;
@@ -57,10 +57,9 @@ pub async fn run(args: &Value) -> Result<Value, Failure> {
                 .filter(|v| v.is_object())
                 .cloned()
                 .ok_or_else(|| refused("missing native credential packet"))?;
-            let now_ms = i64::try_from(UtcMs::now()?.get()).unwrap_or(0);
             crate::blocking(move || {
                 let store = UbuntuFileStore::new(&home);
-                execute_native_packet(&packet, &store, now_ms).map_err(|_| {
+                execute_native_packet(&packet, &store).map_err(|_| {
                     Failure::new(
                         Cause::Refused,
                         "Antigravity private store request failed safely.",

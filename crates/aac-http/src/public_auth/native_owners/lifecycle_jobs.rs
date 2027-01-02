@@ -41,6 +41,7 @@ pub(super) fn route<'a>(method: &Method, path: &'a str) -> Option<(Action, &'a s
 
 struct Record {
     job: DashboardSignInJob,
+    started: bool,
     code_sent: bool,
     installing: bool,
     committed: bool,
@@ -107,6 +108,7 @@ impl Jobs {
         let installing = finish.is_none() && previous.is_some_and(|record| record.installing);
         let committed = previous.is_some_and(|record| record.committed);
         let stop_requested = previous.is_some_and(|record| record.stop_requested);
+        let started = previous.is_some_and(|record| record.started) || job.state != "starting";
         if previous.is_some_and(|record| record.finished_at.is_some()) && finish.is_none() {
             return;
         }
@@ -114,6 +116,7 @@ impl Jobs {
             id,
             Some(Record {
                 job,
+                started,
                 code_sent,
                 installing,
                 committed,
@@ -179,21 +182,15 @@ impl Jobs {
             Action::Get => match self.live(&id) {
                 Some(Some(job)) => answer(job, secure),
                 Some(None) => unknown(),
-                None => {
-                    let reply = journal(&native.agents, json!({"action":"get","jobId":id})).await;
-                    if let Some(job) = reply.as_ref().and_then(|reply| reply.get("job")) {
-                        if job.is_null() {
-                            return unknown();
-                        }
-                        if let Some(job) = recovered_job(job, &id) {
-                            return answer(job, secure);
-                        }
-                    }
-                    super::no_store(response(
+                None => match ask_journal(&native.agents, "get", &id).await {
+                    JournalAnswer::Job(job) => answer(*job, secure),
+                    JournalAnswer::Gone => unknown(),
+                    JournalAnswer::Restarted => super::no_store(response(
                         200,
                         restarted_placeholder(&id, storage::iso(now())),
-                    ))
-                }
+                    )),
+                    JournalAnswer::Busy => unread(),
+                },
             },
             Action::Cancel => {
                 if body.is_none_or(|body| !body.is_empty()) {
@@ -222,35 +219,99 @@ impl Jobs {
     }
 
     async fn cancel(&self, native: &NativeOwners, id: String, secure: bool) -> Reply {
-        let first = {
+        enum Road {
+            Answer(Reply),
+            EndedBeforeStarting(Box<DashboardSignInJob>),
+            StopThenWait(bool),
+            NotHere,
+        }
+        let road = {
             let Ok(mut jobs) = self.0.lock() else {
                 return unknown();
             };
-            let Some(record) = jobs.get_mut(&id).and_then(Option::as_mut) else {
-                return unknown();
-            };
-            if finished(&record.job.state) {
-                return answer(record.job.clone(), secure);
-            }
-            let first = !std::mem::replace(&mut record.stop_requested, true);
-            if record.installing || record.committed {
-                return answer(record.job.clone(), secure);
-            }
-            first
-        };
-        if first {
-            let agents = native.agents.clone();
-            let id = id.clone();
-            tokio::spawn(async move {
-                if !control(&agents, &id, json!({"cancel":true}), "cancelled").await {
-                    let _ = journal(&agents, json!({"action":"cancel","jobId":id})).await;
+            match jobs.get_mut(&id).and_then(Option::as_mut) {
+                None => Road::NotHere,
+                Some(record) if finished(&record.job.state) => {
+                    Road::Answer(answer(record.job.clone(), secure))
                 }
-            });
+                Some(record) if !record.started => {
+                    record.stop_requested = true;
+                    record.job = cancelled(record.job.clone());
+                    record.finished_at = Some(now());
+                    Road::EndedBeforeStarting(Box::new(record.job.clone()))
+                }
+                Some(record) => {
+                    let first = !std::mem::replace(&mut record.stop_requested, true);
+                    if record.installing || record.committed {
+                        Road::Answer(answer(record.job.clone(), secure))
+                    } else {
+                        Road::StopThenWait(first)
+                    }
+                }
+            }
+        };
+        match road {
+            Road::Answer(reply) => reply,
+            Road::NotHere => self.cancel_elsewhere(native, &id, secure).await,
+            Road::EndedBeforeStarting(job) => {
+                let job = *job;
+                self.2.notify_waiters();
+                native.events.publish(DashboardEvent::SigninJob {
+                    job: Box::new(job.clone()),
+                });
+                answer(job, secure)
+            }
+            Road::StopThenWait(first) => {
+                if first {
+                    let agents = native.agents.clone();
+                    let id = id.clone();
+                    tokio::spawn(async move {
+                        if !control(&agents, &id, json!({"cancel":true}), "cancelled").await {
+                            let _ = journal(&agents, json!({"action":"cancel","jobId":id})).await;
+                        }
+                    });
+                }
+                let ended = tokio::time::timeout(STOP_ANSWER, self.end_of(&id)).await;
+                match ended.unwrap_or_else(|_| self.unconfirmed(native, &id)) {
+                    Some(job) => answer(job, secure),
+                    None => unknown(),
+                }
+            }
         }
-        let ended = tokio::time::timeout(STOP_ANSWER, self.end_of(&id)).await;
-        match ended.unwrap_or_else(|_| self.unconfirmed(native, &id)) {
-            Some(job) => answer(job, secure),
-            None => unknown(),
+    }
+
+    async fn cancel_elsewhere(&self, native: &NativeOwners, id: &str, secure: bool) -> Reply {
+        match ask_journal(&native.agents, "get", id).await {
+            JournalAnswer::Job(_) | JournalAnswer::Restarted => {}
+            JournalAnswer::Gone => return unknown(),
+            JournalAnswer::Busy => return unread(),
+        }
+        let stopped = control_reply(&native.agents, id, json!({"cancel":true}))
+            .await
+            .filter(|reply| reply["cancelled"] == true)
+            .and_then(|reply| reply.get("job").cloned())
+            .and_then(|job| recovered_job(&job, id));
+        let closed = match stopped {
+            Some(job) => JournalAnswer::Job(Box::new(job)),
+            None => match ask_journal(&native.agents, "cancel", id).await {
+                JournalAnswer::Gone | JournalAnswer::Restarted => {
+                    ask_journal(&native.agents, "get", id).await
+                }
+                told => told,
+            },
+        };
+        match closed {
+            JournalAnswer::Job(job) => {
+                native
+                    .events
+                    .publish(DashboardEvent::SigninJob { job: job.clone() });
+                answer(*job, secure)
+            }
+            JournalAnswer::Busy => unread(),
+            JournalAnswer::Gone | JournalAnswer::Restarted => super::no_store(response(
+                200,
+                restarted_placeholder(id, storage::iso(now())),
+            )),
         }
     }
 
@@ -353,6 +414,14 @@ fn unknown() -> Reply {
     )
 }
 
+fn unread() -> Reply {
+    error(
+        503,
+        "signin_busy",
+        "That sign-in could not be read just now. Try again in a moment.",
+    )
+}
+
 fn answer(mut job: DashboardSignInJob, secure: bool) -> Reply {
     if !secure {
         job.redact();
@@ -374,12 +443,34 @@ async fn journal(agents: &Agents, mut args: Value) -> Option<Value> {
         .await
 }
 
-async fn control(agents: &Agents, id: &str, input: Value, field: &str) -> bool {
+pub(super) enum JournalAnswer {
+    Job(Box<DashboardSignInJob>),
+    Gone,
+    Restarted,
+    Busy,
+}
+
+pub(super) async fn ask_journal(agents: &Agents, action: &str, id: &str) -> JournalAnswer {
+    let reply = journal(agents, json!({ "action": action, "jobId": id })).await;
+    match reply.as_ref().and_then(|reply| reply.get("job")) {
+        None => JournalAnswer::Busy,
+        Some(Value::Null) => JournalAnswer::Gone,
+        Some(job) => recovered_job(job, id).map_or(JournalAnswer::Restarted, |job| {
+            JournalAnswer::Job(Box::new(job))
+        }),
+    }
+}
+
+async fn control_reply(agents: &Agents, id: &str, input: Value) -> Option<Value> {
     let reply = agents.control(id, input.to_string().as_bytes()).await;
-    let Ok(bytes) = axum::body::to_bytes(reply.into_body(), 4096).await else {
-        return false;
-    };
-    serde_json::from_slice::<Value>(&bytes).is_ok_and(|reply| reply[field] == true)
+    let bytes = axum::body::to_bytes(reply.into_body(), 4096).await.ok()?;
+    serde_json::from_slice::<Value>(&bytes).ok()
+}
+
+async fn control(agents: &Agents, id: &str, input: Value, field: &str) -> bool {
+    control_reply(agents, id, input)
+        .await
+        .is_some_and(|reply| reply[field] == true)
 }
 
 fn recovered_job(value: &Value, id: &str) -> Option<DashboardSignInJob> {
@@ -466,6 +557,16 @@ impl Jobs {
         })
     }
 
+    fn begins(&self, id: &str) -> Result<(), Option<DashboardSignInJob>> {
+        let Ok(mut jobs) = self.0.lock() else {
+            return Err(None);
+        };
+        let Some(record) = jobs.get_mut(id).and_then(Option::as_mut) else {
+            return Err(None);
+        };
+        stopped_before_starting(record)
+    }
+
     pub(super) fn stopped(&self, id: &str) -> bool {
         self.0
             .lock()
@@ -521,6 +622,7 @@ impl Jobs {
                 id,
                 Some(Record {
                     job: job.clone(),
+                    started: false,
                     code_sent: false,
                     installing: false,
                     committed: false,
@@ -554,6 +656,14 @@ impl Jobs {
     ) {
         let id = initial.id.clone();
         let _turn = self.turn(&initial.provider).await;
+        match self.begins(&id) {
+            Ok(()) => {}
+            Err(Some(job)) => {
+                self.publish(native, job);
+                return;
+            }
+            Err(None) => return,
+        }
         let command = flow.prepare(&native.agents, &id).await;
         let (mut job, install) = match command {
             Ok(command) if !self.stopped(&id) => {
@@ -590,9 +700,7 @@ impl Jobs {
             && self.cancel_requested(&id)
             && !self.committed(&id)
         {
-            job.state = "cancelled".into();
-            job.error = None;
-            job.verification = None;
+            job = cancelled(job);
         } else if install && job.state == "verifying" {
             job = failure(job, ErrorCode::Timeout);
         }
@@ -689,6 +797,9 @@ impl Jobs {
                 Some("failure") if frame["failure"]["cause"] == "cancelled" => {
                     return (failure(initial, ErrorCode::WriteFailed), false);
                 }
+                Some("failure") if frame["failure"]["cause"] == "busy" => {
+                    return (failure(initial, ErrorCode::StillRunning), false);
+                }
                 _ => break,
             }
         }
@@ -723,6 +834,28 @@ fn incoming(frame: &Value, expected: &DashboardSignInJob) -> Option<DashboardSig
         verification.expires_at = Some(expected.expires_at.clone());
     }
     Some(job)
+}
+
+fn stopped_before_starting(record: &mut Record) -> Result<(), Option<DashboardSignInJob>> {
+    if record.finished_at.is_some() {
+        return Err(None);
+    }
+    if stopped(record) {
+        return Err(Some(if record.stop_requested {
+            cancelled(record.job.clone())
+        } else {
+            failure(record.job.clone(), ErrorCode::Timeout)
+        }));
+    }
+    record.started = true;
+    Ok(())
+}
+
+fn cancelled(mut job: DashboardSignInJob) -> DashboardSignInJob {
+    job.state = "cancelled".into();
+    job.error = None;
+    job.verification = None;
+    job
 }
 
 fn stopped(record: &Record) -> bool {
@@ -827,6 +960,22 @@ case $request in
   printf '{"type":"result","protocol":1,"id":"%s","value":%s}\n' "$call" "$(cat "$answer")"
   exit
   ;;
+*'"verb":"signin-session"'*'"action":"get"'*|*'"verb":"signin-session"'*'"action":"cancel"'*)
+  call=$(printf '%s' "$request" | sed -n 's/.*"id":"\([^"]*\)","deadlineMs".*/\1/p')
+  action=$(printf '%s' "$request" | sed -n 's/.*"action":"\([a-z]*\)".*/\1/p')
+  printf 'signin-session %s\n' "$action" >> "$here/journal-calls"
+  answer="$here/journal-$action"
+  if [ -f "$answer-refused" ]; then
+    printf '{"type":"failure","protocol":1,"id":"%s","failure":{"cause":"%s","reason":null,"detail":"fixture","retry":{"kind":"never"},"at":null}}\n' "$call" "$(cat "$answer-refused")"
+    exit 1
+  fi
+  if [ -f "$answer" ]; then
+    printf '{"type":"result","protocol":1,"id":"%s","value":%s}\n' "$call" "$(cat "$answer")"
+  else
+    printf '{"type":"result","protocol":1,"id":"%s","value":{"action":"%s","job":null}}\n' "$call" "$action"
+  fi
+  exit
+  ;;
 *'"action":"start"'*) ;;
 *) exit 1 ;;
 esac
@@ -840,6 +989,10 @@ case $request in *'"platform":"mac"'*) platform=mac ;; esac
 job() {
   printf '{"job":{"id":"%s","provider":"%s","kind":"%s","mode":"%s","accountId":%s,"profileName":"%s","platform":"%s","state":"%s","verification":null,"result":null,"error":%s,"startedAt":"2026-12-23T00:00:00.000Z","updatedAt":"2026-12-23T00:00:00.000Z","expiresAt":"2026-12-23T00:15:00.000Z"},"installPending":%s}' "$id" "$(word provider)" "$(word kind)" "$(word mode)" "$account" "$(word profileName)" "$platform" "$1" "$2" "$3"
 }
+if [ -f "$here/start-refused" ]; then
+  printf '{"type":"failure","protocol":1,"id":"%s","failure":{"cause":"%s","reason":null,"detail":"fixture","retry":{"kind":"never"},"at":null}}\n' "$id" "$(cat "$here/start-refused")"
+  exit 1
+fi
 if [ -f "$here/running" ] && kill -0 "$(cat "$here/running")" 2>/dev/null; then
   result '{"conflict":{"code":"job_running","jobId":null}}'
   exit
@@ -1016,6 +1169,41 @@ exit 1
                 (job.state, job.error.map(|error| error.code))
             }
 
+            fn journal_answers(&self, action: &str, value: Value) {
+                std::fs::write(
+                    self.package.path().join(format!("journal-{action}")),
+                    value.to_string(),
+                )
+                .unwrap();
+            }
+
+            fn journal_is_busy_for(&self, action: &str) {
+                std::fs::write(
+                    self.package
+                        .path()
+                        .join(format!("journal-{action}-refused")),
+                    "busy",
+                )
+                .unwrap();
+            }
+
+            fn journal_calls(&self) -> Vec<String> {
+                std::fs::read_to_string(self.package.path().join("journal-calls"))
+                    .unwrap_or_default()
+                    .lines()
+                    .map(str::to_owned)
+                    .collect()
+            }
+
+            async fn cancel_reply(&self, id: &str) -> (u16, Value) {
+                let reply = self.jobs.cancel(&self.native, id.to_owned(), true).await;
+                let status = reply.status().as_u16();
+                let bytes = axum::body::to_bytes(reply.into_body(), 65_536)
+                    .await
+                    .unwrap();
+                (status, serde_json::from_slice(&bytes).unwrap())
+            }
+
             async fn cancel_and_words(&self, id: &str) -> (String, String, String) {
                 let reply = self.jobs.cancel(&self.native, id.to_owned(), true).await;
                 assert_eq!(reply.status(), 200);
@@ -1147,6 +1335,54 @@ exit 1
         }
 
         #[tokio::test(flavor = "multi_thread")]
+        async fn a_sign_in_cancelled_before_its_turn_is_ended_at_once_and_never_prepares() {
+            let door = FrontDoor::open();
+            let package = door.package.path().to_owned();
+            let turn = door.jobs.turn("codex").await.expect("the provider turn");
+            let id = door.start_flow(door.codex_instance_flow()).await;
+
+            let answer = door.cancel(&id).await;
+
+            assert_eq!(
+                state(&answer),
+                CANCELLED,
+                "a cancel of a waiting sign-in is answered at once"
+            );
+            drop(turn);
+            drop(
+                door.jobs
+                    .turn("codex")
+                    .await
+                    .expect("the turn is given back"),
+            );
+            assert!(
+                !package.join("codex-calls").exists(),
+                "a sign-in ended before its turn never starts a program"
+            );
+        }
+
+        #[tokio::test(flavor = "multi_thread")]
+        async fn a_sign_in_first_heard_of_as_waiting_is_asked_to_stop_not_called_cancelled() {
+            let door = FrontDoor::open();
+            std::fs::write(door.package.path().join("silent"), "").unwrap();
+            let id = "job_0000000000000000".to_string();
+            let mut job = door
+                .codex_instance_flow()
+                .initial(id.clone())
+                .expect("a starting job");
+            job.state = "waiting".into();
+            door.jobs.observe(job);
+
+            let answer = door.cancel(&id).await;
+
+            assert_eq!(
+                state(&answer),
+                STILL_RUNNING,
+                "a sign-in past starting has a program to stop, so it is not ended here"
+            );
+        }
+
+        #[tokio::test(flavor = "multi_thread")]
         async fn a_cancel_answers_what_the_stop_has_shown() {
             for (tool, expected) in [
                 ("confirmed", CANCELLED),
@@ -1162,6 +1398,99 @@ exit 1
                 assert_eq!(state(&two), expected, "{tool}, a second cancel");
                 assert_eq!(state(&door.next(&id).await), expected, "{tool}, the event");
             }
+        }
+
+        fn journal_job(id: &str, state: &str) -> Value {
+            json!({
+                "id": id, "provider": "antigravity", "kind": "supervised-cli",
+                "mode": "signin-again", "accountId": null, "profileName": "fixture",
+                "platform": "ubuntu", "state": state, "verification": null, "result": null,
+                "error": null, "startedAt": "2026-12-23T00:00:00.000Z",
+                "updatedAt": "2026-12-23T00:00:00.000Z", "expiresAt": "2026-12-23T00:15:00.000Z"
+            })
+        }
+
+        #[tokio::test(flavor = "multi_thread")]
+        async fn a_cancel_of_a_sign_in_this_dashboard_does_not_hold_is_asked_of_the_journal() {
+            let door = FrontDoor::open();
+            let id = "job_0000000000000001";
+            door.journal_answers(
+                "get",
+                json!({"action":"get","job":journal_job(id, "waiting")}),
+            );
+            door.journal_answers(
+                "cancel",
+                json!({"action":"cancel","job":journal_job(id, "cancelled")}),
+            );
+
+            let (status, job) = door.cancel_reply(id).await;
+
+            assert_eq!(status, 200, "{job}");
+            assert_eq!(job["state"], "cancelled", "{job}");
+            assert_eq!(job["id"], id, "{job}");
+            assert_eq!(
+                door.journal_calls(),
+                ["signin-session get", "signin-session cancel"],
+                "the cancel's own answer is used, so no third read is needed"
+            );
+        }
+
+        #[tokio::test(flavor = "multi_thread")]
+        async fn a_cancel_the_journal_is_too_busy_for_asks_to_try_again() {
+            for action in ["get", "cancel"] {
+                let door = FrontDoor::open();
+                let id = "job_0000000000000001";
+                door.journal_answers("get", json!({"job": journal_job(id, "waiting")}));
+                door.journal_is_busy_for(action);
+
+                let (status, body) = door.cancel_reply(id).await;
+
+                assert_eq!(status, 503, "{action}: {body}");
+                assert_eq!(body["code"], "signin_busy", "{action}: {body}");
+            }
+        }
+
+        #[tokio::test(flavor = "multi_thread")]
+        async fn a_cancel_of_a_sign_in_the_journal_does_not_know_is_unknown() {
+            let door = FrontDoor::open();
+
+            let (status, body) = door.cancel_reply("job_0000000000000002").await;
+
+            assert_eq!(status, 404, "{body}");
+            assert_eq!(body["code"], "unknown_job", "{body}");
+            assert_eq!(door.journal_calls(), ["signin-session get"], "{body}");
+        }
+
+        #[tokio::test(flavor = "multi_thread")]
+        async fn a_cancel_of_a_sign_in_this_dashboard_holds_never_asks_the_journal() {
+            let mut door = FrontDoor::open();
+            std::fs::write(door.package.path().join("confirmed"), "").unwrap();
+            let id = door.start().await;
+            assert_eq!(door.next(&id).await, ("waiting".into(), None));
+
+            assert_eq!(state(&door.cancel(&id).await), CANCELLED);
+            assert!(
+                door.journal_calls().is_empty(),
+                "a sign-in held here is stopped here"
+            );
+        }
+
+        #[tokio::test(flavor = "multi_thread")]
+        async fn a_cancel_of_a_sign_in_that_has_ended_answers_its_end() {
+            let door = FrontDoor::open();
+            let id = "job_0000000000000003";
+            let mut ended = door
+                .codex_instance_flow()
+                .initial(id.to_owned())
+                .expect("a starting job");
+            ended.state = "cancelled".into();
+            door.jobs.observe(ended);
+
+            assert_eq!(state(&door.cancel(id).await), CANCELLED);
+            assert!(
+                door.journal_calls().is_empty(),
+                "an ended sign-in has nothing to ask"
+            );
         }
 
         const PREPARED: &str = r#"{"status":"ok","argv":["/bin/sh","-c","true"]}"#;
@@ -1392,6 +1721,94 @@ exit 1
             assert_eq!(
                 door.next(&id).await,
                 ("failed".into(), Some("still_running".into()))
+            );
+        }
+
+        async fn r3_start_refused_as(cause: &str) -> Option<String> {
+            let mut door = FrontDoor::open();
+            std::fs::write(door.package.path().join("start-refused"), cause).unwrap();
+            let id = door.start().await;
+            let (state, code) = door.next(&id).await;
+            assert_eq!(state, "failed");
+            code
+        }
+
+        #[tokio::test(flavor = "multi_thread")]
+        async fn r3_a_start_beside_a_held_job_asks_to_try_again() {
+            assert_eq!(
+                r3_start_refused_as("busy").await.as_deref(),
+                Some("still_running")
+            );
+        }
+
+        #[tokio::test(flavor = "multi_thread")]
+        async fn r3_neighbour_a_start_that_could_not_be_written_says_so() {
+            assert_eq!(
+                r3_start_refused_as("not_writable").await.as_deref(),
+                Some("write_failed")
+            );
+        }
+
+        async fn r3_get(prepare: impl FnOnce(&FrontDoor)) -> (u16, Value) {
+            let door = FrontDoor::open();
+            prepare(&door);
+            let mut request = Request::builder()
+                .method(Method::GET)
+                .body(axum::body::Body::empty())
+                .unwrap();
+            request
+                .extensions_mut()
+                .insert(DashboardAccess::test_browser());
+            let reply = door
+                .jobs
+                .clone()
+                .handle(&door.native, Action::Get, "job_0123456789abcdef", request)
+                .await;
+            let status = reply.status().as_u16();
+            let bytes = axum::body::to_bytes(reply.into_body(), 65_536)
+                .await
+                .unwrap();
+            let value: Value = serde_json::from_slice(&bytes).unwrap();
+            println!(
+                "R3DATA front door get: {status} {} {}",
+                value["state"], value["error"]
+            );
+            (status, value)
+        }
+
+        #[tokio::test(flavor = "multi_thread")]
+        async fn r3_a_job_the_journal_calls_busy_is_not_shown_as_restarted() {
+            let (status, value) = r3_get(|door| door.journal_is_busy_for("get")).await;
+            assert_eq!((status, value["code"].as_str()), (503, Some("signin_busy")));
+        }
+
+        #[tokio::test(flavor = "multi_thread")]
+        async fn r3_neighbour_a_job_the_journal_answers_is_shown_as_it_is() {
+            let (status, value) = r3_get(|door| {
+                door.journal_answers(
+                    "get",
+                    json!({"job": journal_job("job_0123456789abcdef", "succeeded")}),
+                );
+            })
+            .await;
+            assert_eq!((status, value["state"].as_str()), (200, Some("succeeded")));
+        }
+
+        #[tokio::test(flavor = "multi_thread")]
+        async fn r3_neighbour_a_job_the_journal_no_longer_holds_is_unknown() {
+            let (status, value) =
+                r3_get(|door| door.journal_answers("get", json!({"job": null}))).await;
+            assert_eq!((status, value["code"].as_str()), (404, Some("unknown_job")));
+        }
+
+        #[tokio::test(flavor = "multi_thread")]
+        async fn r3_neighbour_a_job_the_journal_never_had_is_restarted() {
+            let placeholder = restarted_placeholder("job_0123456789abcdef", None);
+            let (status, value) =
+                r3_get(|door| door.journal_answers("get", json!({"job": placeholder}))).await;
+            assert_eq!(
+                (status, value["error"]["code"].as_str()),
+                (200, Some("server_restarted"))
             );
         }
     }

@@ -84,6 +84,9 @@ pub struct LiveIdentity {
     pub subject: String,
     /// When the proof was taken, as the stored ISO word.
     pub verified_at: String,
+    /// When the login file this identity was read from was read, as the stored ISO word.
+    /// Absent for a saved copy, which has only the moment Google answered.
+    pub read_at: Option<String>,
     /// `provider-userinfo` or `native-runtime`.
     pub source: String,
 }
@@ -107,6 +110,10 @@ impl LiveIdentity {
             email,
             subject: subject.to_owned(),
             verified_at: verified_at.to_owned(),
+            read_at: value
+                .get("readAt")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
             source: source.to_owned(),
         })
     }
@@ -120,6 +127,13 @@ impl LiveIdentity {
     /// `now - Date.parse(verifiedAt)`, or `None` when the word does not parse.
     pub fn age_ms(&self, now_ms: i64) -> Option<i64> {
         Some(now_ms - js_date(&self.verified_at)?)
+    }
+
+    /// `now - Date.parse(readAt)`, or the same of `verifiedAt` for a saved copy that never
+    /// says when its file was read.
+    pub fn read_age_ms(&self, now_ms: i64) -> Option<i64> {
+        let at = self.read_at.as_deref().unwrap_or(&self.verified_at);
+        Some(now_ms - js_date(at)?)
     }
 }
 
@@ -396,7 +410,7 @@ pub(crate) fn read_inventory(
         return Value::Array(rows);
     }
     let selected_key = live.and_then(|identity| {
-        let age = identity.age_ms(now_ms)?;
+        let age = identity.read_age_ms(now_ms)?;
         (-IDENTITY_FUTURE_TOLERANCE_MS..=IDENTITY_MAX_AGE_MS)
             .contains(&age)
             .then(|| identity.identity_key())

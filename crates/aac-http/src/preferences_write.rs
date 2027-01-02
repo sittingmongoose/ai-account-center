@@ -23,23 +23,13 @@ pub(crate) const INPUT_CAP: usize = 512 * 1024;
 
 pub(crate) fn retry_busy_lease<T>(
     deadline: Instant,
-    mut claim: impl FnMut() -> Result<T, Decline>,
+    claim: impl FnMut() -> Result<T, Decline>,
 ) -> Result<T, Decline> {
-    loop {
-        match claim() {
-            Err(Decline::Busy) => {
-                let remaining = deadline.saturating_duration_since(Instant::now());
-                if remaining.is_zero() {
-                    return Err(Decline::Busy);
-                }
-                std::thread::sleep(remaining.min(Duration::from_millis(5)));
-                if Instant::now() >= deadline {
-                    return Err(Decline::Busy);
-                }
-            }
-            result => return result,
-        }
-    }
+    aac_files::wait_while(
+        deadline.saturating_duration_since(Instant::now()),
+        |decline| *decline == Decline::Busy,
+        claim,
+    )
 }
 
 #[derive(Deserialize, Serialize)]

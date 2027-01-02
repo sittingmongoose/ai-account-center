@@ -1,4 +1,9 @@
 //! Host agent with bounded, deadline-controlled NDJSON requests.
+/// Reading Antigravity banked quota resets from agy's own local CLI server (`agy-banked` verb).
+pub mod agy_banked;
+/// Claiming one Antigravity banked quota reset through agy's own local CLI server
+/// (`agy-banked-claim` verb).
+pub mod agy_reset;
 #[allow(missing_docs)]
 pub mod agy_usage;
 pub mod allocator;
@@ -37,6 +42,7 @@ mod launch;
 mod logins;
 mod muse_login;
 mod pins;
+mod private_home;
 mod proof;
 mod quota;
 mod rollback;
@@ -633,6 +639,12 @@ async fn dispatch(request: &Request) -> Result<serde_json::Value, Failure> {
     }
     if request.verb == "agy-usage" {
         return agy_usage::run_verb(&request.args, request.deadline_ms).await;
+    }
+    if request.verb == agy_banked::VERB {
+        return agy_banked::run_verb(&request.args, request.deadline_ms).await;
+    }
+    if request.verb == agy_reset::VERB {
+        return agy_reset::run_verb(&request.args, request.deadline_ms).await;
     }
     if request.verb == "web-session" {
         return web_session::run_verb(&request.args).await;

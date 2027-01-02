@@ -160,7 +160,7 @@ pub struct DetailsView {
     /// The Home section the account is in, or "".
     #[serde(deserialize_with = "nullable")]
     pub section_id: String,
-    /// "claim" (Claude, Codex), "zai", "qwen" or "".
+    /// "claim" (Claude, Codex, an Antigravity account with a login of its own), "zai", "qwen" or "".
     #[serde(deserialize_with = "nullable")]
     pub resets_mode: String,
     /// The resets the usage reading lists.

@@ -227,7 +227,7 @@ pub fn usage_view_with_data(
         shown.iter().filter(|m| m.unreconciled).collect();
     let no_rate = shown
         .iter()
-        .filter(|m| m.mode != "rates" && !m.unreconciled && !m.none)
+        .filter(|m| m.mode == "shares" && !m.unreconciled && !m.none)
         .count();
     let cached = data.status == "cached";
     let status_note = if data.available {

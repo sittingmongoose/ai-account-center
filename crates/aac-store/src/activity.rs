@@ -3323,6 +3323,8 @@ pub struct RangeQuery {
     pub by_computer: bool,
     #[serde(default)]
     pub session_sample: Option<usize>,
+    #[serde(default)]
+    pub dense_days: Vec<u64>,
 }
 
 fn names_list(map: &mut BTreeMap<String, usize>, list: &mut Vec<String>, text: String) -> usize {
@@ -3348,10 +3350,12 @@ struct Sum {
     fallback_missing: bool,
     events: u64,
     events_missing: bool,
+    last: u64,
 }
 
 impl Sum {
-    fn add(&mut self, c: &Cell) {
+    fn add(&mut self, at: u64, c: &Cell) {
+        self.last = self.last.max(at);
         self.i += c.i;
         self.o += c.o;
         self.cw += c.cw;
@@ -3397,7 +3401,7 @@ pub fn range(engine: &Engine, q: &RangeQuery) -> Result<Json> {
         let (mut tools_m, mut routes_m, mut models_m, mut comps_m) =
             (BTreeMap::new(), BTreeMap::new(), BTreeMap::new(), BTreeMap::new());
         let (mut tools, mut routes, mut models, mut comps) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
-        let mut sums: BTreeMap<(u64, u32, u32, u32, u32, u32), Sum> = BTreeMap::new();
+        let mut sums: BTreeMap<(u64, u32, u32, u32, u32, u32, u8), Sum> = BTreeMap::new();
         let mut flagged: BTreeMap<(u32, u32), (u64, u64)> = BTreeMap::new();
         let lo = Key::new().u32((q.from_ms / DAY_MS) as u32);
         let hi = Key::new().u32((q.to_ms / DAY_MS) as u32).u32(u32::MAX).u32(u32::MAX);
@@ -3419,15 +3423,17 @@ pub fn range(engine: &Engine, q: &RangeQuery) -> Result<Json> {
                 } else {
                     at
                 };
+                let dense = day_res && q.dense_days.contains(&bucket);
                 let key = (
-                    bucket,
+                    if dense { at } else { bucket },
                     if q.by_computer { c } else { 0 },
                     t,
                     cell.route,
                     cell.model,
                     cell.quality,
+                    if day_res && !dense { 1u8 } else { 0u8 },
                 );
-                sums.entry(key).or_default().add(&cell);
+                sums.entry(key).or_default().add(at, &cell);
                 if cell.quality != 0 {
                     let span = flagged.entry((t, cell.quality)).or_insert((at, at));
                     span.0 = span.0.min(at);
@@ -3439,7 +3445,7 @@ pub fn range(engine: &Engine, q: &RangeQuery) -> Result<Json> {
             }
         }
         let mut rows = Vec::with_capacity(sums.len());
-        for ((bucket, c, t, r, m, quality), s) in sums {
+        for ((bucket, c, t, r, m, quality, day_row), s) in sums {
             let ci = if q.by_computer {
                 json!(names_list(&mut comps_m, &mut comps, names.get(K_COMPUTER, c)?))
             } else {
@@ -3462,7 +3468,9 @@ pub fn range(engine: &Engine, q: &RangeQuery) -> Result<Json> {
                 Sum::known(s.cost, s.cost_missing),
                 Sum::known(s.fallback, s.fallback_missing),
                 Sum::known(s.events, s.events_missing),
-                quality
+                quality,
+                day_row,
+                s.last
             ]));
         }
         let mut quality_out = Vec::with_capacity(flagged.len());

@@ -10,6 +10,7 @@ use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 #[cfg(windows)]
 pub mod windows_acl;
@@ -330,6 +331,40 @@ impl Drop for ConfigLock {
     }
 }
 
+/// The wait a claim uses when its caller has no limit of its own.
+pub const BUSY_WAIT: Duration = Duration::from_secs(2);
+
+const BUSY_STEP: Duration = Duration::from_millis(10);
+
+/// Ask again while the cause is busy, up to `maximum`, and never wait on another cause.
+pub fn wait_while_busy<T>(
+    maximum: Duration,
+    attempt: impl FnMut() -> Result<T, Failure>,
+) -> Result<T, Failure> {
+    wait_while(
+        maximum,
+        |error: &Failure| error.cause == Cause::Busy,
+        attempt,
+    )
+}
+
+/// The one wait, for a caller whose error is not a [`Failure`].
+pub fn wait_while<T, E>(
+    maximum: Duration,
+    busy: impl Fn(&E) -> bool,
+    mut attempt: impl FnMut() -> Result<T, E>,
+) -> Result<T, E> {
+    let start = Instant::now();
+    loop {
+        match attempt() {
+            Err(error) if busy(&error) && start.elapsed() < maximum => {
+                std::thread::sleep(BUSY_STEP);
+            }
+            result => return result,
+        }
+    }
+}
+
 /// Cross-process lease shared with the TypeScript writer for short filesystem operations.
 #[derive(Debug)]
 pub struct WriterLease {
@@ -341,16 +376,8 @@ pub struct WriterLease {
 
 impl WriterLease {
     /// Wait briefly for another writer, without retrying filesystem or policy errors.
-    pub fn take(path: &Path, wait: std::time::Duration) -> Result<Self, Failure> {
-        let start = std::time::Instant::now();
-        loop {
-            match Self::try_take(path) {
-                Err(error) if error.cause == Cause::Busy && start.elapsed() < wait => {
-                    std::thread::sleep(std::time::Duration::from_millis(5));
-                }
-                result => return result,
-            }
-        }
+    pub fn take(path: &Path, wait: Duration) -> Result<Self, Failure> {
+        wait_while_busy(wait, || Self::try_take(path))
     }
 
     /// Acquire the lease without blocking. The parent must already exist.
@@ -1714,6 +1741,12 @@ pub fn try_lock_file(path: &Path) -> Result<FileLease, Failure> {
     FileLease::try_hold(open_lock(path)?).map_err(|_| Failure::new(Cause::Busy, "file lease busy"))
 }
 
+/// Take the same kernel lease as [`try_lock_file`], sleeping in the kernel until its holder lets go.
+/// Only for a thread of its own: the wait has no limit.
+pub fn lock_file(path: &Path) -> Result<FileLease, Failure> {
+    Ok(FileLease::hold(open_lock(path)?)?)
+}
+
 fn open_folder(path: &Path) -> Result<File, Failure> {
     #[cfg(unix)]
     {
@@ -2656,5 +2689,27 @@ mod tests {
         assert!(open_folder(&junction).is_err());
         assert!(!base.join("store-target").join(".writer.lock").exists());
         assert!(open_folder(&base).is_ok());
+    }
+
+    fn attempts_with(cause: Cause) -> usize {
+        let mut attempts = 0;
+        let answer = wait_while_busy(Duration::from_millis(100), || {
+            attempts += 1;
+            Err::<(), _>(Failure::new(cause, "fixture"))
+        });
+        assert_eq!(answer.unwrap_err().cause, cause);
+        attempts
+    }
+
+    #[test]
+    fn the_one_wait_asks_once_when_the_cause_is_not_busy() {
+        for cause in [Cause::Refused, Cause::NotWritable, Cause::PermissionDenied] {
+            assert_eq!(attempts_with(cause), 1, "{cause:?}");
+        }
+    }
+
+    #[test]
+    fn neighbour_the_one_wait_asks_again_while_busy() {
+        assert!(attempts_with(Cause::Busy) > 1);
     }
 }

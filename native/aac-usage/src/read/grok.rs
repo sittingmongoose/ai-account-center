@@ -1854,7 +1854,7 @@ mod tests {
         assert!(!collector.usage_partial.contains(KIND));
     }
 
-    #[cfg(unix)]
+    #[cfg(all(unix, not(target_os = "macos")))]
     #[test]
     fn unix_non_utf8_folder_name_is_not_reported_as_complete_usage() {
         use std::os::unix::ffi::OsStrExt;
@@ -1881,6 +1881,39 @@ mod tests {
                 "no folder was left out, so the answer is whole"
             );
         }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_mac_folder_name_that_is_not_utf8_is_refused_and_the_scan_stays_complete() {
+        use std::os::unix::ffi::OsStrExt;
+
+        let home = tempfile::tempdir().unwrap();
+        let listed = session(home.path(), "local", &[("local", now(), 20)]);
+        let folder = listed.parent().unwrap();
+        let renamed = folder.parent().unwrap().join(std::ffi::OsStr::from_bytes(b"\xff"));
+        assert!(std::fs::rename(folder, renamed).is_err());
+        let mut collector = Collector::new(0, 60.0, Map::new());
+        collect(&mut collector, home.path(), &env(home.path()));
+        assert_eq!(input(&collector), 20);
+        assert!(!collector.usage_partial.contains(KIND));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unix_unreadable_folder_is_not_reported_as_complete_usage() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let home = tempfile::tempdir().unwrap();
+        session(home.path(), "local", &[("local", now(), 20)]);
+        let shut = session(home.path(), "shut", &[("shut", now(), 40)]);
+        let folder = shut.parent().unwrap().to_path_buf();
+        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let mut collector = Collector::new(0, 60.0, Map::new());
+        collect(&mut collector, home.path(), &env(home.path()));
+        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(input(&collector), 20);
+        assert!(collector.usage_partial.contains(KIND));
     }
 
     #[test]

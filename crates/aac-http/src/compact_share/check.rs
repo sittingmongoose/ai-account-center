@@ -524,15 +524,9 @@ fn claim_readers_check(
     root: &std::path::Path,
     name: &str,
 ) -> Result<aac_files::OwnedStore, aac_core::Failure> {
-    for delay_ms in [5_u64, 10, 20, 40, 80] {
-        match owners.claim(rows, "readers-check", root, Some(name)) {
-            Err(err) if err.cause == aac_core::Cause::Busy => {
-                std::thread::sleep(std::time::Duration::from_millis(delay_ms));
-            }
-            other => return other,
-        }
-    }
-    owners.claim(rows, "readers-check", root, Some(name))
+    aac_files::wait_while_busy(std::time::Duration::from_millis(155), || {
+        owners.claim(rows, "readers-check", root, Some(name))
+    })
 }
 
 fn write_files_compact(rows: &[CompactCheckRow], pins: &PinPool, out: &mut String) {

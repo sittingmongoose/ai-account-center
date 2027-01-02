@@ -16,11 +16,14 @@ impl World {
             &antigravity_login(email, name),
         );
         let digest = |word: String| aac_core::sha256_hex(word.as_bytes());
+        let proof = json!({
+            "email": email, "subject": if email == AGY_EMAIL { "1234" } else { "9999" },
+            "access": digest(format!("antigravity-t3-access:access-{name}")),
+            "verifiedAt": now()});
+        let folder = aac_core::sha256_hex(b"antigravity-work");
         let proofs = json!({"version": 2, "proofs": {
-            (digest(format!("antigravity-t3:refresh-{name}"))): {
-                "email": email, "subject": if email == AGY_EMAIL { "1234" } else { "9999" },
-                "access": digest(format!("antigravity-t3-access:access-{name}")),
-                "verifiedAt": now()}}});
+            (digest(format!("antigravity-t3:{folder}:refresh-{name}"))): proof.clone(),
+            (digest(format!("antigravity-t3:native:refresh-{name}"))): proof}});
         private(
             &self
                 .login_home
@@ -279,6 +282,190 @@ async fn antigravity_signin_on_a_computer_without_agy_says_so() {
         error["message"],
         "agy is not installed on the VM. Nothing was changed."
     );
+}
+
+#[tokio::test]
+async fn antigravity_signin_again_is_accepted_over_this_dashboards_own_clean_up_marker() {
+    let mut world = World::open(LoginOn::AnotherComputer).await;
+    let pid = world.dashboard_pid().expect("the dashboard runs");
+    let start = aac_files::profile_writes::process_start_ticks(pid).expect("its start time");
+    let started = now();
+    let marker = world.ccs.join("antigravity-signin/alpha.running");
+    fs::create_dir_all(marker.parent().expect("marker folder")).expect("marker folder");
+    fs::write(
+        &marker,
+        json!({"pid": pid, "startedAt": started, "processStart": start, "bootId": null})
+            .to_string(),
+    )
+    .expect("the marker");
+
+    let (status, body) = world
+        .post("/api/accounts/antigravity:profile:alpha/signin-again")
+        .await;
+    assert_eq!(
+        status,
+        StatusCode::ACCEPTED,
+        "this dashboard's own clean-up no longer refuses the next sign-in: {body}"
+    );
+    let id = body["job"]["id"].as_str().expect("job id").to_owned();
+    let job = world.job(&id, &["failed", "succeeded", "cancelled"]).await;
+    assert_eq!(
+        job["state"], "failed",
+        "and the marker is still claimed by only one sign-in at a time: {job}"
+    );
+    assert_eq!(
+        fs::read_to_string(&marker).expect("the marker stays"),
+        json!({"pid": pid, "startedAt": started, "processStart": start, "bootId": null})
+            .to_string(),
+        "the click did not release this dashboard's marker before its clean-up answered"
+    );
+}
+
+async fn waits_for_the_earlier_clean_up(world: &mut World) -> (HeldAnswer, String) {
+    let _first_ends = end_of_the_program_holding(&world.login_home.join("alive"));
+    let held = world.hold_the_answer_to(r#""action":"discard""#);
+    let first = world.antigravity_waiting_for_the_code().await;
+    world.paste(&first, "good-code").await;
+    let done = world.job(&first, &["succeeded"]).await;
+    assert_eq!(done["result"]["email"], AGY_EMAIL, "{done}");
+    held.arrived().await;
+
+    let (status, body) = world
+        .post("/api/accounts/antigravity:profile:alpha/signin-again")
+        .await;
+    assert_eq!(
+        status,
+        StatusCode::ACCEPTED,
+        "a click during the clean-up is accepted: {body}"
+    );
+    let second = body["job"]["id"].as_str().expect("job id").to_owned();
+    assert_eq!(
+        body["job"]["state"], "starting",
+        "and it says it has not started: {body}"
+    );
+    (held, second)
+}
+
+#[tokio::test]
+async fn antigravity_signin_again_waits_until_the_earlier_clean_up_has_ended() {
+    let mut world = World::open(LoginOn::AnotherComputer).await;
+    world.google_answers_for(AGY_EMAIL, "new");
+    let (held, second) = waits_for_the_earlier_clean_up(&mut world).await;
+
+    let (status, job) = world
+        .get(&format!("/api/accounts/signin-jobs/{second}"))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{job}");
+    assert_eq!(
+        job["state"], "starting",
+        "no second program runs before the first clean-up has answered: {job}"
+    );
+
+    let second_ends = end_of_the_program_holding(&world.login_home.join("alive"));
+    held.deliver().await;
+    let waiting = world.job(&second, &["awaiting_code"]).await;
+    assert_eq!(
+        waiting["verification"]["url"], AGY_PAGE,
+        "and then it shows its own page: {waiting}"
+    );
+
+    world
+        .post(&format!("/api/accounts/signin-jobs/{second}/cancel"))
+        .await;
+    world.job(&second, &["cancelled"]).await;
+    world.staged_login_discarded().await;
+    within("the second program's end", second_ends)
+        .await
+        .unwrap();
+    assert_eq!(world.staged_antigravity_homes(), 0);
+}
+
+#[tokio::test]
+async fn antigravity_signin_again_cancelled_while_it_waits_is_ended_at_once() {
+    let mut world = World::open(LoginOn::AnotherComputer).await;
+    world.google_answers_for(AGY_EMAIL, "new");
+    let (held, second) = waits_for_the_earlier_clean_up(&mut world).await;
+
+    let (status, body) = within(
+        "the cancel of a waiting sign-in",
+        world.post(&format!("/api/accounts/signin-jobs/{second}/cancel")),
+    )
+    .await;
+
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        body["state"], "cancelled",
+        "a sign-in cancelled while it waits is ended before it starts: {body}"
+    );
+
+    held.deliver().await;
+    world.staged_login_discarded().await;
+    let (status, job) = world
+        .get(&format!("/api/accounts/signin-jobs/{second}"))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{job}");
+    assert_eq!(
+        job["state"], "cancelled",
+        "and it never starts a program of its own: {job}"
+    );
+    assert_eq!(world.staged_antigravity_homes(), 0);
+}
+
+#[tokio::test]
+async fn antigravity_signin_again_still_refuses_a_marker_of_another_process() {
+    let world = World::open(LoginOn::AnotherComputer).await;
+    let marker = world.ccs.join("antigravity-signin/alpha.running");
+    fs::create_dir_all(marker.parent().expect("marker folder")).expect("marker folder");
+    fs::write(&marker, "the terminal command is signing in").expect("the marker");
+
+    let (status, body) = world
+        .post("/api/accounts/antigravity:profile:alpha/signin-again")
+        .await;
+    assert_eq!(
+        status,
+        StatusCode::CONFLICT,
+        "another process's sign-in is refused: {body}"
+    );
+    assert_eq!(body["code"], "signin_running", "{body}");
+}
+
+#[tokio::test]
+async fn antigravity_clean_up_that_cannot_finish_is_logged_once_without_a_path() {
+    let mut world = World::open(LoginOn::AnotherComputer).await;
+    world.google_answers_for(AGY_EMAIL, "new");
+    let ended = end_of_the_program_holding(&world.login_home.join("alive"));
+    let id = world.antigravity_waiting_for_the_code().await;
+    world.paste(&id, "good-code").await;
+    world.job(&id, &["succeeded"]).await;
+    within("the program's end", ended).await.unwrap();
+
+    world.stop_the_dashboard().await;
+    fs::write(world.scope.join("unreachable"), "").expect("the computer stops answering");
+    world.start_the_dashboard().await;
+
+    let current = world.ccs.join("logs/current.jsonl");
+    let logged = |entry: &Value| {
+        entry["level"] == "warn" && entry["message"] == aac_core::signin::LEFT_STAGED_HOME
+    };
+    within(
+        "the clean-up of the left-behind home",
+        world.until_printed("aac-http ended sign-ins settled"),
+    )
+    .await;
+    let found: Vec<Value> = fs::read_to_string(&current)
+        .unwrap_or_default()
+        .lines()
+        .map(|line| serde_json::from_str(line).expect("every log line is one JSON entry"))
+        .collect();
+    let said: Vec<&Value> = found.iter().filter(|entry| logged(entry)).collect();
+    assert_eq!(said.len(), 1, "one line about the clean-up in {found:#?}");
+    let line = said[0].to_string();
+    for leaked in ["/", "@", "alpha", AGY_EMAIL] {
+        assert!(
+            !line.contains(leaked),
+            "the line holds no path, address or name: {line}"
+        );
+    }
 }
 
 #[tokio::test]

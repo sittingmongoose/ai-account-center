@@ -9,6 +9,12 @@
       "behaviourTest": "uncovered"
     },
     {
+      "file": "crates/aac-agent/src/agy_banked.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
       "file": "crates/aac-agent/src/agy_usage.rs",
       "kind": "internal",
       "evidence": [],
@@ -387,6 +393,13 @@
       ]
     },
     {
+      "file": "crates/aac-agent/src/signin_session/verb.rs",
+      "kind": "safety",
+      "evidence": [
+        "safety"
+      ]
+    },
+    {
       "file": "crates/aac-agent/src/web_session/muse.rs",
       "kind": "safety",
       "evidence": [
@@ -414,6 +427,18 @@
       "evidence": [
         "helper"
       ]
+    },
+    {
+      "file": "crates/aac-agent/tests/agy_banked.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
+      "file": "crates/aac-agent/tests/agy_reset.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
     },
     {
       "file": "crates/aac-agent/tests/agy_verb.rs",
@@ -879,6 +904,12 @@
     },
     {
       "file": "crates/aac-http/src/account_usage/api_credits.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
+      "file": "crates/aac-http/src/account_usage/banked.rs",
       "kind": "internal",
       "evidence": [],
       "behaviourTest": "uncovered"
@@ -1628,6 +1659,13 @@
       ]
     },
     {
+      "file": "crates/aac-http/src/public_auth/native_owners/lifecycle_maintenance.rs",
+      "kind": "safety",
+      "evidence": [
+        "safety"
+      ]
+    },
+    {
       "file": "crates/aac-http/src/public_auth/native_owners/lifecycle_open.rs",
       "kind": "safety",
       "evidence": [
@@ -1720,6 +1758,13 @@
     },
     {
       "file": "crates/aac-http/src/public_auth/reset_routes.rs",
+      "kind": "safety",
+      "evidence": [
+        "safety"
+      ]
+    },
+    {
+      "file": "crates/aac-http/src/public_auth/reset_routes/antigravity_road_tests.rs",
       "kind": "safety",
       "evidence": [
         "safety"
@@ -2018,9 +2063,10 @@
     },
     {
       "file": "crates/aac-http/tests/it/codex_signin.rs",
-      "kind": "internal",
-      "evidence": [],
-      "behaviourTest": "uncovered"
+      "kind": "helper",
+      "evidence": [
+        "helper"
+      ]
     },
     {
       "file": "crates/aac-http/tests/it/config_settings_routes.rs",
@@ -2213,6 +2259,12 @@
     },
     {
       "file": "crates/aac-num/src/ecma.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
+      "file": "crates/aac-num/src/holds.rs",
       "kind": "internal",
       "evidence": [],
       "behaviourTest": "uncovered"
@@ -2732,6 +2784,12 @@
     },
     {
       "file": "crates/aac-status/tests/reset.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
+      "file": "crates/aac-status/tests/reset_agy.rs",
       "kind": "internal",
       "evidence": [],
       "behaviourTest": "uncovered"
@@ -3276,6 +3334,12 @@
       "behaviourTest": "uncovered"
     },
     {
+      "file": "crates/aac-views/src/analytics_usage_models.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
       "file": "crates/aac-views/src/analytics_usage_trend.rs",
       "kind": "internal",
       "evidence": [],
@@ -3397,6 +3461,12 @@
       "behaviourTest": "uncovered"
     },
     {
+      "file": "crates/aac-views/src/pricing/table.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
       "file": "crates/aac-views/src/registry.rs",
       "kind": "internal",
       "evidence": [],
@@ -3430,6 +3500,13 @@
     },
     {
       "file": "crates/aac-views/tests/analytics_usage_spec.rs",
+      "kind": "table",
+      "evidence": [
+        "table"
+      ]
+    },
+    {
+      "file": "crates/aac-views/tests/home_antigravity_banked.rs",
       "kind": "table",
       "evidence": [
         "table"
@@ -3528,6 +3605,12 @@
     },
     {
       "file": "crates/aac-xtask/src/pins.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
+      "file": "crates/aac-xtask/src/reimport.rs",
       "kind": "internal",
       "evidence": [],
       "behaviourTest": "uncovered"
@@ -4122,10 +4205,9 @@
     },
     {
       "file": "tests/unit/scripts/github/gh-test.test.ts",
-      "kind": "helper",
-      "evidence": [
-        "helper"
-      ]
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
     },
     {
       "file": "tests/unit/scripts/github/push-ci-workflow.test.ts",
@@ -4143,6 +4225,12 @@
     },
     {
       "file": "tests/unit/scripts/github/release-workflow.test.ts",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
+      "file": "tests/unit/scripts/github/rev2.test.ts",
       "kind": "internal",
       "evidence": [],
       "behaviourTest": "uncovered"
@@ -4759,6 +4847,12 @@
     },
     {
       "file": "web-dashboard/tests/browser/checks/claude-signins.check.mjs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
+      "file": "web-dashboard/tests/browser/checks/codex-other-home.check.mjs",
       "kind": "internal",
       "evidence": [],
       "behaviourTest": "uncovered"

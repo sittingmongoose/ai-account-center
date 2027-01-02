@@ -38,6 +38,7 @@ pub struct Grant {
     pub label: String,
     #[serde(deserialize_with = "nullable")]
     pub refills_text: String,
+    pub refills: Option<String>,
     pub provider_words: Option<String>,
     pub resets_left: u32,
     pub expires_at_ms: Option<f64>,
@@ -46,6 +47,16 @@ pub struct Grant {
     pub last_used_source: String,
     pub claimable: bool,
     pub claim_blocked_reason: Option<String>,
+}
+
+impl Grant {
+    fn refills_shown(&self, provider: &str) -> String {
+        match self.refills.as_deref() {
+            Some(limits) => limits.into(),
+            None if provider == "antigravity" => "Eligible Antigravity usage windows".into(),
+            None => refill_words(&self.kind).unwrap_or_default().into(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
@@ -89,6 +100,8 @@ pub struct ClaimResult {
     pub windows: Vec<Refilled>,
     #[serde(deserialize_with = "nullable")]
     pub unobserved_windows: Vec<String>,
+    pub answer_lost: bool,
+    pub still_left: Option<u32>,
     #[serde(deserialize_with = "nullable")]
     pub sent_usage: Vec<Refilled>,
 }
@@ -241,6 +254,21 @@ pub fn why_not(reason: &str, provider: &str) -> String {
         "unknown-grant-kind" => UNKNOWN_NOTE.into(),
         "provider-read-only" if provider == "zai" => "Z.ai cards are used in Z.ai; AAC only lists them.".into(),
         "provider-read-only" => "AAC can't use resets for this provider.".into(),
+        "usage-below-threshold" => "Google says your usage is still too low to use this reset.".into(),
+        "plan-manager-only" => "Google says only the plan's manager can use this reset.".into(),
+        "agy-too-old" => "The Antigravity CLI (agy) on the computer with this account's sign-in is missing or too old to use resets.".into(),
+        "grant-unavailable" if provider == "antigravity" => {
+            "Google says this reset can't be used right now and gives no reason.".into()
+        }
+        "credential-host-unavailable" if provider == "antigravity" => {
+            "The computer with this account's Antigravity sign-in is unavailable right now.".into()
+        }
+        "already-running" if provider == "antigravity" => {
+            "Another read or claim of resets is running on that computer. Try again in a moment.".into()
+        }
+        "grant-changed" if provider == "antigravity" => {
+            "This reset changed or went away since you opened it. Check the resets and try again.".into()
+        }
         "exact-grant-unavailable" | "unsupported-grant-id" => {
             "The provider didn't name this exact reset, so AAC can't pick it safely.".into()
         }
@@ -339,7 +367,10 @@ pub fn rows_from_inventory(inv: &Inventory, provider: &str, now_ms: f64) -> Vec<
                 Phase::Expired
             } else if reason == "redeeming" {
                 Phase::Redeeming
-            } else if reason == "grant-unavailable" {
+            } else if matches!(
+                reason.as_str(),
+                "grant-unavailable" | "usage-below-threshold" | "plan-manager-only"
+            ) {
                 Phase::NotYet
             } else {
                 Phase::Ready
@@ -357,7 +388,7 @@ pub fn rows_from_inventory(inv: &Inventory, provider: &str, now_ms: f64) -> Vec<
             } else if provider == "zai" {
                 g.label.clone()
             } else {
-                refill_words(&g.kind).unwrap_or_default().into()
+                g.refills_shown(provider)
             };
             let claimable =
                 g.claimable && phase == Phase::Ready && !unknown && !g.grant_key.is_empty();
@@ -664,6 +695,19 @@ pub fn result_said(r: &ClaimResult, provider: &str) -> Said {
     said
 }
 
+fn still_left_words(outcome: &str, left: u32) -> Option<String> {
+    match outcome {
+        "claimed" => Some(format!(
+            "Google confirmed this reset, but still shows {left} left."
+        )),
+        "not-applied" => Some(format!("No reset was taken off. Google shows {left} left.")),
+        "already-used" => Some(format!(
+            "This reset was used, by this click or somewhere else. Google shows {left} left."
+        )),
+        _ => None,
+    }
+}
+
 fn result_words(r: &ClaimResult, provider: &str) -> Said {
     let plain = |text: &str| Said {
         text: text.into(),
@@ -675,6 +719,12 @@ fn result_words(r: &ClaimResult, provider: &str) -> Said {
         bad: true,
         check: false,
     };
+    if let Some(words) = r
+        .still_left
+        .and_then(|left| still_left_words(&r.outcome, left))
+    {
+        return plain(&words);
+    }
     match r.outcome.as_str() {
         "claimed" if !r.unobserved_windows.is_empty() => {
             let limits = r.unobserved_windows.iter().map(|id| match id.as_str() {
@@ -719,6 +769,12 @@ fn result_words(r: &ClaimResult, provider: &str) -> Said {
             why_not(&r.refusal_reason, provider)
         )),
         "not-sent" => bad("AAC did not send this reset. Nothing was spent."),
+        "already-used" if r.answer_lost => {
+            plain("This reset is no longer in the account. It was used, by this click or somewhere else.")
+        }
+        "no-credit" if r.answer_lost => {
+            plain("This reset has expired. It isn't known whether it was used before that.")
+        }
         "no-credit" => bad("That reset is no longer there. Nothing was spent."),
         "already-used" => bad("That reset was already used."),
         "cooldown" => bad("The provider asked AAC to wait before another reset. Nothing was spent."),
@@ -726,6 +782,7 @@ fn result_words(r: &ClaimResult, provider: &str) -> Said {
         "rate-limited" => bad("Too many reset tries in a short time. Nothing was spent; wait a minute."),
         "signed-out" => bad("The provider says this login is signed out. Nothing was spent."),
         "identity-changed" => bad("The signed-in account changed. Nothing was spent."),
+        _ if provider == "antigravity" => bad("Google refused this reset right now. Nothing was spent."),
         _ => bad("The provider couldn't take the reset right now. Nothing was spent."),
     }
 }
@@ -2079,7 +2136,7 @@ impl ResetCtx {
     }
     fn shows_claim_evidence(&self) -> bool {
         match self.provider.get().as_str() {
-            "claude" | "codex" => true,
+            "claude" | "codex" | "antigravity" => true,
             "zai" => self
                 .load
                 .with(|load| matches!(load, Load::Ready(inv) if inv.evidence.is_some())),
@@ -3087,6 +3144,7 @@ fn ResetConfirm(rc: ResetCtx) -> impl IntoView {
             plural(have, "reset", "resets")
         );
         let banked = g.kind == "banked";
+        let openai_chooses = banked && rc.provider.get() == "codex";
         let zai = rc.provider.get() == "zai";
         let used = (banked || zai).then(|| used_now(&prepared.usage)).flatten();
         let expired = move || !sending && now.get() >= deadline;
@@ -3102,11 +3160,11 @@ fn ResetConfirm(rc: ResetCtx) -> impl IntoView {
                         <dl class="fp top">
                             <dt>"Account"</dt><dd data-probe="reset-dialog-account">{prepared.account.label.clone()}</dd>
                             <dt>"Reset"</dt><dd>{name.clone()}</dd>
-                            <dt>"Refills"</dt><dd>{g.refills_text.clone()}</dd>
+                            <dt>"Refills"</dt><dd data-probe="reset-dialog-refills">{g.refills.clone().unwrap_or_else(|| g.refills_text.clone())}</dd>
                             {used.map(|used| view! { <dt>"Used now"</dt><dd data-probe="reset-dialog-usage">{used}</dd> })}
                             <dt>"Expires"</dt><dd>{expires.unwrap_or_else(|| "No expiry given".into())}</dd>
                         </dl>
-                        {banked.then(|| view! { <p class="a-warn" data-probe="reset-dialog-openai">{OPENAI_CHOOSES}</p> })}
+                        {openai_chooses.then(|| view! { <p class="a-warn" data-probe="reset-dialog-openai">{OPENAI_CHOOSES}</p> })}
                         <p class="a-warn">{cost}</p>
                         {move || if sending {
                             view! { <p class="a-status" role="status">"Using the reset and reading the account again\u{2026}"</p> }.into_any()
@@ -4135,6 +4193,126 @@ mod tests {
             (rows[1].kind.as_str(), rows[1].result, rows[1].at_ms),
             ("Weekly reset", "Used, confirmed", 2.0)
         );
+    }
+
+    fn agy_grant(reason: Option<&str>) -> serde_json::Value {
+        let mut row = grant("banked", 2, Some(3.0), reason.is_none(), reason);
+        row["label"] = "Invented weekly reset".into();
+        row["refills"] = "Gemini weekly".into();
+        row
+    }
+
+    #[test]
+    fn an_antigravity_reset_names_its_limits_and_says_googles_reason() {
+        let rows = |provider: &str, row| rows_from_inventory(&inventory(vec![row]), provider, NOW);
+        let ready = rows("antigravity", agy_grant(None));
+        assert_eq!(
+            (
+                ready[0].phase,
+                ready[0].claimable,
+                ready[0].refills.as_str()
+            ),
+            (Phase::Ready, true, "Gemini weekly")
+        );
+        for (reason, words) in [
+            (
+                "usage-below-threshold",
+                "Google says your usage is still too low to use this reset.",
+            ),
+            (
+                "plan-manager-only",
+                "Google says only the plan's manager can use this reset.",
+            ),
+            (
+                "grant-unavailable",
+                "Google says this reset can't be used right now and gives no reason.",
+            ),
+        ] {
+            let row = &rows("antigravity", agy_grant(Some(reason)))[0];
+            assert_eq!(
+                (row.phase, row.claimable, row.note.as_str()),
+                (Phase::NotYet, false, words)
+            );
+        }
+        let codex = rows(
+            "codex",
+            grant("banked", 2, Some(3.0), false, Some("grant-unavailable")),
+        );
+        assert_eq!(codex[0].refills, "Codex limits OpenAI chooses");
+        assert_eq!(
+            codex[0].note,
+            "The provider says this reset can't be used yet."
+        );
+    }
+
+    #[test]
+    fn a_claim_that_ended_with_resets_left_says_how_many_google_shows() {
+        let said = |outcome: &str, left: serde_json::Value| {
+            let result = serde_json::json!({"outcome": outcome, "answerLost": outcome == "already-used", "stillLeft": left});
+            let said = result_said(&serde_json::from_value(result).unwrap(), "antigravity");
+            assert!(!said.bad && !said.check, "{}", said.text);
+            said.text
+        };
+        assert_eq!(
+            said("claimed", 2.into()),
+            "Google confirmed this reset, but still shows 2 left."
+        );
+        assert_eq!(
+            said("not-applied", 3.into()),
+            "No reset was taken off. Google shows 3 left."
+        );
+        assert_eq!(
+            said("already-used", 1.into()),
+            "This reset was used, by this click or somewhere else. Google shows 1 left."
+        );
+        assert_eq!(
+            said("claimed", serde_json::Value::Null),
+            "Reset applied and confirmed."
+        );
+    }
+
+    #[test]
+    fn an_antigravity_claim_that_got_no_answer_ends_in_words_that_blame_nobody() {
+        let said = |outcome: &str, lost: bool, provider: &str| {
+            result_said(
+                &ClaimResult {
+                    outcome: outcome.into(),
+                    answer_lost: lost,
+                    ..Default::default()
+                },
+                provider,
+            )
+            .text
+        };
+        assert_eq!(
+            said("already-used", true, "antigravity"),
+            "This reset is no longer in the account. It was used, by this click or somewhere else."
+        );
+        assert_eq!(
+            said("no-credit", true, "antigravity"),
+            "This reset has expired. It isn't known whether it was used before that."
+        );
+        assert_eq!(
+            said("no-credit", false, "antigravity"),
+            "That reset is no longer there. Nothing was spent."
+        );
+        assert_eq!(
+            said("unavailable", false, "antigravity"),
+            "Google refused this reset right now. Nothing was spent."
+        );
+        for (outcome, words) in [
+            ("already-used", "That reset was already used."),
+            (
+                "not-applied",
+                "The reset was not applied. The same pack is still available.",
+            ),
+            (
+                "unavailable",
+                "The provider couldn't take the reset right now. Nothing was spent.",
+            ),
+        ] {
+            assert_eq!(said(outcome, false, "codex"), words);
+        }
     }
 
     #[test]
