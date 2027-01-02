@@ -1230,7 +1230,10 @@ mod tests {
             "id": "codex:work", "provider": "codex", "status": "unavailable", "message": message
         });
         let (_, _, why, tip) = row_status(&account, None, &clock(1_763_121_600_000.0));
-        assert_eq!(why, "Nas1 did not answer", "no full stop before the line's next part");
+        assert_eq!(
+            why, "Nas1 did not answer",
+            "no full stop before the line's next part"
+        );
         assert_eq!(tip, message, "the tip keeps the account's sentence whole");
 
         let no_stop = json!({
@@ -1238,7 +1241,10 @@ mod tests {
             "message": "Nas1 did not answer"
         });
         let (_, _, why, _) = row_status(&no_stop, None, &clock(1_763_121_600_000.0));
-        assert_eq!(why, "Nas1 did not answer", "a sentence with no full stop is drawn as it is");
+        assert_eq!(
+            why, "Nas1 did not answer",
+            "a sentence with no full stop is drawn as it is"
+        );
     }
 
     #[test]
