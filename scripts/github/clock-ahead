@@ -4,6 +4,46 @@ set -uo pipefail
 self=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")
 root=$(cd "$(dirname "$self")/../.." && pwd)
 
+github_runner() {
+  [ "${GITHUB_ACTIONS:-}" = "true" ] && [ "${RUNNER_ENVIRONMENT:-}" = "github-hosted" ]
+}
+
+refuse_clock() {
+  echo "clock-ahead: refusing to move this computer's clock: only a GitHub-hosted runner may (GITHUB_ACTIONS=${GITHUB_ACTIONS:-unset}, RUNNER_ENVIRONMENT=${RUNNER_ENVIRONMENT:-unset})" >&2
+  exit 2
+}
+
+ntp_state() {
+  timedatectl show -p NTP --value 2>/dev/null || echo unknown
+}
+
+sync_prepared=0
+sync_before=unknown
+
+prepare_sync() {
+  sync_before=$(ntp_state)
+  sudo -n timedatectl set-ntp false >/dev/null 2>&1
+  sudo -n systemctl stop chrony systemd-timesyncd >/dev/null 2>&1
+  sync_prepared=1
+  trap 'put_sync_back' EXIT INT TERM HUP
+}
+
+put_sync_back() {
+  [ "$sync_prepared" = 1 ] || return 0
+  sync_prepared=0
+  case "$sync_before" in
+    yes|true|1) sudo -n timedatectl set-ntp true >/dev/null 2>&1 ;;
+  esac
+  sudo -n systemctl start chrony systemd-timesyncd >/dev/null 2>&1
+  local after
+  after=$(ntp_state)
+  if [ "$sync_before" != unknown ] && [ "$after" != "$sync_before" ]; then
+    printf 'CLOCK_AHEAD_CLOCK sync did not come back: %s before, %s after\n' "$sync_before" "$after"
+    return 1
+  fi
+  printf 'CLOCK_AHEAD_CLOCK sync %s, back\n' "$after"
+}
+
 usage() {
   cat <<'TEXT'
 clock-ahead: ask once whether a test goes red in the days ahead, and answer as data.
@@ -54,12 +94,39 @@ if [ -n "$shift_by" ]; then
   esac
   [ $# -gt 0 ] || { echo "clock-ahead: shift-run needs a command after --" >&2; exit 2; }
   if [ "$shift_by" = 0 ]; then exec "$@"; fi
-  sudo -n date -u -s "@$(( $(date -u +%s) + shift_by * 86400 ))" >/dev/null 2>&1 \
+  github_runner || refuse_clock
+  start_wall=$(date -u +%s)
+  start_uptime=$(awk '{print $1}' /proc/uptime 2>/dev/null)
+  moved=0
+  put_time_back() {
+    [ "$moved" = 1 ] || return 0
+    moved=0
+    sudo -n date -u -s "@$(( $(date -u +%s) - shift_by * 86400 ))" >/dev/null 2>&1 \
+      || { echo "clock-ahead: this computer cannot put its clock back" >&2; return 1; }
+    if [ -z "$start_uptime" ]; then
+      printf 'CLOCK_AHEAD_CLOCK back, %s days undone, unread\n' "$shift_by"
+      return 0
+    fi
+    local elapsed expected now drift
+    now=$(date -u +%s)
+    elapsed=$(awk -v start="$start_uptime" '{print int($1 - start)}' /proc/uptime 2>/dev/null)
+    expected=$(( start_wall + ${elapsed:-0} ))
+    drift=$(( now - expected ))
+    [ "$drift" -lt 0 ] && drift=$(( -drift ))
+    if [ "$drift" -ge 5 ]; then
+      printf 'clock-ahead: this computer sits %s seconds from where it was before the shift\n' "$drift" >&2
+      return 1
+    fi
+    printf 'CLOCK_AHEAD_CLOCK back, %s days undone\n' "$shift_by"
+    return 0
+  }
+  trap 'put_time_back' EXIT INT TERM HUP
+  sudo -n date -u -s "@$(( start_wall + shift_by * 86400 ))" >/dev/null 2>&1 \
     || { echo "clock-ahead: this computer cannot move its clock with sudo date" >&2; exit 2; }
+  moved=1
   "$@"
   code=$?
-  sudo -n date -u -s "@$(( $(date -u +%s) - shift_by * 86400 ))" >/dev/null 2>&1 \
-    || { echo "clock-ahead: this computer cannot put its clock back" >&2; exit 2; }
+  put_time_back || code=2
   exit "$code"
 fi
 
@@ -81,14 +148,21 @@ case "$worker_parts" in ''|*[!0-9]*) echo "clock-ahead: --worker takes a part su
 [ "$worker_number" -ge 1 ] && [ "$worker_number" -le "$worker_parts" ] \
   || { echo "clock-ahead: --worker $worker is not a part of $worker_parts parts" >&2; exit 2; }
 
+move_clock=0
+case "$part" in
+  all|rust|workspace|scanner|js|fast) [ "$days" = 0 ] || move_clock=1 ;;
+esac
+if [ "$move_clock" = 1 ]; then
+  github_runner || refuse_clock
+fi
+
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 [ -n "$report" ] || report=$(pwd)/clock-ahead-$part.json
 
 case "$part" in
-  rust|workspace|scanner|fast)
-    sudo -n timedatectl set-ntp false >/dev/null 2>&1
-    sudo -n systemctl stop chrony systemd-timesyncd >/dev/null 2>&1
+  all|rust|workspace|scanner|js|fast)
+    [ "$move_clock" = 1 ] && prepare_sync
     cat > "$work/clock-run.sh" <<'RUNNER'
 #!/usr/bin/env bash
 if [ -n "${CLOCK_AHEAD_WORKER:-}" ]; then
@@ -104,10 +178,10 @@ RUNNER
     export CLOCK_AHEAD_SELF=$self
     ;;
 esac
-if [ "$part" = rust ] || [ "$part" = workspace ] || [ "$part" = scanner ]; then
+if [ "$part" = all ] || [ "$part" = rust ] || [ "$part" = workspace ] || [ "$part" = scanner ]; then
   export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER=$work/clock-run.sh
 fi
-if [ "$part" = rust ] || [ "$part" = workspace ]; then
+if [ "$part" = all ] || [ "$part" = rust ] || [ "$part" = workspace ]; then
   if [ "$worker" != 1/1 ]; then
     export CLOCK_AHEAD_WORKER=$worker
     export CLOCK_AHEAD_SPLITTER=$tree/target/debug/aac-xtask
@@ -232,17 +306,30 @@ elif [ "${compile_scanner:-0}" = 1 ]; then
   printf 'CLOCK_AHEAD_COMPILE rust-scanner %s\n' "$?"
 fi
 
+prebuild_fast_runner() {
+  [ -x "$tree/target/debug/aac-xtask" ] || {
+    ( cd "$tree" && cargo build --locked -p aac-xtask ) > "$work/compile-xtask.log" 2>&1
+    printf 'CLOCK_AHEAD_COMPILE aac-xtask %s\n' "$?"
+  }
+  [ -x "$tree/target/debug/aac-xtask" ] || return 0
+  export AAC_XTASK_BINARY=$tree/target/debug/aac-xtask
+}
+
 case "$part" in
-  rust|workspace) run_workspace 0; run_workspace "$days" ;;
+  all|js|fast) prebuild_fast_runner ;;
+esac
+
+case "$part" in
+  all|rust|workspace) run_workspace 0; run_workspace "$days" ;;
 esac
 case "$part" in
-  rust|scanner) run_scanner 0; run_scanner "$days" ;;
+  all|rust|scanner) run_scanner 0; run_scanner "$days" ;;
 esac
 case "$part" in
-  js|pages) run_pages 0; run_pages "$days" ;;
+  all|js|pages) run_pages 0; run_pages "$days" ;;
 esac
 case "$part" in
-  js|fast) run_fast 0; run_fast "$days" ;;
+  all|js|fast) run_fast 0; run_fast "$days" ;;
 esac
 
 python3 - "$work" "$days" "$part" "$report" "$tree" "$worker" <<'PY'
@@ -284,4 +371,6 @@ pathlib.Path(report).write_text(json.dumps(answer, indent=2) + "\n", encoding="u
 print(f"CLOCK_AHEAD {len(named)} test{'' if len(named) == 1 else 's'} red ahead and green today, {report}")
 PY
 
-exit 0
+sync_code=0
+put_sync_back || sync_code=2
+exit "$sync_code"

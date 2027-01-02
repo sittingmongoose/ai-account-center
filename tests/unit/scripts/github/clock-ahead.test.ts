@@ -41,10 +41,38 @@ function lab(fixtures: Record<string, number>) {
 
 const answer = (report: string) => JSON.parse(fs.readFileSync(report, 'utf8'));
 
+function footing() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'aac-clock-ahead-footing-'));
+  labs.push(dir);
+  const calls = path.join(dir, 'calls');
+  const stand = (name: string, body: string) => {
+    const file = path.join(dir, name);
+    fs.writeFileSync(
+      file,
+      `#!/usr/bin/env bash\nprintf '%s %s\\n' ${JSON.stringify(name)} "$*" >> ${JSON.stringify(calls)}\n${body}\n`
+    );
+    fs.chmodSync(file, 0o755);
+  };
+  stand('sudo', 'exit 0');
+  stand('timedatectl', 'echo yes');
+  stand('systemctl', 'exit 0');
+  stand('date', '[ "${1:-}" = "-u" ] && [ "${2:-}" = "-s" ] && exit 0\nexec /usr/bin/date "$@"');
+  return {
+    dir,
+    env: (extra: Record<string, string> = {}) => ({
+      ...process.env,
+      PATH: `${dir}:${process.env.PATH ?? ''}`,
+      ...extra,
+    }),
+    calls: () => (fs.existsSync(calls) ? fs.readFileSync(calls, 'utf8') : ''),
+  };
+}
+
 async function ask(tree: string, report: string, allowFailure = false) {
   return runChecked(tool, ['--part', 'pages', '--tree', tree, '--report', report], {
     cwd: repoRoot,
     allowFailure,
+    env: footing().env(),
   });
 }
 
@@ -75,6 +103,64 @@ test('a tree whose tests all outlast the clock answers with no name', async () =
   const run = await ask(root, report);
   expect(run.status, run.detail).toBe(0);
   expect(answer(report).named).toEqual([]);
+});
+
+test('a clock is refused before the first change unless a GitHub runner is asking', async () => {
+  const { root, report } = lab({});
+  const foot = footing();
+  const run = await runChecked(tool, ['--part', 'js', '--tree', root, '--report', report], {
+    cwd: repoRoot,
+    allowFailure: true,
+    env: foot.env({ GITHUB_ACTIONS: '', RUNNER_ENVIRONMENT: '' }),
+  });
+  expect(run.status, run.detail).toBe(2);
+  expect(run.stderr).toContain('refusing to move this computer');
+  expect(foot.calls(), 'sudo, timedatectl and date were never called').toBe('');
+});
+
+test('a shift puts the clock back after the command fails, and says so', async () => {
+  const foot = footing();
+  const run = await runChecked(tool, ['shift-run', '1', '--', 'bash', '-c', 'exit 3'], {
+    cwd: repoRoot,
+    allowFailure: true,
+    env: foot.env({ GITHUB_ACTIONS: 'true', RUNNER_ENVIRONMENT: 'github-hosted' }),
+  });
+  expect(run.status).toBe(3);
+  expect(foot.calls().match(/^sudo -n date -u -s /gm)?.length).toBe(2);
+  expect(run.stdout).toContain('CLOCK_AHEAD_CLOCK back');
+});
+
+test('the js half on a runner asks test:fast through the clock shim, and its answer is read', async () => {
+  const { root, report } = lab({});
+  const foot = footing();
+  const bun = path.join(foot.dir, 'bun');
+  fs.writeFileSync(bun, '#!/usr/bin/env bash\nif [ "$1" = install ]; then exit 0; fi\necho "  1 pass"\necho "  0 fail"\n');
+  fs.chmodSync(bun, 0o755);
+  const run = await runChecked(tool, ['--part', 'js', '--days', '0', '--tree', root, '--report', report], {
+    cwd: repoRoot,
+    allowFailure: true,
+    env: foot.env({ GITHUB_ACTIONS: 'true', RUNNER_ENVIRONMENT: 'github-hosted' }),
+  });
+  expect(run.status, run.detail).toBe(0);
+  expect(answer(report).programs['js-fast'].ran).toBe(1);
+  expect(foot.calls()).not.toContain('sudo ');
+});
+
+test('with no part given, every program is asked', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'aac-clock-ahead-'));
+  labs.push(root);
+  const foot = footing();
+  const bun = path.join(foot.dir, 'bun');
+  fs.writeFileSync(bun, '#!/usr/bin/env bash\nif [ "$1" = install ]; then exit 0; fi\necho "  1 pass"\necho "  0 fail"\n');
+  fs.chmodSync(bun, 0o755);
+  const run = await runChecked(tool, ['--days', '0', '--tree', root, '--report', path.join(root, 'answer.json')], {
+    cwd: repoRoot,
+    allowFailure: true,
+    env: foot.env({ GITHUB_ACTIONS: 'true', RUNNER_ENVIRONMENT: 'github-hosted' }),
+  });
+  expect(run.status, run.detail).toBe(0);
+  const asked = Object.keys(answer(path.join(root, 'answer.json')).programs).sort();
+  expect(asked).toEqual(['js-fast', 'js-pages', 'rust-scanner', 'rust-workspace']);
 });
 
 test('a worker that is not a part of its suite is refused before anything runs', async () => {
