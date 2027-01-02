@@ -1,4 +1,4 @@
-use super::{DAY_MS, EXPIRING_DAYS, computer_label, provider_facts, relative};
+use super::{computer_label, provider_facts, relative};
 use aac_api::logins::LoginRow;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -129,11 +129,11 @@ fn row(
         renewer
     };
     let account = login.account.as_deref().unwrap_or("Account unknown");
-    let (health, health_text) = match login.ends_at {
-        _ if stale => ("unknown", "Last seen"),
-        Some(at) if at <= now => ("ended", "Ended"),
-        Some(at) if at - now <= EXPIRING_DAYS * DAY_MS => ("expiring", "Ends soon"),
-        _ => ("ok", "Present"),
+    let renews_itself = provider == ToolProvider::Codex && login.renewable;
+    let (health, health_text) = if stale {
+        ("unknown", "Last seen")
+    } else {
+        super::end_health(login.ends_at, renews_itself, "Present", now)
     };
     LoginRow {
         id: format!("{provider_id}:{host}:{tool}:{}", account.to_lowercase()),

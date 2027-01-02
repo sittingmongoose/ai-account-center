@@ -272,6 +272,22 @@ fn with_settings_warning(
     }
 }
 
+pub(super) fn end_health(
+    ends_at: Option<i64>,
+    renews_itself: bool,
+    healthy: &'static str,
+    now: i64,
+) -> (&'static str, &'static str) {
+    match ends_at {
+        Some(at) if at <= now => ("ended", "Ended"),
+        Some(at) if !renews_itself && at - now <= EXPIRING_DAYS * DAY_MS => {
+            ("expiring", "Ends soon")
+        }
+        _ if renews_itself => ("ok", "Renews itself"),
+        _ => ("ok", healthy),
+    }
+}
+
 fn renewal_row(
     row: &Value,
     needs: &[(String, String)],
@@ -300,14 +316,7 @@ fn renewal_row(
         "not_signed_in" => ("needs_you", "Not signed in"),
         "unreadable" => ("unknown", "Unreadable"),
         "no_end_date" => ("unknown", "No end date"),
-        _ => match &ends {
-            Some((_, at)) if *at <= now => ("ended", "Ended"),
-            Some((_, at)) if !auto && *at - now <= EXPIRING_DAYS * DAY_MS => {
-                ("expiring", "Ends soon")
-            }
-            _ if auto => ("ok", "Renews itself"),
-            _ => ("ok", "Working"),
-        },
+        _ => end_health(ends.as_ref().map(|(_, at)| *at), auto, "Working", now),
     };
     let (health, health_text) = with_settings_warning(Some(signed_in), settings_unsafe);
     let (health, health_text) = match need {
@@ -439,11 +448,12 @@ fn scan_row(
     let ends = instant(row.get("loggedOutAt")).or_else(|| instant(row.get("refreshExpiresAt")));
     let signed_in = match row.get("state")?.as_str()? {
         "logged_out" => Some(("needs_you", "Signed out")),
-        "ok" | "warn" | "critical" => Some(match &ends {
-            Some((_, at)) if *at <= now => ("ended", "Ended"),
-            Some((_, at)) if *at - now <= EXPIRING_DAYS * DAY_MS => ("expiring", "Ends soon"),
-            _ => ("ok", "Working"),
-        }),
+        "ok" | "warn" | "critical" => Some(end_health(
+            ends.as_ref().map(|(_, at)| *at),
+            false,
+            "Working",
+            now,
+        )),
         "unavailable" if desktop_unreadable => Some((
             "needs_you",
             aac_core::signin::CLAUDE_DESKTOP_UNREADABLE_STEP,
