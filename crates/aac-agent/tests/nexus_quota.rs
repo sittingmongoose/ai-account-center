@@ -541,11 +541,3 @@ async fn keys_come_from_aac_store_and_omp_only_and_same_account_shares_identity(
     assert_eq!(verified[0]["identity"], verified[1]["identity"]);
     assert_ne!(verified[0]["locator"], verified[1]["locator"]);
 }
-
-#[test]
-fn fireworks_403_marks_credential_rejected_in_quota_refusal() {
-    let refusal = aac_agent::quota::refusal("https://api.fireworks.ai/verifyApiKey", 403, b"")
-        .expect("403 refusal");
-    assert!(refusal.credential_rejected);
-    assert_eq!(refusal.status, "needs_sign_in");
-}

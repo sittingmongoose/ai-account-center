@@ -1763,6 +1763,10 @@ mod refusal_tests {
                 .credential_rejected,
             "a 403 is not proof of a dead key"
         );
+        let fireworks_403 =
+            refusal("https://api.fireworks.ai/verifyApiKey", 403, b"").expect("403 refusal");
+        assert!(fireworks_403.credential_rejected);
+        assert_eq!(fireworks_403.status, "needs_sign_in");
         assert_eq!(rejected["status"], "needs_sign_in");
         assert_eq!(
             rejected["message"],
