@@ -116,8 +116,10 @@ fn check_non_strict_token(
     problem: Problem,
     cap: u64,
 ) -> Inspection {
-    let Ok(canon_file) = fs::canonicalize(file) else {
-        return Inspection::NoToken;
+    let canon_file = match fs::canonicalize(file) {
+        Ok(canon) => canon,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Inspection::NoToken,
+        Err(error) => return Inspection::Unreadable(error.kind()),
     };
     let inside = roots.iter().any(|root| {
         fs::canonicalize(root).is_ok_and(|canon_root| canon_file.starts_with(&canon_root))
@@ -131,6 +133,7 @@ fn check_non_strict_token(
         .ancestors(Ancestors::Any);
     match read::read(&canon_file, &policy) {
         Read::Bytes(bytes, _) if has_any_token(&bytes) => Inspection::Unsafe(problem),
+        Read::Unreadable(kind) | Read::ChainUnreadable(kind) => Inspection::Unreadable(kind),
         _ => Inspection::NoToken,
     }
 }
@@ -181,6 +184,7 @@ pub fn inspect_within(root: &Path, other_root: &Path, dir: &Path) -> Inspection 
                 Read::TooLarge => {
                     check_non_strict_token(roots, &file, Problem::Unreadable, OVERSIZED_SCAN_BYTES)
                 }
+                Read::ChainUnreadable(kind) => Inspection::Unreadable(kind),
                 _ => Inspection::NoToken,
             }
         }
@@ -189,9 +193,8 @@ pub fn inspect_within(root: &Path, other_root: &Path, dir: &Path) -> Inspection 
         Read::TooLarge => {
             check_non_strict_token(roots, &file, Problem::Unreadable, OVERSIZED_SCAN_BYTES)
         }
-        Read::Directory | Read::NotRegular | Read::ChainUnreadable(_) | Read::Unproved => {
-            Inspection::NoToken
-        }
+        Read::ChainUnreadable(kind) => Inspection::Unreadable(kind),
+        Read::Directory | Read::NotRegular | Read::Unproved => Inspection::NoToken,
     }
 }
 
