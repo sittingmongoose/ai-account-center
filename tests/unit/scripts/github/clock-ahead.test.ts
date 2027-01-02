@@ -77,6 +77,16 @@ test('a tree whose tests all outlast the clock answers with no name', async () =
   expect(answer(report).named).toEqual([]);
 });
 
+test('the workspace half asks the tests its neighbour asks, skipping the six that need the built dashboard', () => {
+  const workflow = fs.readFileSync(path.join(repoRoot, '.github/workflows/push-ci.yml'), 'utf8');
+  const start = workflow.indexOf('Test this part of the Rust workspace');
+  const step = workflow.slice(start, workflow.indexOf('\n      - name:', start));
+  const skipped = [...step.matchAll(/--skip (\w+)/g)].map((match) => match[1]);
+  expect(skipped.length).toBeGreaterThan(0);
+  const script = fs.readFileSync(tool, 'utf8');
+  for (const name of skipped) expect(script).toContain(`--skip ${name}`);
+});
+
 test('the answer is a report file the release keeps, never a red run', async () => {
   const { root, report } = lab({ 'a fixture that ends in ten days': 10 });
   const run = await ask(root, report);

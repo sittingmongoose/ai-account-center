@@ -119,9 +119,18 @@ if (days) {
 JS
 }
 
+workspace_skips=(
+  --skip installs_the_packaged_service_worker_from_real_fixture_responses
+  --skip rejects_a_worker_from_another_release_and_keeps_served_bytes_consistent
+  --skip serves_each_packed_landscape_recording_with_its_media_type_and_exact_hash
+  --skip serves_packaged_computers_byte_for_byte
+  --skip serves_shells_and_media_ranges
+  --skip serves_the_packaged_service_worker_and_its_import_byte_for_byte
+)
+
 run_workspace() {
   local shift=$1 label="rust-workspace-$1"
-  ( cd "$tree" && SHIFT_DAYS=$shift cargo test --workspace --locked --lib --bins --tests --examples --no-fail-fast ) > "$work/$label.log" 2>&1
+  ( cd "$tree" && SHIFT_DAYS=$shift cargo test --workspace --locked --lib --bins --tests --examples --no-fail-fast -- "${workspace_skips[@]}" ) > "$work/$label.log" 2>&1
   rust_reds "$work/$label.log" "$work/rust-workspace-$shift.red"
   grep -cE '^test .* \.\.\. (ok|FAILED)$' "$work/$label.log" > "$work/rust-workspace-$shift.ran"
   printf 'CLOCK_AHEAD_RAN rust-workspace %s ran %s red %s\n' "$shift" "$(cat "$work/rust-workspace-$shift.ran")" "$(wc -l < "$work/rust-workspace-$shift.red")"
