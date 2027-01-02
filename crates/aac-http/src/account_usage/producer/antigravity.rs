@@ -477,6 +477,7 @@ impl Producer {
 
 #[cfg(test)]
 pub(super) mod tests {
+    #[cfg(target_os = "linux")]
     use crate::account_usage::banked;
     use crate::account_usage::producer::Producer;
     use serde_json::{Value, json};
