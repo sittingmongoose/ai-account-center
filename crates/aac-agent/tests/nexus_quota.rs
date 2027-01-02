@@ -1,3 +1,4 @@
+//! Fireworks Nexus quota collection, identity cache, and failure handling tests.
 #![allow(clippy::unwrap_used)]
 
 use aac_agent::failover_additional::{
