@@ -107,6 +107,7 @@ fn renewed(row: &Value, host: &str, now: i64, collector: Option<&Value>) -> Resu
         && row["usesSettingsToken"] != true;
     let end = if token_row { None } else { end };
     let state = match row["state"].as_str() {
+        Some("logged_out" | "no_refresh_token") if token_row => "unavailable",
         Some("logged_out" | "no_refresh_token") => "logged_out",
         Some("ok") => match end.map(|end| end.saturating_sub(now)) {
             Some(delta) if delta <= 0 => "logged_out",
