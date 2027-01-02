@@ -2888,9 +2888,7 @@ fn fleet_extra_rows(fleet: &Json) -> FleetRead {
         let mut row_problems = Vec::new();
         let named = match &machine["aacId"] {
             serde_json::Value::Null => name,
-            serde_json::Value::String(aac_id) if plain_fleet_name(aac_id.trim()) => {
-                aac_id.trim()
-            }
+            serde_json::Value::String(aac_id) if plain_fleet_name(aac_id.trim()) => aac_id.trim(),
             _ => {
                 row_problems.push(
                     "The fleet entry's aacId is not a plain name; its name is used.".to_owned(),
