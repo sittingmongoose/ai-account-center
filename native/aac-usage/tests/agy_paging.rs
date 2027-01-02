@@ -131,7 +131,9 @@ struct Lab {
 impl Lab {
     fn new() -> Lab {
         Lab {
-            home: tempfile::tempdir().unwrap(),
+            home: tempfile::Builder::new()
+                .tempdir_in(util::realpath(&std::env::temp_dir()))
+                .unwrap(),
             ccs: tempfile::tempdir().unwrap(),
         }
     }
@@ -171,7 +173,7 @@ impl Lab {
 
     fn entry(&self, db: &Path) -> PathBuf {
         self.cache_dir()
-            .join(format!("{}.agy", util::filekey("antigravity", &util::realpath(db))))
+            .join(format!("{}.agy", util::filekey("antigravity", db)))
     }
 
     fn scan(&self, prior: Option<&Value>, extra: Value) -> Value {
